@@ -142,9 +142,11 @@ impl Memory {
             }
         }
 
-        for (vhandle, key) in session.cache.key_iter() {
-            if let Ok(name) = tpm_make_name(key.public()) {
-                name_to_handle.insert(name, format!("{vhandle:08x}"));
+        if let Some(cache) = &session.cache {
+            for (vhandle, key) in cache.key_iter() {
+                if let Ok(name) = tpm_make_name(key.public()) {
+                    name_to_handle.insert(name, format!("{vhandle:08x}"));
+                }
             }
         }
 
@@ -182,8 +184,10 @@ impl Memory {
     ) -> Result<()> {
         let handle = TpmUint32::new(handle_val);
 
-        let (public, hierarchy_str, parent_str, policy_str) = if let Some(key) =
-            session.cache.find_by_handle(handle)
+        let (public, hierarchy_str, parent_str, policy_str) = if let Some(key) = session
+            .cache
+            .as_ref()
+            .and_then(|cache| cache.find_by_handle(handle))
         {
             let public = key.public();
             let hierarchy_str =
@@ -236,7 +240,7 @@ impl Memory {
 
             Self::fetch_persistent_rows(device, &mut rows)?;
 
-            if no_cache {
+            if no_cache || session.cache.is_none() {
                 Self::fetch_device_transient_rows(device, &mut rows)?;
             } else {
                 Self::fetch_cached_transient_rows(session, device, &mut rows)?;
@@ -304,7 +308,11 @@ impl Memory {
 
         let name_to_handle = Self::build_name_to_handle(session, device);
 
-        for (vhandle, key) in session.cache.key_iter() {
+        let Some(cache) = &session.cache else {
+            return Ok(());
+        };
+
+        for (vhandle, key) in cache.key_iter() {
             if handle_type(vhandle.value()) == Some(TpmHt::Persistent) {
                 continue;
             }

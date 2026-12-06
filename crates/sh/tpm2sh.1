@@ -9,12 +9,22 @@ tpm2sh \- a command-line tool for accessing TPM 2.0 devices
 is a command-line tool for accessing TPM 2.0 devices.
 .P
 .B tpm2sh
-provides a virtual memory manager for sharing transient TPM
-resources across multiple commands.
+provides an optional virtual TPM for sharing transient TPM resources
+across multiple commands. It is enabled by giving a cache directory with
+.B --vtpm
+or
+.BR TPM2SH_VTPM .
+Transient objects are then saved to the cache and referred to by virtual
+handles. The cache automatically invalidates and resets on reboot.
 .P
-Transient handles are cached in a per-user cache directory. The cache
-automatically invalidates and resets on reboot, and does not require
-attention from the user.
+Without the virtual TPM, transient handles are physical TPM handles.
+Objects created by
+.B create-primary
+and
+.B load
+are left loaded, and their physical handle is printed. With
+.IR /dev/tpmrm0 ,
+the kernel flushes them when the device is closed.
 .P
 .B tpm2sh
 provides subcommands for creating and loading PEM encoded keys in TPMKey
@@ -44,6 +54,11 @@ command lists the forms supported by the attached TPM.
 .TP
 .B -d, --device=\fI<DEVICE>\fR
 Device file [default: /dev/tpmrm0].
+.TP
+.B --vtpm=\fI<CACHE>\fR
+Enable the virtual TPM, and use \fI<CACHE>\fR as its cache directory.
+Overrides
+.BR TPM2SH_VTPM .
 .TP
 .B -h, --help
 Print help.
@@ -89,7 +104,7 @@ argument selects the public-area form; when omitted, an unrestricted
 key of the imported type and size is used.
 .TP
 .B load
-Loads a PEM TPMKey file to cache. If the TPMKey file does not include
+Loads a PEM TPMKey file. If the TPMKey file does not include
 a parent public area, a parent handle must be supplied with
 .BR -P " or " --parent .
 .TP
@@ -110,9 +125,11 @@ Retrieves data from a sealed data object.
 
 .SH ENVIRONMENT
 .TP
-.B TPM2SH_CACHE_PATH
-Overrides the default per-user cache directory used to store virtual TPM
-state. When unset, a system-appropriate per-user cache directory is used.
+.B TPM2SH_VTPM
+Enable the virtual TPM, and use the given directory as its cache. Has the
+same effect as
+.BR --vtpm ,
+which takes precedence.
 .TP
 .B TPM2SH_AUTH
 A comma-separated list of handle authentication values in the format

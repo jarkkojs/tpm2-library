@@ -23,8 +23,14 @@ use crate::{
 use anyhow::{Result, anyhow};
 
 use std::{
-    cell::RefCell, collections::HashMap, fs, io::IsTerminal, path::PathBuf, process, rc::Rc,
-    sync::atomic::Ordering, time::Duration,
+    cell::RefCell,
+    collections::HashMap,
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    process,
+    rc::Rc,
+    sync::atomic::Ordering,
+    time::Duration,
 };
 
 use argh::{EarlyExit, FromArgs};
@@ -81,22 +87,13 @@ fn main() {
         process::exit(2);
     }
 
-    let cache_dir = if let Ok(path) = std::env::var("TPM2SH_CACHE_PATH") {
-        PathBuf::from(path)
-    } else {
-        let Some(project) = directories::ProjectDirs::from("", "", "tpm2sh") else {
-            eprintln!("Could not locate cache directory path.");
-            process::exit(1);
-        };
-        project.cache_dir().join("vtpm")
-    };
+    let vtpm_dir = cli.vtpm.clone().or_else(|| {
+        std::env::var_os("TPM2SH_VTPM")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    });
 
-    if let Err(err) = fs::create_dir_all(&cache_dir) {
-        eprintln!("{err}");
-        process::exit(1);
-    }
-
-    if let Err(err) = execute_cli(&cli, &cache_dir) {
+    if let Err(err) = execute_cli(&cli, vtpm_dir.as_deref()) {
         if TEARDOWN.load(Ordering::Relaxed) {
             process::exit(130);
         }
@@ -146,7 +143,7 @@ fn exit_cli_parse(command_name: &str, early_exit: &EarlyExit) -> ! {
     process::exit(2);
 }
 
-fn execute_cli(cli: &TopLevel, cache_dir: &std::path::Path) -> Result<()> {
+fn execute_cli(cli: &TopLevel, vtpm_dir: Option<&Path>) -> Result<()> {
     let command = cli
         .command
         .as_ref()
@@ -166,15 +163,18 @@ fn execute_cli(cli: &TopLevel, cache_dir: &std::path::Path) -> Result<()> {
         Some(Rc::new(RefCell::new(device)))
     };
 
-    let persistent_handles = if let Some(device_rc) = &shared_device {
-        let mut device = device_rc.borrow_mut();
-        let name_map = command::common::fetch_device_names(&mut device, TpmHt::Persistent)?;
-        name_map.into_iter().map(|(h, name)| (name, h)).collect()
+    let cache = if let Some(vtpm_dir) = vtpm_dir {
+        let persistent_handles = if let Some(device_rc) = &shared_device {
+            let mut device = device_rc.borrow_mut();
+            let name_map = command::common::fetch_device_names(&mut device, TpmHt::Persistent)?;
+            name_map.into_iter().map(|(h, name)| (name, h)).collect()
+        } else {
+            HashMap::new()
+        };
+        Some(VtpmCache::new(vtpm_dir, persistent_handles)?)
     } else {
-        HashMap::new()
+        None
     };
-
-    let cache = VtpmCache::new(cache_dir, persistent_handles)?;
 
     let mut stdout = std::io::stdout();
     let is_tty = stdout.is_terminal();

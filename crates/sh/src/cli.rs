@@ -65,13 +65,17 @@ fn parse_auth_entries(s: &str) -> Result<AuthEntries, String> {
 #[derive(FromArgs, Debug)]
 #[argh(
     description = "TPM 2.0 command-line interface",
-    usage = "[-d <device>] [-A <auth...>] [-V] <command> [<args>]",
+    usage = "[-d <device>] [--vtpm <cache>] [-A <auth...>] [-V] <command> [<args>]",
     help_triggers("-h", "--help", "help")
 )]
 pub struct TopLevel {
     /// device file
     #[argh(option, short = 'd', default = "PathBuf::from(\"/dev/tpmrm0\")")]
     pub device: PathBuf,
+
+    /// enable the virtual TPM with the given cache directory
+    #[argh(option)]
+    pub vtpm: Option<PathBuf>,
 
     /// list of authentication values in the format '<handle>:<hex string>'
     #[argh(option, short = 'A', long = "auth", from_str_fn(parse_auth_entries))]

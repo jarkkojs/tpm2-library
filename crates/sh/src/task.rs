@@ -8,7 +8,7 @@ use std::{
     rc::Rc,
 };
 
-use crate::{error::device_err, handle::handle_type};
+use crate::{command::common::fetch_device_names, error::device_err, handle::handle_type};
 
 use anyhow::{Result, anyhow};
 use openssl::rand::rand_bytes;
@@ -21,7 +21,7 @@ use tpm2_protocol::{
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce,
         Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmCc, TpmHt, TpmRcBase, TpmRh, TpmSt, TpmaSession,
-        TpmsAuthCommand, TpmsContext, TpmtSymDefObject,
+        TpmsAuthCommand, TpmsContext, TpmtPublic, TpmtSymDefObject,
     },
     frame::{
         TpmAuthCommands, TpmCommand as TpmCommandFrame, TpmCommandValue as TpmCommand,
@@ -54,7 +54,8 @@ impl Default for Auth {
 
 pub struct TaskState<'a> {
     pub device: Option<Rc<RefCell<TpmDevice>>>,
-    pub cache: VtpmCache<'a>,
+    /// The vTPM cache. When `None`, transient handles are physical handles.
+    pub cache: Option<VtpmCache<'a>>,
     pub progress: Option<Box<dyn TaskStateProgress>>,
     /// Holds all temporary sessions, indexed by their virtual handle.
     pub sessions: HashMap<TpmHandle, TpmPolicySession>,
@@ -81,7 +82,7 @@ impl<'a> TaskState<'a> {
     /// name for a cached key fails, or a cache operation fails.
     pub fn new(
         device: Option<Rc<RefCell<TpmDevice>>>,
-        cache: VtpmCache<'a>,
+        cache: Option<VtpmCache<'a>>,
         progress: Option<Box<dyn TaskStateProgress>>,
         auth_map: HashMap<TpmHandle, Auth>,
     ) -> Result<Self> {
@@ -135,6 +136,32 @@ impl<'a> TaskState<'a> {
         Ok(())
     }
 
+    /// Publishes a tracked transient object and returns the handle that refers
+    /// to it.
+    ///
+    /// With a vTPM cache, the object context is saved to the cache and the
+    /// virtual handle is returned. Without a cache, the object is untracked so
+    /// that it stays loaded and its physical handle is returned.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if saving the context or a cache operation fails.
+    pub fn save_transient(
+        &mut self,
+        device: &mut TpmDevice,
+        handle: TpmHandle,
+        public: &TpmtPublic,
+        parent_public: &TpmtPublic,
+        policy: Option<&[Box<dyn VtpmPolicyCommand>]>,
+    ) -> Result<TpmHandle> {
+        let Some(cache) = self.cache.as_mut() else {
+            self.untrack(handle);
+            return Ok(handle);
+        };
+        let context = device.save_context(handle).map_err(device_err)?;
+        Ok(cache.save_transient(context, public, parent_public, policy)?)
+    }
+
     /// Returns the authorization for a handle, or the default empty password.
     #[must_use]
     pub fn auth_for(&self, handle: TpmHandle) -> Auth {
@@ -154,7 +181,10 @@ impl<'a> TaskState<'a> {
     /// Returns an error if a TPM context load or flush fails, or if removing a
     /// stale entry from the cache fails.
     pub fn refresh_cache(&mut self, device: &mut TpmDevice) -> Result<()> {
-        let vhandles: Vec<u32> = self.cache.key_iter().map(|(h, _)| h.value()).collect();
+        let Some(cache) = self.cache.as_mut() else {
+            return Ok(());
+        };
+        let vhandles: Vec<u32> = cache.key_iter().map(|(h, _)| h.value()).collect();
         let mut first_error: Option<anyhow::Error> = None;
         let mut handles_to_remove = Vec::new();
 
@@ -163,10 +193,10 @@ impl<'a> TaskState<'a> {
                 continue;
             }
 
-            if let Some(key) = self.cache.find_by_handle(TpmUint32::new(vhandle)) {
+            if let Some(key) = cache.find_by_handle(TpmUint32::new(vhandle)) {
                 match Self::refresh_key(device, vhandle, key.context().clone()) {
                     Ok(true) => {
-                        self.cache.mark_dirty(TpmUint32::new(vhandle));
+                        cache.mark_dirty(TpmUint32::new(vhandle));
                     }
                     Ok(false) => handles_to_remove.push(vhandle),
                     Err(e) => {
@@ -179,7 +209,7 @@ impl<'a> TaskState<'a> {
         }
 
         for vhandle in handles_to_remove {
-            if let Err(e) = self.cache.remove(TpmUint32::new(vhandle)) {
+            if let Err(e) = cache.remove(TpmUint32::new(vhandle)) {
                 log::error!("{vhandle:08x}: {e}");
                 first_error.get_or_insert_with(|| e.into());
             }
@@ -296,8 +326,11 @@ impl<'a> TaskState<'a> {
             return Ok(TpmUint32::new(target_vhandle));
         }
 
-        let key = self
-            .cache
+        let Some(cache) = &self.cache else {
+            return Ok(target);
+        };
+
+        let key = cache
             .find_by_handle(TpmUint32::new(target_vhandle))
             .ok_or_else(|| anyhow!("handle not found: {target_vhandle:08x}"))?;
         let loaded_phandle = device
@@ -310,18 +343,29 @@ impl<'a> TaskState<'a> {
 
     /// Loads a TPM context from a `Tpm2bName`, recursively loading its ancestors first
     ///
+    /// Without a vTPM cache, the name is looked up from the persistent and
+    /// transient handles of the TPM.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the name cannot be found in the cache or the context
-    /// load fails.
+    /// Returns an error if the name cannot be found or the context load fails.
     pub fn load_key_by_name(
         &mut self,
         device: &mut TpmDevice,
         name: &Tpm2bName,
     ) -> Result<TpmHandle> {
-        if let Some(key) = self.cache.find_by_name(name) {
-            let vhandle = key.handle().value();
-            return self.load_key_by_handle(device, TpmUint32::new(vhandle));
+        if let Some(cache) = &self.cache {
+            if let Some(key) = cache.find_by_name(name) {
+                let vhandle = key.handle().value();
+                return self.load_key_by_handle(device, TpmUint32::new(vhandle));
+            }
+        } else {
+            for class in [TpmHt::Persistent, TpmHt::Transient] {
+                let names = fetch_device_names(device, class)?;
+                if let Some((&handle, _)) = names.iter().find(|(_, n)| *n == name) {
+                    return Ok(handle);
+                }
+            }
         }
 
         Err(anyhow!(
@@ -434,7 +478,11 @@ impl<'a> TaskState<'a> {
         let mut vtpm_policy = Vec::with_capacity(commands.len());
         for (cmd, auths) in commands {
             let object_name = if let TpmCommand::PolicySecret(inner) = &cmd {
-                if let Some(key) = self.cache.find_by_handle(inner.handles[0]) {
+                if let Some(key) = self
+                    .cache
+                    .as_ref()
+                    .and_then(|cache| cache.find_by_handle(inner.handles[0]))
+                {
                     tpm_make_name(key.public())?
                 } else {
                     let (_, name) = device.read_public(inner.handles[0]).map_err(device_err)?;
@@ -466,15 +514,18 @@ impl<'a> TaskState<'a> {
     /// Returns an error if computing the cached name fails or removing an entry
     /// from the cache fails.
     fn validate_persistent_handles(&mut self, device: &mut TpmDevice) -> Result<()> {
+        let Some(cache) = self.cache.as_mut() else {
+            return Ok(());
+        };
         let mut persistent_vhandles = Vec::new();
-        for (vhandle, _) in self.cache.key_iter() {
+        for (vhandle, _) in cache.key_iter() {
             if handle_type(vhandle.value()) == Some(TpmHt::Persistent) {
                 persistent_vhandles.push(vhandle);
             }
         }
 
         for vhandle in persistent_vhandles {
-            let Some(key) = self.cache.find_by_handle(vhandle) else {
+            let Some(key) = cache.find_by_handle(vhandle) else {
                 continue;
             };
 
@@ -484,14 +535,14 @@ impl<'a> TaskState<'a> {
 
                     if cached_name != name_on_tpm {
                         log::debug!("dropping stale persistent entry {vhandle:08x}: name mismatch");
-                        self.cache.remove(vhandle)?;
+                        cache.remove(vhandle)?;
                     }
                 }
                 Err(e) => {
                     log::debug!(
                         "dropping stale persistent entry {vhandle:08x}: read_public failed: {e}"
                     );
-                    self.cache.remove(vhandle)?;
+                    cache.remove(vhandle)?;
                 }
             }
         }
@@ -530,7 +581,7 @@ impl<'a> TaskState<'a> {
     /// This loads the context associated with the handle first.
     ///
     /// If the handle is a vTPM handle, details are fetched from the cache.
-    /// If it is a physical TPM handle, details are read from the device.
+    /// Otherwise, details are read from the device.
     ///
     /// # Errors
     ///
@@ -543,10 +594,11 @@ impl<'a> TaskState<'a> {
         handle: TpmHandle,
     ) -> Result<(TpmHandle, Vec<Box<dyn VtpmPolicyCommand>>, TpmAlgId)> {
         let phys_handle = self.load_key_by_handle(device, handle)?;
-        if handle_type(handle.value()) == Some(TpmHt::Transient) {
+        if let Some(cache) = &self.cache
+            && handle_type(handle.value()) == Some(TpmHt::Transient)
+        {
             let vhandle = handle.value();
-            let key = self
-                .cache
+            let key = cache
                 .find_by_handle(TpmUint32::new(vhandle))
                 .ok_or_else(|| anyhow!("handle not found: {vhandle:08x}"))?;
             Ok((phys_handle, key.policy().to_vec(), key.public().name_alg))
@@ -612,10 +664,12 @@ impl<'a> TaskState<'a> {
 
         let vhandle = if vtpm_secret_cmd.object_name.is_empty() {
             None
-        } else {
-            self.cache
+        } else if let Some(cache) = &self.cache {
+            cache
                 .find_by_name(&vtpm_secret_cmd.object_name)
                 .map(|k| TpmUint32::new(k.handle().value()))
+        } else {
+            Some(live_handle)
         };
 
         let task_auth = vhandle
@@ -654,7 +708,9 @@ impl Drop for TaskState<'_> {
                 }
             }
         }
-        self.cache.teardown();
+        if let Some(cache) = &mut self.cache {
+            cache.teardown();
+        }
     }
 }
 

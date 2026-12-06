@@ -258,16 +258,21 @@ pub fn fetch_device_names(
     Ok(map)
 }
 
-/// Fetches a map of all available names (virtual and persistent).
+/// Fetches a map of all available names: persistent handles, and either the
+/// virtual handles of the vTPM cache or the physical transient handles.
 fn fetch_handle_names(
     state: &mut TaskState,
     device: &mut TpmDevice,
 ) -> Result<HashMap<TpmHandle, Tpm2bName>> {
     let mut map = fetch_device_names(device, TpmHt::Persistent)?;
 
-    for (vhandle, key) in state.cache.key_iter() {
-        let name = tpm_make_name(key.public())?;
-        map.insert(vhandle, name);
+    if let Some(cache) = &state.cache {
+        for (vhandle, key) in cache.key_iter() {
+            let name = tpm_make_name(key.public())?;
+            map.insert(vhandle, name);
+        }
+    } else {
+        map.extend(fetch_device_names(device, TpmHt::Transient)?);
     }
 
     Ok(map)

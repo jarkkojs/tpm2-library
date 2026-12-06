@@ -51,29 +51,32 @@ impl Task for Evict {
             let transient_handle =
                 task_state.load_key_by_handle(dev, TpmUint32::new(input_handle))?;
 
-            let (public, parent, policy) = {
-                let key = task_state
-                    .cache
-                    .find_by_handle(TpmUint32::new(input_handle))
-                    .ok_or_else(|| anyhow!("unknown handle: {}", self.input))?;
-                (
-                    key.public().clone(),
-                    key.parent().clone(),
-                    Some(key.policy().to_vec()),
-                )
-            };
+            let cached = task_state
+                .cache
+                .as_ref()
+                .map(|cache| {
+                    cache
+                        .find_by_handle(TpmUint32::new(input_handle))
+                        .map(|key| {
+                            (
+                                key.public().clone(),
+                                key.parent().clone(),
+                                key.policy().to_vec(),
+                            )
+                        })
+                        .ok_or_else(|| anyhow!("unknown handle: {}", self.input))
+                })
+                .transpose()?;
 
             task_state.evict_control(dev, transient_handle, persistent_handle)?;
 
-            task_state.cache.save_persistent(
-                persistent_handle,
-                &public,
-                &parent,
-                policy.as_deref(),
-            )?;
-
-            task_state.cache.remove(TpmUint32::new(input_handle))?;
-            task_state.untrack(transient_handle);
+            if let Some(cache) = task_state.cache.as_mut()
+                && let Some((public, parent, policy)) = cached
+            {
+                cache.save_persistent(persistent_handle, &public, &parent, Some(&policy))?;
+                cache.remove(TpmUint32::new(input_handle))?;
+                task_state.untrack(transient_handle);
+            }
             Ok(())
         })
     }

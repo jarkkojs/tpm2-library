@@ -8,7 +8,6 @@ use crate::{
         build_policy_command_list, parse_creation_attributes, parse_password,
         resolve_public_template,
     },
-    error::device_err,
     task::TaskState,
 };
 use anyhow::Result;
@@ -133,12 +132,12 @@ impl CreatePrimary {
 
         let object_handle = resp.handles[0];
         task_state.track(device, object_handle)?;
-        let object_context = device.save_context(object_handle).map_err(device_err)?;
 
         let policy_blob = task_state.save_vtpm_policy(device, policy_commands)?;
 
-        let vhandle = task_state.cache.save_transient(
-            object_context,
+        let vhandle = task_state.save_transient(
+            device,
+            object_handle,
             &resp.out_public.inner,
             &Tpm2bPublic::default().inner,
             Some(policy_blob).as_deref(),

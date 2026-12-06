@@ -100,8 +100,11 @@ fn delete_vtpm_handles(
     writer: &mut dyn std::io::Write,
     pattern: crate::handle::Handle,
 ) -> Result<()> {
-    let matched_handles: Vec<u32> = task_state
-        .cache
+    let Some(cache) = task_state.cache.as_mut() else {
+        return Ok(());
+    };
+
+    let matched_handles: Vec<u32> = cache
         .key_iter()
         .map(|(h, _)| h.value())
         .filter(|&h| pattern.matches(h))
@@ -114,7 +117,7 @@ fn delete_vtpm_handles(
     let mut failed = false;
 
     for vhandle in matched_handles {
-        match task_state.cache.remove(TpmUint32::new(vhandle)) {
+        match cache.remove(TpmUint32::new(vhandle)) {
             Ok(all_deleted_handles) => {
                 for deleted_vhandle in all_deleted_handles {
                     if let Err(e) = writeln!(writer, "{deleted_vhandle:08x}") {

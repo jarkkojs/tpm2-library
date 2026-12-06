@@ -24,7 +24,7 @@ use tpm2_protocol::{
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
 
-/// Loads a PEM or DER TPMKey file to cache.
+/// Loads a PEM or DER TPMKey file.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "load", help_triggers("-h", "--help", "help"))]
 pub struct Load {
@@ -115,9 +115,9 @@ impl Task for Load {
                 Some(policy_vec)
             };
 
-            let object_context = device.save_context(object_handle).map_err(device_err)?;
-            let vhandle = task_state.cache.save_transient(
-                object_context,
+            let vhandle = task_state.save_transient(
+                device,
+                object_handle,
                 &public.inner,
                 &parent_public.inner,
                 policy_blob.as_deref(),
@@ -233,14 +233,10 @@ impl Load {
     ) -> Result<(Tpm2bPublic, TpmHandle)> {
         let value = parent.value();
 
-        if handle_type(value) == Some(TpmHt::Persistent) {
-            let (public, _) = device
-                .read_public(TpmUint32::new(value))
-                .map_err(device_err)?;
-            Ok((Tpm2bPublic { inner: public }, parent))
-        } else {
-            let key = task_state
-                .cache
+        if let Some(cache) = &task_state.cache
+            && handle_type(value) != Some(TpmHt::Persistent)
+        {
+            let key = cache
                 .find_by_handle(TpmUint32::new(value))
                 .ok_or_else(|| anyhow!("parent missing"))?;
             Ok((
@@ -249,6 +245,11 @@ impl Load {
                 },
                 parent,
             ))
+        } else {
+            let (public, _) = device
+                .read_public(TpmUint32::new(value))
+                .map_err(device_err)?;
+            Ok((Tpm2bPublic { inner: public }, parent))
         }
     }
 
