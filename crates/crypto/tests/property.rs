@@ -7,6 +7,11 @@
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 
+use hegel::{
+    Settings, TestCase,
+    generators::{self as gs, BinaryGenerator, PrintableGenerator},
+    one_of,
+};
 use openssl::{
     bn::BigNum,
     derive::Deriver,
@@ -18,7 +23,6 @@ use openssl::{
     pkey_ctx::PkeyCtx,
     rsa::{Padding, Rsa},
 };
-use proptest::{prelude::*, test_runner::RngSeed};
 use std::{
     collections::hash_map::RandomState,
     hash::{BuildHasher, Hasher},
@@ -39,7 +43,7 @@ use tpm2_protocol::{
 };
 
 const SEED_VAR: &str = "TPM2_TEST_SEED";
-const CASES: u32 = 1024;
+const CASES: u64 = 1024;
 const SENTINEL: u8 = 0xa5;
 
 fn seed() -> u64 {
@@ -59,15 +63,13 @@ fn seed() -> u64 {
     })
 }
 
-fn config(cases: u32) -> ProptestConfig {
+fn config(cases: u64) -> Settings {
     let seed = seed();
     eprintln!("population {cases}, seed {seed:#018x} (rerun with {SEED_VAR}={seed:#018x})");
-    ProptestConfig {
-        cases,
-        rng_seed: RngSeed::Fixed(seed),
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    }
+    Settings::new()
+        .test_cases(cases)
+        .seed(Some(seed))
+        .database(None)
 }
 
 const HASHES: [TpmHash; 8] = [
@@ -237,32 +239,33 @@ fn marshal<T: TpmMarshal + TpmSized>(value: &T) -> Vec<u8> {
     buf
 }
 
-fn hash_strategy() -> impl Strategy<Value = TpmHash> {
-    prop::sample::select(HASHES.to_vec())
+fn hashes() -> impl PrintableGenerator<TpmHash> {
+    gs::sampled_from(HASHES.to_vec())
 }
 
-fn bytes(max: usize) -> impl Strategy<Value = Vec<u8>> {
-    prop::collection::vec(any::<u8>(), 0..=max)
+fn bytes(max: usize) -> BinaryGenerator {
+    gs::binary().max_size(max)
 }
 
-fn label_strategy() -> impl Strategy<Value = Vec<u8>> {
-    (bytes(16), any::<bool>()).prop_map(|(mut label, nul)| {
-        if nul {
-            label.push(0);
-        }
-        label
-    })
+#[hegel::composite]
+fn label(tc: &TestCase) -> Vec<u8> {
+    let mut label = tc.draw(bytes(16));
+    if tc.draw(gs::booleans()) {
+        label.push(0);
+    }
+    label
 }
 
-fn template_strategy() -> impl Strategy<Value = TpmPublicTemplate> {
-    let attributes = any::<u32>().prop_map(TpmaObject::from_bits_truncate);
-    (hash_strategy(), attributes, bytes(64)).prop_map(|(name_alg, attributes, policy)| {
-        TpmPublicTemplate::new()
-            .with_name_alg(name_alg)
-            .with_object_attributes(attributes)
-            .with_auth_policy(Tpm2bDigest::try_from(policy.as_slice()).unwrap())
-            .with_symmetric(TpmtSymDefObject::default())
-    })
+#[hegel::composite]
+fn template(tc: &TestCase) -> TpmPublicTemplate {
+    let name_alg = tc.draw(hashes());
+    let attributes = TpmaObject::from_bits_truncate(tc.draw(gs::integers::<u32>()));
+    let policy = tc.draw(bytes(64));
+    TpmPublicTemplate::new()
+        .with_name_alg(name_alg)
+        .with_object_attributes(attributes)
+        .with_auth_policy(Tpm2bDigest::try_from(policy.as_slice()).unwrap())
+        .with_symmetric(TpmtSymDefObject::default())
 }
 
 fn rsa_keys() -> &'static [PKey<Private>] {
@@ -289,370 +292,465 @@ fn ecc_keys() -> &'static [PKey<Private>] {
     })
 }
 
-fn template_string_strategy() -> impl Strategy<Value = String> {
-    let hash = prop::sample::select(ALL_HASHES.to_vec()).prop_map(|h| h.to_string());
-    let curve = prop::sample::select(CURVES.to_vec()).prop_map(|c| c.to_string());
-    let rsa_scheme = prop::sample::select(vec!["null", "rsassa", "rsapss", "rsaes", "oaep"]);
-    let ecc_scheme = prop::sample::select(vec![
-        "null",
-        "ecdsa",
-        "ecdh",
-        "ecdaa",
-        "ecschnorr",
-        "sm2",
-        "ecmqv",
-    ]);
-    let keyedhash = prop::sample::select(vec!["null", "xor", "hmac"]);
-    let rsa_bits = prop_oneof![
-        Just(0u16),
-        prop::sample::select(vec![1024u16, 2048, 3072, 4096]),
-        any::<u16>(),
-    ];
-    prop_oneof![
-        (rsa_bits, hash.clone(), prop::option::of(rsa_scheme)).prop_map(|(bits, hash, scheme)| {
-            match scheme {
-                Some(scheme) => format!("rsa-{bits}:{hash}:{scheme}"),
-                None => format!("rsa-{bits}:{hash}"),
-            }
-        }),
-        (curve, hash.clone(), prop::option::of(ecc_scheme)).prop_map(|(curve, hash, scheme)| {
-            match scheme {
-                Some(scheme) => format!("ecc-{curve}:{hash}:{scheme}"),
-                None => format!("ecc-{curve}:{hash}"),
-            }
-        }),
-        (keyedhash, hash).prop_map(|(scheme, hash)| format!("keyedhash-{scheme}:{hash}")),
-    ]
+#[hegel::composite]
+fn template_string(tc: &TestCase) -> String {
+    let hash = tc.draw(gs::sampled_from(ALL_HASHES.to_vec()));
+    let (prefix, schemes) = match tc.draw(gs::integers::<u8>().max_value(2)) {
+        0 => {
+            let bits = tc.draw(one_of!(
+                gs::just(0u16),
+                gs::sampled_from(vec![1024u16, 2048, 3072, 4096]),
+                gs::integers::<u16>(),
+            ));
+            (
+                format!("rsa-{bits}:{hash}"),
+                vec!["null", "rsassa", "rsapss", "rsaes", "oaep"],
+            )
+        }
+        1 => {
+            let curve = tc.draw(gs::sampled_from(CURVES.to_vec()));
+            (
+                format!("ecc-{curve}:{hash}"),
+                vec![
+                    "null",
+                    "ecdsa",
+                    "ecdh",
+                    "ecdaa",
+                    "ecschnorr",
+                    "sm2",
+                    "ecmqv",
+                ],
+            )
+        }
+        _ => {
+            let scheme = tc.draw(gs::sampled_from(vec!["null", "xor", "hmac"]));
+            return format!("keyedhash-{scheme}:{hash}");
+        }
+    };
+    match tc.draw(gs::optional(gs::sampled_from(schemes))) {
+        Some(scheme) => format!("{prefix}:{scheme}"),
+        None => prefix,
+    }
 }
 
-proptest! {
-    #![proptest_config(config(CASES))]
+#[hegel::test(config(CASES))]
+fn digest_matches_reference(tc: TestCase) {
+    let alg = tc.draw(hashes());
+    let chunks = tc.draw(gs::vecs(bytes(64)).max_size(3));
+    let extra = tc.draw(gs::integers::<usize>().max_value(3));
+    let refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
+    let expected = reference_digest(alg, &chunks.concat());
 
-    #[test]
-    fn digest_matches_reference(alg in hash_strategy(), chunks in prop::collection::vec(bytes(64), 0..4), extra in 0usize..4) {
-        let refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
-        let expected = reference_digest(alg, &chunks.concat());
+    assert_eq!(alg.size(), expected.len());
+    assert_eq!(&alg.digest(&refs).unwrap(), &expected);
 
-        prop_assert_eq!(alg.size(), expected.len());
-        prop_assert_eq!(&alg.digest(&refs).unwrap(), &expected);
+    let mut output = vec![SENTINEL; alg.size() + extra];
+    let len = alg.digest_into(&refs, &mut output).unwrap();
+    assert_eq!(&output[..len], expected.as_slice());
+    assert!(output[len..].iter().all(|b| *b == SENTINEL));
 
-        let mut output = vec![SENTINEL; alg.size() + extra];
-        let len = alg.digest_into(&refs, &mut output).unwrap();
-        prop_assert_eq!(&output[..len], expected.as_slice());
-        prop_assert!(output[len..].iter().all(|b| *b == SENTINEL));
+    let mut short = vec![0; alg.size() - 1 - extra.min(alg.size() - 1)];
+    assert_eq!(
+        alg.digest_into(&refs, &mut short),
+        Err(TpmCryptoError::BufferTooSmall {
+            expected: alg.size(),
+            actual: short.len()
+        })
+    );
+}
 
-        let mut short = vec![0; alg.size() - 1 - extra.min(alg.size() - 1)];
-        prop_assert_eq!(
-            alg.digest_into(&refs, &mut short),
-            Err(TpmCryptoError::BufferTooSmall { expected: alg.size(), actual: short.len() })
+#[hegel::test(config(CASES))]
+fn hmac_matches_reference(tc: TestCase) {
+    let alg = tc.draw(hashes());
+    let key = tc.draw(bytes(200));
+    let chunks = tc.draw(gs::vecs(bytes(64)).max_size(3));
+    let refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
+    if key.is_empty() {
+        assert_eq!(alg.hmac(&key, &refs), Err(TpmCryptoError::KeyIsEmpty));
+        return;
+    }
+
+    let expected = reference_hmac(alg, &key, &chunks.concat());
+    let mac = alg.hmac(&key, &refs).unwrap();
+    assert_eq!(&mac, &expected);
+
+    let mut output = vec![SENTINEL; mac.len() + 1];
+    let len = alg.hmac_into(&key, &refs, &mut output).unwrap();
+    assert_eq!(&output[..len], mac.as_slice());
+    assert_eq!(output[len], SENTINEL);
+    let mut short = vec![0; mac.len() - 1];
+    assert_eq!(
+        alg.hmac_into(&key, &refs, &mut short),
+        Err(TpmCryptoError::BufferTooSmall {
+            expected: mac.len(),
+            actual: mac.len() - 1
+        })
+    );
+
+    assert_eq!(alg.hmac_verify(&key, &refs, &mac), Ok(()));
+    let mut bad = mac.clone();
+    let bit = tc.draw(gs::integers::<usize>().max_value(bad.len() * 8 - 1));
+    bad[bit / 8] ^= 1 << (bit % 8);
+    assert_eq!(
+        alg.hmac_verify(&key, &refs, &bad),
+        Err(TpmCryptoError::MacMismatch)
+    );
+    assert_eq!(
+        alg.hmac_verify(&key, &refs, &mac[..mac.len() - 1]),
+        Err(TpmCryptoError::MacMismatch)
+    );
+}
+
+#[hegel::test(config(CASES))]
+fn kdfa_matches_reference(tc: TestCase) {
+    let alg = tc.draw(hashes());
+    let key = tc.draw(bytes(64));
+    let label = tc.draw(label());
+    let context_u = tc.draw(bytes(32));
+    let context_v = tc.draw(bytes(32));
+    let bits = tc.draw(gs::integers::<usize>().max_value(1100));
+    if key.is_empty() {
+        assert_eq!(
+            alg.kdfa(&key, &label, &context_u, &context_v, bits),
+            Err(TpmCryptoError::KeyIsEmpty)
+        );
+        return;
+    }
+
+    let expected = reference_kdfa(alg, &key, &label, &context_u, &context_v, bits);
+    assert_eq!(
+        &alg.kdfa(&key, &label, &context_u, &context_v, bits)
+            .unwrap(),
+        &expected
+    );
+
+    let mut output = vec![SENTINEL; expected.len() + 1];
+    let len = alg
+        .kdfa_into(&key, &label, &context_u, &context_v, bits, &mut output)
+        .unwrap();
+    assert_eq!(&output[..len], expected.as_slice());
+    assert_eq!(output[len], SENTINEL);
+
+    if !expected.is_empty() {
+        let mut short = vec![0; expected.len() - 1];
+        assert_eq!(
+            alg.kdfa_into(&key, &label, &context_u, &context_v, bits, &mut short),
+            Err(TpmCryptoError::BufferTooSmall {
+                expected: expected.len(),
+                actual: short.len()
+            })
         );
     }
 
-    #[test]
-    fn hmac_matches_reference(alg in hash_strategy(), key in bytes(200), chunks in prop::collection::vec(bytes(64), 0..4), flip in any::<prop::sample::Index>()) {
-        let refs: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
-        if key.is_empty() {
-            prop_assert_eq!(alg.hmac(&key, &refs), Err(TpmCryptoError::KeyIsEmpty));
-            return Ok(());
-        }
+    let too_large = usize::try_from(u64::from(u32::MAX) + 1).unwrap() + bits;
+    assert_eq!(
+        alg.kdfa(&key, &label, &context_u, &context_v, too_large),
+        Err(TpmCryptoError::InvalidKdfKeyBits(too_large))
+    );
+}
 
-        let expected = reference_hmac(alg, &key, &chunks.concat());
-        let mac = alg.hmac(&key, &refs).unwrap();
-        prop_assert_eq!(&mac, &expected);
+#[hegel::test(config(CASES))]
+fn kdfe_matches_reference(tc: TestCase) {
+    let alg = tc.draw(hashes());
+    let z = tc.draw(bytes(66));
+    let label = tc.draw(label());
+    let context_u = tc.draw(bytes(66));
+    let context_v = tc.draw(bytes(66));
+    let bits = tc.draw(gs::integers::<usize>().max_value(1100));
+    let expected = reference_kdfe(alg, &z, &label, &context_u, &context_v, bits);
+    assert_eq!(
+        &alg.kdfe(&z, &label, &context_u, &context_v, bits).unwrap(),
+        &expected
+    );
 
-        let mut output = vec![SENTINEL; mac.len() + 1];
-        let len = alg.hmac_into(&key, &refs, &mut output).unwrap();
-        prop_assert_eq!(&output[..len], mac.as_slice());
-        prop_assert_eq!(output[len], SENTINEL);
-        let mut short = vec![0; mac.len() - 1];
-        prop_assert_eq!(
-            alg.hmac_into(&key, &refs, &mut short),
-            Err(TpmCryptoError::BufferTooSmall { expected: mac.len(), actual: mac.len() - 1 })
-        );
+    let mut output = vec![SENTINEL; expected.len() + 1];
+    let len = alg
+        .kdfe_into(&z, &label, &context_u, &context_v, bits, &mut output)
+        .unwrap();
+    assert_eq!(&output[..len], expected.as_slice());
+    assert_eq!(output[len], SENTINEL);
 
-        prop_assert_eq!(alg.hmac_verify(&key, &refs, &mac), Ok(()));
-        let mut bad = mac.clone();
-        let bit = flip.index(bad.len() * 8);
-        bad[bit / 8] ^= 1 << (bit % 8);
-        prop_assert_eq!(alg.hmac_verify(&key, &refs, &bad), Err(TpmCryptoError::MacMismatch));
-        prop_assert_eq!(
-            alg.hmac_verify(&key, &refs, &mac[..mac.len() - 1]),
-            Err(TpmCryptoError::MacMismatch)
-        );
-    }
-
-    #[test]
-    fn kdfa_matches_reference(alg in hash_strategy(), key in bytes(64), label in label_strategy(), context_u in bytes(32), context_v in bytes(32), bits in 0usize..=1100) {
-        if key.is_empty() {
-            prop_assert_eq!(alg.kdfa(&key, &label, &context_u, &context_v, bits), Err(TpmCryptoError::KeyIsEmpty));
-            return Ok(());
-        }
-
-        let expected = reference_kdfa(alg, &key, &label, &context_u, &context_v, bits);
-        prop_assert_eq!(&alg.kdfa(&key, &label, &context_u, &context_v, bits).unwrap(), &expected);
-
-        let mut output = vec![SENTINEL; expected.len() + 1];
-        let len = alg.kdfa_into(&key, &label, &context_u, &context_v, bits, &mut output).unwrap();
-        prop_assert_eq!(&output[..len], expected.as_slice());
-        prop_assert_eq!(output[len], SENTINEL);
-
-        if !expected.is_empty() {
-            let mut short = vec![0; expected.len() - 1];
-            prop_assert_eq!(
-                alg.kdfa_into(&key, &label, &context_u, &context_v, bits, &mut short),
-                Err(TpmCryptoError::BufferTooSmall { expected: expected.len(), actual: short.len() })
-            );
-        }
-
-        let too_large = usize::try_from(u64::from(u32::MAX) + 1).unwrap() + bits;
-        prop_assert_eq!(
-            alg.kdfa(&key, &label, &context_u, &context_v, too_large),
-            Err(TpmCryptoError::InvalidKdfKeyBits(too_large))
+    if !expected.is_empty() {
+        let mut short = vec![0; expected.len() - 1];
+        assert_eq!(
+            alg.kdfe_into(&z, &label, &context_u, &context_v, bits, &mut short),
+            Err(TpmCryptoError::BufferTooSmall {
+                expected: expected.len(),
+                actual: short.len()
+            })
         );
     }
 
-    #[test]
-    fn kdfe_matches_reference(alg in hash_strategy(), z in bytes(66), label in label_strategy(), context_u in bytes(66), context_v in bytes(66), bits in 0usize..=1100) {
-        let expected = reference_kdfe(alg, &z, &label, &context_u, &context_v, bits);
-        prop_assert_eq!(&alg.kdfe(&z, &label, &context_u, &context_v, bits).unwrap(), &expected);
+    let too_large = usize::try_from(u64::from(u32::MAX) + 1).unwrap() + bits;
+    assert_eq!(
+        alg.kdfe(&z, &label, &context_u, &context_v, too_large),
+        Err(TpmCryptoError::InvalidKdfKeyBits(too_large))
+    );
+}
 
-        let mut output = vec![SENTINEL; expected.len() + 1];
-        let len = alg.kdfe_into(&z, &label, &context_u, &context_v, bits, &mut output).unwrap();
-        prop_assert_eq!(&output[..len], expected.as_slice());
-        prop_assert_eq!(output[len], SENTINEL);
+#[hegel::test(config(CASES))]
+fn algorithm_conversions_round_trip(tc: TestCase) {
+    let raw = tc.draw(gs::integers::<u16>());
+    let alg = tc.draw(gs::sampled_from(ALL_HASHES.to_vec()));
+    let curve = tc.draw(gs::sampled_from(CURVES.to_vec()));
+    assert_eq!(TpmHash::try_from(TpmAlgId::from(alg)), Ok(alg));
+    assert_eq!(TpmHash::from_str(&alg.to_string()).unwrap(), alg);
 
-        if !expected.is_empty() {
-            let mut short = vec![0; expected.len() - 1];
-            prop_assert_eq!(
-                alg.kdfe_into(&z, &label, &context_u, &context_v, bits, &mut short),
-                Err(TpmCryptoError::BufferTooSmall { expected: expected.len(), actual: short.len() })
-            );
-        }
-
-        let too_large = usize::try_from(u64::from(u32::MAX) + 1).unwrap() + bits;
-        prop_assert_eq!(
-            alg.kdfe(&z, &label, &context_u, &context_v, too_large),
-            Err(TpmCryptoError::InvalidKdfKeyBits(too_large))
-        );
-    }
-
-    #[test]
-    fn algorithm_conversions_round_trip(raw in any::<u16>(), hash_index in 0..ALL_HASHES.len(), curve_index in 0..CURVES.len()) {
-        let alg = ALL_HASHES[hash_index];
-        prop_assert_eq!(TpmHash::try_from(TpmAlgId::from(alg)), Ok(alg));
-        prop_assert_eq!(TpmHash::from_str(&alg.to_string()).unwrap(), alg);
-
-        if let Ok(id) = TpmAlgId::try_from(raw) {
-            let expected = ALL_HASHES.iter().find(|h| TpmAlgId::from(**h) == id).copied();
-            match TpmHash::try_from(id) {
-                Ok(hash) => prop_assert_eq!(Some(hash), expected),
-                Err(err) => {
-                    prop_assert_eq!(err, TpmCryptoError::InvalidHash);
-                    prop_assert_eq!(expected, None);
-                }
-            }
-        }
-
-        let curve = CURVES[curve_index];
-        let id = TpmEccCurve::from(curve);
-        prop_assert_eq!(TpmEllipticCurve::try_from(id), Ok(curve));
-        prop_assert_eq!(TpmEllipticCurve::from_str(&curve.to_string()).unwrap(), curve);
-        let ecdh = ECDH_CURVES.iter().find(|c| c.0 == curve);
-        match Nid::try_from(curve) {
-            Ok(nid) => {
-                prop_assert_eq!(TpmEllipticCurve::try_from(nid), Ok(curve));
-                if let Some(entry) = ecdh {
-                    prop_assert_eq!(entry.1, nid);
-                }
-            }
-            Err(err) => {
-                prop_assert_eq!(err, TpmCryptoError::InvalidEccCurve(id));
-                prop_assert!(ecdh.is_none());
-            }
-        }
-    }
-
-    #[test]
-    fn template_strings_round_trip(input in template_string_strategy()) {
-        if input.starts_with("rsa-0:") {
-            prop_assert_eq!(TpmPublicTemplate::from_str(&input), Err(TpmCryptoError::InvalidKeyBits(0)));
-            return Ok(());
-        }
-        let template = TpmPublicTemplate::from_str(&input).unwrap();
-        let output = String::try_from(&template).unwrap();
-        prop_assert_eq!(&output, &input);
-
-        let public = TpmtPublic::try_from(&template).unwrap();
-        prop_assert_eq!(public.object_type, template.object_type());
-        prop_assert_eq!(public.name_alg, template.name_alg());
-        let back = TpmPublicTemplate::try_from(&public).unwrap();
-        prop_assert_eq!(&back, &template);
-        prop_assert_eq!(String::try_from(&back).unwrap(), input);
-    }
-
-    #[test]
-    fn template_parser_is_total(input in "[a-z0-9:-]{0,40}", prefix in prop::sample::select(vec!["", "rsa-", "ecc-", "keyedhash-"])) {
-        let input = format!("{prefix}{input}");
-        if let Ok(template) = TpmPublicTemplate::from_str(&input) {
-            let output = String::try_from(&template).unwrap();
-            prop_assert_eq!(TpmPublicTemplate::from_str(&output).unwrap(), template);
-        }
-    }
-
-    #[test]
-    fn rsa_try_new_validates_shape(bits in any::<u16>(), len in 0usize..=512, exponent in any::<u32>(), canonical in any::<bool>()) {
-        let (bits, len) = if canonical {
-            let bytes = len.max(1);
-            (u16::try_from(bytes * 8).unwrap(), bytes)
-        } else {
-            (bits, len)
-        };
-        let modulus = Tpm2bPublicKeyRsa::try_from(vec![0xc3; len].as_slice()).unwrap();
-        let result = TpmRsaExternalKey::try_new(modulus, TpmUint32::new(exponent), TpmUint16::new(bits));
-
-        if bits == 0 || bits % 8 != 0 {
-            prop_assert_eq!(result, Err(TpmCryptoError::InvalidKeyBits(bits)));
-        } else if len != usize::from(bits / 8) {
-            prop_assert_eq!(result, Err(TpmCryptoError::InvalidRsaModulus(vec![0xc3; len])));
-        } else if exponent != 0 && (exponent < 3 || exponent % 2 == 0) {
-            prop_assert_eq!(result, Err(TpmCryptoError::InvalidRsaExponent(TpmUint32::new(exponent))));
-        } else {
-            let key = result.unwrap();
-            prop_assert_eq!(key.key_bits().value(), bits);
-            prop_assert_eq!(key.exponent().value(), exponent);
-        }
-    }
-
-    #[test]
-    fn rsa_public_area_round_trips(bytes in 1usize..=512, exponent in prop::sample::select(vec![0u32, 3, 5, 17, 257, 0x0001_0003]), template in template_strategy(), seed_byte in any::<u8>()) {
-        let modulus = Tpm2bPublicKeyRsa::try_from(vec![seed_byte | 0x80; bytes].as_slice()).unwrap();
-        let bits = u16::try_from(bytes * 8).unwrap();
-        let key = TpmRsaExternalKey::try_new(modulus, TpmUint32::new(exponent), TpmUint16::new(bits)).unwrap();
-        let public = key.to_public(&template);
-
-        prop_assert_eq!(public.object_type, TpmAlgId::Rsa);
-        prop_assert_eq!(public.name_alg, template.name_alg());
-        prop_assert_eq!(public.object_attributes, template.object_attributes());
-        prop_assert_eq!(public.auth_policy, template.auth_policy());
-        prop_assert_eq!(TpmRsaExternalKey::try_from(&public), Ok(key));
-
-        let name_alg = TpmHash::try_from(public.name_alg).unwrap();
-        let mut expected = public.name_alg.value().to_be_bytes().to_vec();
-        expected.extend(reference_digest(name_alg, &marshal(&public)));
-        prop_assert_eq!(tpm_make_name(&public).unwrap().to_vec(), expected);
-
-        let mut ecc = public.clone();
-        ecc.object_type = TpmAlgId::Ecc;
-        prop_assert!(TpmRsaExternalKey::try_from(&ecc).is_err());
-        prop_assert!(TpmEccExternalKey::try_from(&public).is_err());
-    }
-
-    #[test]
-    fn ecc_try_new_validates_shape(curve_index in 0..CURVES.len(), x_len in 0usize..=66, y_len in 0usize..=66, canonical in any::<bool>()) {
-        let curve = CURVES[curve_index];
-        let size = ECDH_CURVES
+    if let Ok(id) = TpmAlgId::try_from(raw) {
+        let expected = ALL_HASHES
             .iter()
-            .find(|c| c.0 == curve)
-            .map(|c| c.2)
-            .or((curve == TpmEllipticCurve::Sm2P256).then_some(32));
-        let (x_len, y_len) = match (canonical, size) {
-            (true, Some(size)) => (size, size),
-            _ => (x_len, y_len),
-        };
-        let point = TpmsEccPoint {
-            x: Tpm2bEccParameter::try_from(vec![1; x_len].as_slice()).unwrap(),
-            y: Tpm2bEccParameter::try_from(vec![2; y_len].as_slice()).unwrap(),
-        };
-        let result = TpmEccExternalKey::try_new(curve, point);
-
-        match size {
-            None => prop_assert_eq!(result, Err(TpmCryptoError::InvalidEccCurve(curve.into()))),
-            Some(size) if x_len == size && y_len == size => {
-                let key = result.unwrap();
-                prop_assert_eq!(key.curve(), curve);
-                prop_assert_eq!(key.unique(), &point);
+            .find(|h| TpmAlgId::from(**h) == id)
+            .copied();
+        match TpmHash::try_from(id) {
+            Ok(hash) => assert_eq!(Some(hash), expected),
+            Err(err) => {
+                assert_eq!(err, TpmCryptoError::InvalidHash);
+                assert_eq!(expected, None);
             }
-            Some(size) => prop_assert_eq!(
-                result,
-                Err(TpmCryptoError::InvalidEccPoint {
-                    curve: curve.into(),
-                    x_len,
-                    y_len,
-                    expected_len: size,
-                })
-            ),
+        }
+    }
+
+    let id = TpmEccCurve::from(curve);
+    assert_eq!(TpmEllipticCurve::try_from(id), Ok(curve));
+    assert_eq!(
+        TpmEllipticCurve::from_str(&curve.to_string()).unwrap(),
+        curve
+    );
+    let ecdh = ECDH_CURVES.iter().find(|c| c.0 == curve);
+    match Nid::try_from(curve) {
+        Ok(nid) => {
+            assert_eq!(TpmEllipticCurve::try_from(nid), Ok(curve));
+            if let Some(entry) = ecdh {
+                assert_eq!(entry.1, nid);
+            }
+        }
+        Err(err) => {
+            assert_eq!(err, TpmCryptoError::InvalidEccCurve(id));
+            assert!(ecdh.is_none());
         }
     }
 }
 
-proptest! {
-    #![proptest_config(config(CASES / 4))]
-
-    #[test]
-    fn rsa_seed_decrypts_with_private_key(key_index in 0..2usize, alg in hash_strategy()) {
-        let pkey = &rsa_keys()[key_index];
-        let rsa = pkey.rsa().unwrap();
-        let (key, sensitive) = TpmRsaExternalKey::from_der(&pkey.private_key_to_der().unwrap()).unwrap();
-
-        prop_assert_eq!(key.public_key().to_vec(), rsa.n().to_vec());
-        prop_assert_eq!(usize::from(key.key_bits().value()), rsa.size() as usize * 8);
-        let e = rsa.e().to_vec();
-        let e = e.iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b));
-        prop_assert_eq!(key.exponent().value(), if e == 65537 { 0 } else { e });
-        prop_assert_eq!(sensitive.to_vec(), rsa.p().unwrap().to_vec());
-
-        let (seed, encrypted) = key.to_seed(alg).unwrap();
-        prop_assert_eq!(seed.as_ref().len(), alg.size());
-        prop_assert_eq!(encrypted.as_ref().len(), rsa.size() as usize);
-
-        let oaep = Md::from_nid(md(alg).type_()).unwrap();
-        let mut ctx = PkeyCtx::new(pkey).unwrap();
-        ctx.decrypt_init().unwrap();
-        ctx.set_rsa_padding(Padding::PKCS1_OAEP).unwrap();
-        ctx.set_rsa_oaep_md(oaep).unwrap();
-        ctx.set_rsa_mgf1_md(oaep).unwrap();
-        ctx.set_rsa_oaep_label(b"DUPLICATE\0").unwrap();
-        let mut decrypted = Vec::new();
-        ctx.decrypt_to_vec(encrypted.as_ref(), &mut decrypted).unwrap();
-        prop_assert_eq!(decrypted.as_slice(), seed.as_ref());
+#[hegel::test(config(CASES))]
+fn template_strings_round_trip(tc: TestCase) {
+    let input = tc.draw(template_string());
+    if input.starts_with("rsa-0:") {
+        assert_eq!(
+            TpmPublicTemplate::from_str(&input),
+            Err(TpmCryptoError::InvalidKeyBits(0))
+        );
+        return;
     }
+    let template = TpmPublicTemplate::from_str(&input).unwrap();
+    let output = String::try_from(&template).unwrap();
+    assert_eq!(&output, &input);
 
-    #[test]
-    fn ecc_seed_derives_from_shared_secret(key_index in 0..ECDH_CURVES.len(), alg in hash_strategy(), template in template_strategy()) {
-        let (curve, nid, size) = ECDH_CURVES[key_index];
-        let pkey = &ecc_keys()[key_index];
-        let ec = pkey.ec_key().unwrap();
-        let (key, sensitive) = TpmEccExternalKey::from_der(&pkey.private_key_to_der().unwrap()).unwrap();
+    let public = TpmtPublic::try_from(&template).unwrap();
+    assert_eq!(public.object_type, template.object_type());
+    assert_eq!(public.name_alg, template.name_alg());
+    let back = TpmPublicTemplate::try_from(&public).unwrap();
+    assert_eq!(&back, &template);
+    assert_eq!(String::try_from(&back).unwrap(), input);
+}
 
-        prop_assert_eq!(key.curve(), curve);
-        prop_assert_eq!(key.unique().x.as_ref().len(), size);
-        prop_assert_eq!(key.unique().y.as_ref().len(), size);
-        prop_assert_eq!(sensitive.to_vec(), ec.private_key().to_vec());
-
-        let public = key.to_public(&template);
-        prop_assert_eq!(public.object_type, TpmAlgId::Ecc);
-        prop_assert!(matches!(public.parameters, TpmuPublicParms::Ecc(p) if p.curve_id == curve.into()));
-        prop_assert!(matches!(public.unique, TpmuPublicId::Ecc(p) if p == *key.unique()));
-        prop_assert_eq!(TpmEccExternalKey::try_from(&public), Ok(key.clone()));
-
-        let (seed, secret) = key.to_seed(alg).unwrap();
-        let (ephemeral, rest) = TpmsEccPoint::unmarshal(secret.as_ref()).unwrap();
-        prop_assert!(rest.is_empty());
-        prop_assert_eq!(ephemeral.x.as_ref().len(), size);
-        prop_assert_eq!(ephemeral.y.as_ref().len(), size);
-
-        let group = EcGroup::from_curve_name(nid).unwrap();
-        let x = BigNum::from_slice(ephemeral.x.as_ref()).unwrap();
-        let y = BigNum::from_slice(ephemeral.y.as_ref()).unwrap();
-        let peer = EcKey::from_public_key_affine_coordinates(&group, &x, &y).unwrap();
-        peer.check_key().unwrap();
-
-        let peer = PKey::from_ec_key(peer).unwrap();
-        let mut deriver = Deriver::new(pkey).unwrap();
-        deriver.set_peer(&peer).unwrap();
-        let z = deriver.derive_to_vec().unwrap();
-
-        let expected = reference_kdfe(alg, &z, b"DUPLICATE", ephemeral.x.as_ref(), key.unique().x.as_ref(), alg.size() * 8);
-        prop_assert_eq!(seed.as_ref(), expected.as_slice());
+#[hegel::test(config(CASES))]
+fn template_parser_is_total(tc: TestCase) {
+    let input = tc.draw(
+        gs::text()
+            .alphabet("abcdefghijklmnopqrstuvwxyz0123456789:-")
+            .max_size(40),
+    );
+    let prefix = tc.draw(gs::sampled_from(vec!["", "rsa-", "ecc-", "keyedhash-"]));
+    let input = format!("{prefix}{input}");
+    if let Ok(template) = TpmPublicTemplate::from_str(&input) {
+        let output = String::try_from(&template).unwrap();
+        assert_eq!(TpmPublicTemplate::from_str(&output).unwrap(), template);
     }
+}
+
+#[hegel::test(config(CASES))]
+fn rsa_try_new_validates_shape(tc: TestCase) {
+    let bits = tc.draw(gs::integers::<u16>());
+    let len = tc.draw(gs::integers::<usize>().max_value(512));
+    let exponent = tc.draw(gs::integers::<u32>());
+    let canonical = tc.draw(gs::booleans());
+    let (bits, len) = if canonical {
+        let bytes = len.max(1);
+        (u16::try_from(bytes * 8).unwrap(), bytes)
+    } else {
+        (bits, len)
+    };
+    let modulus = Tpm2bPublicKeyRsa::try_from(vec![0xc3; len].as_slice()).unwrap();
+    let result =
+        TpmRsaExternalKey::try_new(modulus, TpmUint32::new(exponent), TpmUint16::new(bits));
+
+    if bits == 0 || bits % 8 != 0 {
+        assert_eq!(result, Err(TpmCryptoError::InvalidKeyBits(bits)));
+    } else if len != usize::from(bits / 8) {
+        assert_eq!(
+            result,
+            Err(TpmCryptoError::InvalidRsaModulus(vec![0xc3; len]))
+        );
+    } else if exponent != 0 && (exponent < 3 || exponent.is_multiple_of(2)) {
+        assert_eq!(
+            result,
+            Err(TpmCryptoError::InvalidRsaExponent(TpmUint32::new(exponent)))
+        );
+    } else {
+        let key = result.unwrap();
+        assert_eq!(key.key_bits().value(), bits);
+        assert_eq!(key.exponent().value(), exponent);
+    }
+}
+
+#[hegel::test(config(CASES))]
+fn rsa_public_area_round_trips(tc: TestCase) {
+    let bytes = tc.draw(gs::integers::<usize>().min_value(1).max_value(512));
+    let exponent = tc.draw(gs::sampled_from(vec![0u32, 3, 5, 17, 257, 0x0001_0003]));
+    let template = tc.draw(template());
+    let seed_byte = tc.draw(gs::integers::<u8>());
+    let modulus = Tpm2bPublicKeyRsa::try_from(vec![seed_byte | 0x80; bytes].as_slice()).unwrap();
+    let bits = u16::try_from(bytes * 8).unwrap();
+    let key = TpmRsaExternalKey::try_new(modulus, TpmUint32::new(exponent), TpmUint16::new(bits))
+        .unwrap();
+    let public = key.to_public(&template);
+
+    assert_eq!(public.object_type, TpmAlgId::Rsa);
+    assert_eq!(public.name_alg, template.name_alg());
+    assert_eq!(public.object_attributes, template.object_attributes());
+    assert_eq!(public.auth_policy, template.auth_policy());
+    assert_eq!(TpmRsaExternalKey::try_from(&public), Ok(key));
+
+    let name_alg = TpmHash::try_from(public.name_alg).unwrap();
+    let mut expected = public.name_alg.value().to_be_bytes().to_vec();
+    expected.extend(reference_digest(name_alg, &marshal(&public)));
+    assert_eq!(tpm_make_name(&public).unwrap().to_vec(), expected);
+
+    let mut ecc = public.clone();
+    ecc.object_type = TpmAlgId::Ecc;
+    assert!(TpmRsaExternalKey::try_from(&ecc).is_err());
+    assert!(TpmEccExternalKey::try_from(&public).is_err());
+}
+
+#[hegel::test(config(CASES))]
+fn ecc_try_new_validates_shape(tc: TestCase) {
+    let curve = tc.draw(gs::sampled_from(CURVES.to_vec()));
+    let x_len = tc.draw(gs::integers::<usize>().max_value(66));
+    let y_len = tc.draw(gs::integers::<usize>().max_value(66));
+    let canonical = tc.draw(gs::booleans());
+    let size = ECDH_CURVES
+        .iter()
+        .find(|c| c.0 == curve)
+        .map(|c| c.2)
+        .or((curve == TpmEllipticCurve::Sm2P256).then_some(32));
+    let (x_len, y_len) = match (canonical, size) {
+        (true, Some(size)) => (size, size),
+        _ => (x_len, y_len),
+    };
+    let point = TpmsEccPoint {
+        x: Tpm2bEccParameter::try_from(vec![1; x_len].as_slice()).unwrap(),
+        y: Tpm2bEccParameter::try_from(vec![2; y_len].as_slice()).unwrap(),
+    };
+    let result = TpmEccExternalKey::try_new(curve, point);
+
+    match size {
+        None => assert_eq!(result, Err(TpmCryptoError::InvalidEccCurve(curve.into()))),
+        Some(size) if x_len == size && y_len == size => {
+            let key = result.unwrap();
+            assert_eq!(key.curve(), curve);
+            assert_eq!(key.unique(), &point);
+        }
+        Some(size) => assert_eq!(
+            result,
+            Err(TpmCryptoError::InvalidEccPoint {
+                curve: curve.into(),
+                x_len,
+                y_len,
+                expected_len: size,
+            })
+        ),
+    }
+}
+
+#[hegel::test(config(CASES / 4))]
+fn rsa_seed_decrypts_with_private_key(tc: TestCase) {
+    let key_index = tc.draw(gs::integers::<usize>().max_value(1));
+    let alg = tc.draw(hashes());
+    let pkey = &rsa_keys()[key_index];
+    let rsa = pkey.rsa().unwrap();
+    let (key, sensitive) =
+        TpmRsaExternalKey::from_der(&pkey.private_key_to_der().unwrap()).unwrap();
+
+    assert_eq!(key.public_key().to_vec(), rsa.n().to_vec());
+    assert_eq!(usize::from(key.key_bits().value()), rsa.size() as usize * 8);
+    let e = rsa.e().to_vec();
+    let e = e.iter().fold(0u32, |acc, b| (acc << 8) | u32::from(*b));
+    assert_eq!(key.exponent().value(), if e == 65537 { 0 } else { e });
+    assert_eq!(sensitive.to_vec(), rsa.p().unwrap().to_vec());
+
+    let (seed, encrypted) = key.to_seed(alg).unwrap();
+    assert_eq!(seed.as_ref().len(), alg.size());
+    assert_eq!(encrypted.as_ref().len(), rsa.size() as usize);
+
+    let oaep = Md::from_nid(md(alg).type_()).unwrap();
+    let mut ctx = PkeyCtx::new(pkey).unwrap();
+    ctx.decrypt_init().unwrap();
+    ctx.set_rsa_padding(Padding::PKCS1_OAEP).unwrap();
+    ctx.set_rsa_oaep_md(oaep).unwrap();
+    ctx.set_rsa_mgf1_md(oaep).unwrap();
+    ctx.set_rsa_oaep_label(b"DUPLICATE\0").unwrap();
+    let mut decrypted = Vec::new();
+    ctx.decrypt_to_vec(encrypted.as_ref(), &mut decrypted)
+        .unwrap();
+    assert_eq!(decrypted.as_slice(), seed.as_ref());
+}
+
+#[hegel::test(config(CASES / 4))]
+fn ecc_seed_derives_from_shared_secret(tc: TestCase) {
+    let key_index = tc.draw(gs::integers::<usize>().max_value(ECDH_CURVES.len() - 1));
+    let alg = tc.draw(hashes());
+    let template = tc.draw(template());
+    let (curve, nid, size) = ECDH_CURVES[key_index];
+    let pkey = &ecc_keys()[key_index];
+    let ec = pkey.ec_key().unwrap();
+    let (key, sensitive) =
+        TpmEccExternalKey::from_der(&pkey.private_key_to_der().unwrap()).unwrap();
+
+    assert_eq!(key.curve(), curve);
+    assert_eq!(key.unique().x.as_ref().len(), size);
+    assert_eq!(key.unique().y.as_ref().len(), size);
+    assert_eq!(sensitive.to_vec(), ec.private_key().to_vec());
+
+    let public = key.to_public(&template);
+    assert_eq!(public.object_type, TpmAlgId::Ecc);
+    assert!(matches!(public.parameters, TpmuPublicParms::Ecc(p) if p.curve_id == curve.into()));
+    assert!(matches!(public.unique, TpmuPublicId::Ecc(p) if p == *key.unique()));
+    assert_eq!(TpmEccExternalKey::try_from(&public), Ok(key.clone()));
+
+    let (seed, secret) = key.to_seed(alg).unwrap();
+    let (ephemeral, rest) = TpmsEccPoint::unmarshal(secret.as_ref()).unwrap();
+    assert_eq!(rest, []);
+    assert_eq!(ephemeral.x.as_ref().len(), size);
+    assert_eq!(ephemeral.y.as_ref().len(), size);
+
+    let group = EcGroup::from_curve_name(nid).unwrap();
+    let x = BigNum::from_slice(ephemeral.x.as_ref()).unwrap();
+    let y = BigNum::from_slice(ephemeral.y.as_ref()).unwrap();
+    let peer = EcKey::from_public_key_affine_coordinates(&group, &x, &y).unwrap();
+    peer.check_key().unwrap();
+
+    let peer = PKey::from_ec_key(peer).unwrap();
+    let mut deriver = Deriver::new(pkey).unwrap();
+    deriver.set_peer(&peer).unwrap();
+    let z = deriver.derive_to_vec().unwrap();
+
+    let expected = reference_kdfe(
+        alg,
+        &z,
+        b"DUPLICATE",
+        ephemeral.x.as_ref(),
+        key.unique().x.as_ref(),
+        alg.size() * 8,
+    );
+    assert_eq!(seed.as_ref(), expected.as_slice());
 }
