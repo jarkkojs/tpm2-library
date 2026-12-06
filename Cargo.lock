@@ -1195,8 +1195,8 @@ version = "1.2.5"
 name = "tpm2-tpmkey"
 version = "1.2.5"
 dependencies = [
+ "hegeltest",
  "pem",
- "proptest",
  "rasn",
  "strum",
  "tpm2-protocol",
