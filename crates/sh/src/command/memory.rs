@@ -134,7 +134,9 @@ impl Memory {
     ) -> HashMap<Tpm2bName, String> {
         let mut name_to_handle = HashMap::new();
 
-        if let Ok(persistent_map) = crate::command::common::fetch_persistent_names(device) {
+        if let Ok(persistent_map) =
+            crate::command::common::fetch_device_names(device, TpmHt::Persistent)
+        {
             for (handle, name) in persistent_map {
                 name_to_handle.insert(name, format!("{:08x}", handle.value()));
             }

@@ -236,16 +236,18 @@ pub fn resolve_public_template(
     Ok((&template_with_attrs).try_into()?)
 }
 
-/// Fetches the mapping of persistent handles to their names from the device.
+/// Fetches the mapping of handles in the given class to their names from the
+/// device.
 ///
 /// # Errors
 ///
 /// Returns an error if fetching handles fails.
-pub fn fetch_persistent_names(device: &mut TpmDevice) -> Result<HashMap<TpmHandle, Tpm2bName>> {
+pub fn fetch_device_names(
+    device: &mut TpmDevice,
+    class: TpmHt,
+) -> Result<HashMap<TpmHandle, Tpm2bName>> {
     let mut map = HashMap::new();
-    let handles = device
-        .fetch_handles(TpmHt::Persistent)
-        .map_err(device_err)?;
+    let handles = device.fetch_handles(class).map_err(device_err)?;
 
     for h in handles {
         if let Ok((_, name)) = device.read_public(h) {
@@ -261,7 +263,7 @@ fn fetch_handle_names(
     state: &mut TaskState,
     device: &mut TpmDevice,
 ) -> Result<HashMap<TpmHandle, Tpm2bName>> {
-    let mut map = fetch_persistent_names(device)?;
+    let mut map = fetch_device_names(device, TpmHt::Persistent)?;
 
     for (vhandle, key) in state.cache.key_iter() {
         let name = tpm_make_name(key.public())?;

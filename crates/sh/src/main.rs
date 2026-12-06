@@ -30,6 +30,7 @@ use std::{
 use argh::{EarlyExit, FromArgs};
 use indicatif::ProgressBar;
 use tpm2_device::{TpmDevice, TpmPosixDevice};
+use tpm2_protocol::data::TpmHt;
 use tpm2_vtpm::VtpmCache;
 
 /// A global flag to signal graceful teardown of the application.
@@ -167,7 +168,7 @@ fn execute_cli(cli: &TopLevel, cache_dir: &std::path::Path) -> Result<()> {
 
     let persistent_handles = if let Some(device_rc) = &shared_device {
         let mut device = device_rc.borrow_mut();
-        let name_map = command::common::fetch_persistent_names(&mut device)?;
+        let name_map = command::common::fetch_device_names(&mut device, TpmHt::Persistent)?;
         name_map.into_iter().map(|(h, name)| (name, h)).collect()
     } else {
         HashMap::new()
