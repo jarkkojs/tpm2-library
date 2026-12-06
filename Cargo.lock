@@ -1180,8 +1180,8 @@ dependencies = [
 name = "tpm2-policy-language"
 version = "1.2.5"
 dependencies = [
+ "hegeltest",
  "hex",
- "proptest",
  "strum",
  "tpm2-crypto",
  "tpm2-protocol",
