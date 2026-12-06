@@ -1165,11 +1165,11 @@ dependencies = [
 name = "tpm2-device"
 version = "1.2.5"
 dependencies = [
+ "hegeltest",
  "hex",
  "log",
  "nix 0.31.3",
  "openssl",
- "proptest",
  "strum",
  "tpm2-crypto",
  "tpm2-protocol",

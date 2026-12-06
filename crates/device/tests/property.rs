@@ -7,7 +7,11 @@
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 
-use proptest::{prelude::*, test_runner::RngSeed};
+use hegel::{
+    Settings, TestCase,
+    generators::{self as gs, Generator},
+    one_of,
+};
 use std::{
     cell::RefCell,
     collections::hash_map::RandomState,
@@ -36,7 +40,7 @@ use tpm2_protocol::{
 };
 
 const SEED_VAR: &str = "TPM2_TEST_SEED";
-const CASES: u32 = 1024;
+const CASES: u64 = 1024;
 const HEADER: usize = 10;
 
 fn seed() -> u64 {
@@ -56,15 +60,13 @@ fn seed() -> u64 {
     })
 }
 
-fn config(cases: u32) -> ProptestConfig {
+fn config(cases: u64) -> Settings {
     let seed = seed();
     eprintln!("population {cases}, seed {seed:#018x} (rerun with {SEED_VAR}={seed:#018x})");
-    ProptestConfig {
-        cases,
-        rng_seed: RngSeed::Fixed(seed),
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    }
+    Settings::new()
+        .test_cases(cases)
+        .seed(Some(seed))
+        .database(None)
 }
 
 /// An in-memory duplex stream that records written bytes.
@@ -222,194 +224,242 @@ fn context() -> TpmsContext {
     }
 }
 
-fn error_rc() -> impl Strategy<Value = TpmRc> {
-    prop_oneof![
-        Just(TpmRc::Warn(TpmRcBase::ReferenceH0)),
-        (1u8..=7).prop_map(|n| TpmRc::Fmt1(TpmRcFmt1 {
-            base: TpmRcBase::Handle,
-            index: Some(TpmRcIndex::Handle(n)),
-        })),
-        Just(TpmRc::Fmt1(TpmRcFmt1 {
+#[hegel::composite]
+fn error_rc(tc: &TestCase) -> TpmRc {
+    tc.draw(one_of!(
+        gs::just(TpmRc::Warn(TpmRcBase::ReferenceH0)),
+        gs::integers::<u8>()
+            .min_value(1)
+            .max_value(7)
+            .map(|n| TpmRc::Fmt1(TpmRcFmt1 {
+                base: TpmRcBase::Handle,
+                index: Some(TpmRcIndex::Handle(n)),
+            })),
+        gs::just(TpmRc::Fmt1(TpmRcFmt1 {
             base: TpmRcBase::Handle,
             index: None,
         })),
-        (1u32..0x1000).prop_filter_map("undefined response code", |raw| TpmRc::try_from(raw).ok()),
-    ]
+        gs::integers::<u32>()
+            .min_value(1)
+            .max_value(0xfff)
+            .filter(|raw| TpmRc::try_from(*raw).is_ok())
+            .map(|raw| TpmRc::try_from(raw).unwrap()),
+    ))
 }
 
-fn frame_strategy() -> impl Strategy<Value = Vec<u8>> {
-    (
-        any::<u16>(),
-        any::<u32>(),
-        prop::collection::vec(any::<u8>(), 0..=256),
-    )
-        .prop_map(|(tag, code, body)| frame(tag, code, &body))
+#[hegel::composite]
+fn any_frame(tc: &TestCase) -> Vec<u8> {
+    let tag = tc.draw(gs::integers::<u16>());
+    let code = tc.draw(gs::integers::<u32>());
+    let body = tc.draw(gs::binary().max_size(256));
+    frame(tag, code, &body)
 }
 
-proptest! {
-    #![proptest_config(config(CASES))]
+#[hegel::composite]
+fn any_handle(tc: &TestCase) -> u32 {
+    let ht = tc.draw(gs::sampled_from(vec![
+        0x00u8, 0x01, 0x02, 0x03, 0x40, 0x80, 0x81, 0xff,
+    ]));
+    let low = tc.draw(gs::integers::<u32>());
+    (u32::from(ht) << 24) | (low & 0x00ff_ffff) | (u32::from(low.is_multiple_of(4)) * 0x00ff_ffff)
+}
 
-    #[test]
-    fn frames_round_trip_over_streams(frames in prop::collection::vec(frame_strategy(), 1..6), tail in prop::collection::vec(any::<u8>(), 0..HEADER)) {
-        let mut stream = Cursor::new(Vec::new());
-        for frame in &frames {
-            write_frame(&mut stream, frame).unwrap();
-        }
-        stream.get_mut().extend_from_slice(&tail);
-        stream.set_position(0);
-
-        let mut buf = vec![0xa5; 3];
-        for frame in &frames {
-            read_frame(&mut stream, &mut buf).unwrap();
-            prop_assert_eq!(&buf, frame);
-        }
-        prop_assert_eq!(read_frame(&mut stream, &mut buf), Err(TpmDeviceError::UnexpectedEof));
+#[hegel::test(config(CASES))]
+fn frames_round_trip_over_streams(tc: TestCase) {
+    let frames = tc.draw(gs::vecs(any_frame()).min_size(1).max_size(5));
+    let tail = tc.draw(gs::binary().max_size(HEADER - 1));
+    let mut stream = Cursor::new(Vec::new());
+    for frame in &frames {
+        write_frame(&mut stream, frame).unwrap();
     }
+    stream.get_mut().extend_from_slice(&tail);
+    stream.set_position(0);
 
-    #[test]
-    fn read_frame_rejects_malformed_streams(frame in frame_strategy(), cut in any::<prop::sample::Index>(), size in any::<u32>()) {
-        let len = cut.index(frame.len());
-        let mut buf = Vec::new();
-        prop_assert_eq!(
-            read_frame(&mut Cursor::new(frame[..len].to_vec()), &mut buf),
-            Err(TpmDeviceError::UnexpectedEof)
-        );
-
-        let mut resized = frame.clone();
-        resized[2..6].copy_from_slice(&size.to_be_bytes());
-        let size = usize::try_from(size).unwrap();
-        let result = read_frame(&mut Cursor::new(resized.clone()), &mut buf);
-        if !(HEADER..=TPM_MAX_COMMAND_SIZE).contains(&size) {
-            prop_assert_eq!(result, Err(TpmDeviceError::InvalidResponse));
-        } else if size > resized.len() {
-            prop_assert_eq!(result, Err(TpmDeviceError::UnexpectedEof));
-        } else {
-            prop_assert_eq!(result, Ok(()));
-            prop_assert_eq!(&buf[..], &resized[..size]);
-        }
+    let mut buf = vec![0xa5; 3];
+    for frame in &frames {
+        read_frame(&mut stream, &mut buf).unwrap();
+        assert_eq!(&buf, frame);
     }
+    assert_eq!(
+        read_frame(&mut stream, &mut buf),
+        Err(TpmDeviceError::UnexpectedEof)
+    );
+}
 
-    #[test]
-    fn responder_serves_until_disconnect(commands in prop::collection::vec(frame_strategy(), 0..6)) {
-        let input: Vec<u8> = commands.concat();
-        let output = Rc::new(RefCell::new(Vec::new()));
-        let transport = TpmStreamTransport::new(Duplex {
-            input: Cursor::new(input),
-            output: Rc::clone(&output),
-        });
-        let mut responder = TpmResponder::new(Box::new(transport));
+#[hegel::test(config(CASES))]
+fn read_frame_rejects_malformed_streams(tc: TestCase) {
+    let frame = tc.draw(any_frame());
+    let len = tc.draw(gs::integers::<usize>().max_value(frame.len() - 1));
+    let size = tc.draw(gs::integers::<u32>());
+    let mut buf = Vec::new();
+    assert_eq!(
+        read_frame(&mut Cursor::new(frame[..len].to_vec()), &mut buf),
+        Err(TpmDeviceError::UnexpectedEof)
+    );
 
-        let mut served = Vec::new();
-        responder
-            .serve(|command| {
-                served.push(command.to_vec());
-                let mut response = command.to_vec();
-                response.reverse();
-                frame(0x8001, 0, &response)
-            })
-            .unwrap();
+    let mut resized = frame.clone();
+    resized[2..6].copy_from_slice(&size.to_be_bytes());
+    let size = usize::try_from(size).unwrap();
+    let result = read_frame(&mut Cursor::new(resized.clone()), &mut buf);
+    if !(HEADER..=TPM_MAX_COMMAND_SIZE).contains(&size) {
+        assert_eq!(result, Err(TpmDeviceError::InvalidResponse));
+    } else if size > resized.len() {
+        assert_eq!(result, Err(TpmDeviceError::UnexpectedEof));
+    } else {
+        assert_eq!(result, Ok(()));
+        assert_eq!(&buf[..], &resized[..size]);
+    }
+}
 
-        prop_assert_eq!(&served, &commands);
-        let expected: Vec<u8> = commands
+#[hegel::test(config(CASES))]
+fn responder_serves_until_disconnect(tc: TestCase) {
+    let commands = tc.draw(gs::vecs(any_frame()).max_size(5));
+    let input: Vec<u8> = commands.concat();
+    let output = Rc::new(RefCell::new(Vec::new()));
+    let transport = TpmStreamTransport::new(Duplex {
+        input: Cursor::new(input),
+        output: Rc::clone(&output),
+    });
+    let mut responder = TpmResponder::new(Box::new(transport));
+
+    let mut served = Vec::new();
+    responder
+        .serve(|command| {
+            served.push(command.to_vec());
+            let mut response = command.to_vec();
+            response.reverse();
+            frame(0x8001, 0, &response)
+        })
+        .unwrap();
+
+    assert_eq!(&served, &commands);
+    let expected: Vec<u8> = commands
+        .iter()
+        .flat_map(|c| {
+            let mut response = c.clone();
+            response.reverse();
+            frame(0x8001, 0, &response)
+        })
+        .collect();
+    assert_eq!(&*output.borrow(), &expected);
+}
+
+#[hegel::test(config(CASES))]
+fn fetch_handles_pages_through_all_handles(tc: TestCase) {
+    let handles = tc.draw(gs::btree_sets(any_handle()).max_size(39));
+    let page = tc.draw(gs::integers::<usize>().min_value(1).max_value(MAX_HANDLES));
+    let class = tc.draw(gs::sampled_from(vec![
+        TpmHt::Pcr,
+        TpmHt::NvIndex,
+        TpmHt::HmacSession,
+        TpmHt::Permanent,
+        TpmHt::Transient,
+        TpmHt::Persistent,
+    ]));
+    let all: Vec<u32> = handles.into_iter().collect();
+    let (mut device, state) = device(State {
+        handles: all.clone(),
+        page,
+        ..State::default()
+    });
+
+    let class_bits = u32::from(class.value());
+    let expected: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|h| *h >> 24 == class_bits)
+        .collect();
+    let actual: Vec<u32> = device
+        .fetch_handles(class)
+        .unwrap()
+        .iter()
+        .map(|h| h.value())
+        .collect();
+    assert_eq!(actual, expected);
+
+    let queries = state.borrow().capability_queries.clone();
+    assert_eq!(queries[0].0, class_bits << 24);
+    assert!(
+        queries
             .iter()
-            .flat_map(|c| {
-                let mut response = c.clone();
-                response.reverse();
-                frame(0x8001, 0, &response)
-            })
-            .collect();
-        prop_assert_eq!(&*output.borrow(), &expected);
-    }
+            .all(|q| q.1 == u32::try_from(MAX_HANDLES).unwrap())
+    );
+    assert!(queries.windows(2).all(|w| w[0].0 < w[1].0));
+}
 
-    #[test]
-    fn fetch_handles_pages_through_all_handles(
-        handles in prop::collection::btree_set(
-            (prop::sample::select(vec![0x00u8, 0x01, 0x02, 0x03, 0x40, 0x80, 0x81, 0xff]), any::<u32>())
-                .prop_map(|(ht, low)| (u32::from(ht) << 24) | (low & 0x00ff_ffff) | (u32::from(low % 4 == 0) * 0x00ff_ffff)),
-            0..40,
-        ),
-        page in 1usize..=MAX_HANDLES,
-        class in prop::sample::select(vec![TpmHt::Pcr, TpmHt::NvIndex, TpmHt::HmacSession, TpmHt::Permanent, TpmHt::Transient, TpmHt::Persistent]),
-    ) {
-        let all: Vec<u32> = handles.into_iter().collect();
-        let (mut device, state) = device(State {
-            handles: all.clone(),
-            page,
-            ..State::default()
-        });
+#[hegel::test(config(CASES))]
+fn flush_session_tolerates_missing_contexts(tc: TestCase) {
+    let load = tc.draw(gs::optional(error_rc()));
+    let loaded = tc.draw(gs::integers::<u32>());
+    let (mut device, state) = device(State {
+        load,
+        loaded,
+        ..State::default()
+    });
 
-        let class_bits = u32::from(class.value());
-        let expected: Vec<u32> = all.iter().copied().filter(|h| h >> 24 == class_bits).collect();
-        let actual: Vec<u32> = device.fetch_handles(class).unwrap().iter().map(|h| h.value()).collect();
-        prop_assert_eq!(actual, expected);
-
-        let queries = state.borrow().capability_queries.clone();
-        prop_assert_eq!(queries[0].0, class_bits << 24);
-        prop_assert!(queries.iter().all(|q| q.1 == u32::try_from(MAX_HANDLES).unwrap()));
-        prop_assert!(queries.windows(2).all(|w| w[0].0 < w[1].0));
-    }
-
-    #[test]
-    fn flush_session_tolerates_missing_contexts(load in prop::option::of(error_rc()), loaded in any::<u32>()) {
-        let (mut device, state) = device(State {
-            load,
-            loaded,
-            ..State::default()
-        });
-
-        let result = device.flush_session(context());
-        match load {
-            None => {
-                prop_assert_eq!(result, Ok(()));
-                prop_assert_eq!(&state.borrow().flushed, &vec![loaded]);
-            }
-            Some(rc) if matches!(rc.base(), TpmRcBase::ReferenceH0 | TpmRcBase::Handle) => {
-                prop_assert_eq!(result, Ok(()));
-                prop_assert!(state.borrow().flushed.is_empty());
-            }
-            Some(rc) => {
-                prop_assert_eq!(result, Err(TpmDeviceError::TpmRc(rc)));
-                prop_assert!(state.borrow().flushed.is_empty());
-            }
+    let result = device.flush_session(context());
+    match load {
+        None => {
+            assert_eq!(result, Ok(()));
+            assert_eq!(&state.borrow().flushed, &vec![loaded]);
+        }
+        Some(rc) if matches!(rc.base(), TpmRcBase::ReferenceH0 | TpmRcBase::Handle) => {
+            assert_eq!(result, Ok(()));
+            assert_eq!(state.borrow().flushed, [0u32; 0]);
+        }
+        Some(rc) => {
+            assert_eq!(result, Err(TpmDeviceError::TpmRc(rc)));
+            assert_eq!(state.borrow().flushed, [0u32; 0]);
         }
     }
+}
 
-    #[test]
-    fn transmit_reports_response_outcome(handle in any::<u32>(), rc in error_rc(), reply in prop::collection::vec(any::<u8>(), 0..32), raw in any::<bool>()) {
-        let reply = if raw {
-            reply
-        } else {
-            marshal_response(&TpmFlushContextResponse { handles: [] }, rc)
-        };
-        let (mut device, state) = device(State {
-            reply: Some(reply.clone()),
-            ..State::default()
-        });
+#[hegel::test(config(CASES))]
+fn transmit_reports_response_outcome(tc: TestCase) {
+    let handle = tc.draw(gs::integers::<u32>());
+    let rc = tc.draw(error_rc());
+    let reply = tc.draw(gs::binary().max_size(31));
+    let raw = tc.draw(gs::booleans());
+    let reply = if raw {
+        reply
+    } else {
+        marshal_response(&TpmFlushContextResponse { handles: [] }, rc)
+    };
+    let (mut device, state) = device(State {
+        reply: Some(reply.clone()),
+        ..State::default()
+    });
 
-        let expected = match TpmResponse::cast(&reply)
-            .and_then(|response| TpmResponseView::cast(TpmCc::FlushContext, response))
-        {
-            Err(err) => Err(TpmDeviceError::Unmarshal(err)),
-            Ok(TpmResponseOutcome::Rejected(rc)) => Err(TpmDeviceError::TpmRc(rc)),
-            Ok(TpmResponseOutcome::Dispatched(_)) => Ok(()),
-        };
-        prop_assert_eq!(device.flush_context(TpmHandle::new(handle)), expected);
-        if !raw {
-            prop_assert_eq!(device.flush_context(TpmHandle::new(handle)), Err(TpmDeviceError::TpmRc(rc)));
-        }
-        prop_assert!(state.borrow().flushed.is_empty());
+    let expected = match TpmResponse::cast(&reply)
+        .and_then(|response| TpmResponseView::cast(TpmCc::FlushContext, response))
+    {
+        Err(err) => Err(TpmDeviceError::Unmarshal(err)),
+        Ok(TpmResponseOutcome::Rejected(rc)) => Err(TpmDeviceError::TpmRc(rc)),
+        Ok(TpmResponseOutcome::Dispatched(_)) => Ok(()),
+    };
+    assert_eq!(device.flush_context(TpmHandle::new(handle)), expected);
+    if !raw {
+        assert_eq!(
+            device.flush_context(TpmHandle::new(handle)),
+            Err(TpmDeviceError::TpmRc(rc))
+        );
     }
+    assert_eq!(state.borrow().flushed, [0u32; 0]);
+}
 
-    #[test]
-    fn with_device_guards_access(value in any::<u32>()) {
-        let result: Result<u32, TpmDeviceError> = with_device(None, |_| Ok(value));
-        prop_assert_eq!(result, Err(TpmDeviceError::NotAvailable));
+#[hegel::test(config(CASES))]
+fn with_device_guards_access(tc: TestCase) {
+    let value = tc.draw(gs::integers::<u32>());
+    let result: Result<u32, TpmDeviceError> = with_device(None, |_| Ok(value));
+    assert_eq!(result, Err(TpmDeviceError::NotAvailable));
 
-        let (device, _) = device(State::default());
-        let device = Rc::new(RefCell::new(device));
-        prop_assert_eq!(with_device(Some(&device), |_| Ok::<_, TpmDeviceError>(value)), Ok(value));
-        let _guard = device.borrow_mut();
-        let result: Result<u32, TpmDeviceError> = with_device(Some(&device), |_| Ok(value));
-        prop_assert_eq!(result, Err(TpmDeviceError::AlreadyBorrowed));
-    }
+    let (device, _) = device(State::default());
+    let device = Rc::new(RefCell::new(device));
+    assert_eq!(
+        with_device(Some(&device), |_| Ok::<_, TpmDeviceError>(value)),
+        Ok(value)
+    );
+    let _guard = device.borrow_mut();
+    let result: Result<u32, TpmDeviceError> = with_device(Some(&device), |_| Ok(value));
+    assert_eq!(result, Err(TpmDeviceError::AlreadyBorrowed));
 }

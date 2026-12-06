@@ -22,4 +22,4 @@ tracing = { version = "0.1", default-features = false }
 nix = { version = "0.31", features = ["fs", "poll"] }
 
 [dev-dependencies]
-proptest = { version = "1.12", default-features = false, features = ["std"] }
+hegeltest = "0.54"
