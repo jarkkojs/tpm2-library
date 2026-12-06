@@ -124,7 +124,8 @@ fn fixture() -> impl Strategy<Value = Fixture> {
     });
     let handle = (any::<bool>(), 0u32..0x0100_0000)
         .prop_map(|(persistent, low)| if persistent { 0x8100_0000 } else { 0x8000_0000 } | low);
-    let names = prop::collection::vec((handle, name), 1..4);
+    let names = prop::collection::btree_map(handle, name, 1..4)
+        .prop_map(|names| names.into_iter().collect());
     let pcrs: Vec<_> = BANKS
         .iter()
         .map(|alg| {
