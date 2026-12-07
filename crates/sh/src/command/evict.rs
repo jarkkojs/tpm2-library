@@ -75,7 +75,6 @@ impl Task for Evict {
             {
                 cache.save_persistent(persistent_handle, &public, &parent, Some(&policy))?;
                 cache.remove(TpmUint32::new(input_handle))?;
-                task_state.untrack(transient_handle);
             }
             Ok(())
         })
