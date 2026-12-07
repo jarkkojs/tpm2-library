@@ -16,5 +16,5 @@ tpm2-crypto.workspace = true
 tpm2-protocol.workspace = true
 
 [dev-dependencies]
-proptest = { version = "1.12", default-features = false, features = ["std"] }
+hegeltest = "0.54"
 tempfile = "3.10"
