@@ -132,9 +132,15 @@ Seals data to a TPMKey file under the given parent. A hierarchy parent
 storage primary of that hierarchy, and is recorded as the TPMKey parent.
 .TP
 .B selftest
-Run the shell state machine against a fresh software TPM using swtpm(8).
-The configured device, cache and credentials are not used.
-Pass \fB\-\-seed\fR \fIN\fR to replay a decimal or hexadecimal seed.
+Run seeded sequences of shell commands on the configured device, and compare
+their outcomes with a model. Kernel trusted\-key support is probed first.
+Every change to the TPM and to the kernel keyring is rolled back after each
+case. PCR 16 is extended only if it is in its reset state. Cases use a
+private vTPM cache or none. Credentials given with \fB\-\-auth\fR apply to the
+owner hierarchy and PCR 16.
+Pass \fB\-\-seed\fR \fIN\fR to replay a decimal or hexadecimal seed,
+\fB\-\-cases\fR \fIN\fR to set the number of cases and
+\fB\-\-steps\fR \fIN\fR to set the steps per case.
 .TP
 .B unseal
 Retrieves data from a sealed data object.

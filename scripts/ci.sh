@@ -17,7 +17,6 @@ require_command() {
 
 require_command "$CARGO"
 require_command git
-require_command swtpm
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
 	|| die "not inside a Git repository"
@@ -29,8 +28,10 @@ $CARGO build --workspace --locked
 printf '==> protocol wire models\n'
 $CARGO test -p tpm2-protocol --locked --test message --test return_code
 
-printf '==> tpm2sh selftest\n'
-$CARGO run --locked -p tpm2sh -- selftest
+if [[ -n "${CI_SELFTEST:-}" ]]; then
+	printf '==> tpm2sh selftest on %s\n' "$CI_SELFTEST"
+	$CARGO run --locked -p tpm2sh -- -d "$CI_SELFTEST" selftest
+fi
 
 printf '==> cargo clippy\n'
 $CARGO clippy --workspace --all-targets --locked
@@ -46,7 +47,6 @@ if [[ -n "${CI_MSRV:-}" ]]; then
 	rustup toolchain install "$version"
 	cargo +"$version" build --workspace --locked
 	cargo +"$version" test -p tpm2-protocol --locked --test message --test return_code
-	cargo +"$version" run --locked -p tpm2sh -- selftest
 fi
 
 printf 'local CI passed\n'

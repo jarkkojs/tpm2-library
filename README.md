@@ -28,15 +28,22 @@ Internal crates depend on each other by path. All crates share one workspace ver
     make update
     make install
 
-Run `tpm2sh selftest` with `swtpm` on `PATH`. Hegel generates sequences of
-shell commands against a fresh software TPM and compares their output to a
-model of key files, loaded objects and credentials. The command needs no
-hardware and never opens the configured device or vTPM cache.
+`tpm2sh selftest` runs seeded sequences of shell commands on the configured
+TPM device, and compares their outcomes with a model of key files, loaded
+objects, PCR 16 and kernel trusted keys. It probes which TPMKey features the
+kernel accepts. Every change to the TPM and to the kernel keyring is journaled
+and rolled back after each case, and the device is checked against a snapshot.
+PCR 16 is extended only if it is in its reset state. A failed case prints its
+command trace and the seed that replays it.
 
 `tpm2-protocol` fuzzes wire data separately without a test framework.
-`make ci` runs both. To replay a seed, for example:
+`make ci` runs it, and runs the self-test when `CI_SELFTEST` names a device:
 
-    tpm2sh selftest --seed 0x1234
+    CI_SELFTEST=/dev/tpmrm0 make ci
+
+To replay a seed, for example:
+
+    tpm2sh selftest --seed 0x1234 --cases 1
     cargo test -p tpm2-protocol --test message --test return_code -- --seed 0x1234
 
 ## Versioning

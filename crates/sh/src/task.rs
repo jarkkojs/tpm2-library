@@ -714,7 +714,7 @@ impl Drop for TaskState<'_> {
     }
 }
 
-fn build_password_session(password: &[u8]) -> Result<TpmsAuthCommand> {
+pub(crate) fn build_password_session(password: &[u8]) -> Result<TpmsAuthCommand> {
     Ok(TpmsAuthCommand {
         session_handle: (tpm2_protocol::data::TpmRh::Pw as u32).into(),
         nonce: Tpm2bNonce::default(),

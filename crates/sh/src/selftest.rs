@@ -1,29 +1,72 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::{cli::TopLevel, run_task};
+//! Model-based self-test on the configured TPM device.
+//!
+//! Cases run seeded sequences of shell commands and compare their outcomes
+//! with a model of key files, loaded objects, PCR 16 and kernel trusted keys.
+//! Every change made to the TPM and to the kernel keyring is journaled, and
+//! rolled back after each case whatever the outcome, including a panic in the
+//! code under test.
+
+#![deny(
+    clippy::arithmetic_side_effects,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::todo,
+    clippy::unimplemented,
+    clippy::unreachable,
+    clippy::unwrap_used
+)]
+
+mod model;
+mod rollback;
+
+use self::{
+    model::{Case, KernelCaps, Run, memory_rows},
+    rollback::{Journal, Snapshot},
+};
+use crate::{TEARDOWN, cli::TopLevel, error::device_err, run_task, task::Auth};
 use anyhow::{Context, Result, anyhow, ensure};
 use argh::FromArgs;
-use hegel::{Hegel, Settings, TestCase, generators as gs, stateful};
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    path::PathBuf,
-    process::{Child, Command, Stdio},
+    collections::HashMap,
+    io::Write,
+    panic::AssertUnwindSafe,
+    path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    sync::atomic::Ordering,
+    time::Instant,
 };
-use tempfile::TempDir;
-use tpm2_device::{TpmDevice, TpmStreamTransport};
+use tpm2_device::{TpmDevice, TpmPosixDevice};
+use tpm2_protocol::basic::TpmHandle;
 
-/// Check shell command sequences against a model using a private software TPM.
+/// The PCR extended by the model and reset by the rollback.
+const PCR: u32 = 16;
+/// The first persistent handle probed for the storage parent.
+const PARENT_BASE: u32 = 0x8100_0042;
+/// The last persistent handle in the owner range.
+const PARENT_LAST: u32 = 0x817F_FFFF;
+/// The template of the storage parent.
+const TEMPLATE: &str = "ecc-nist-p256:sha256";
+
+/// Run a model-based test on the TPM and roll back every change.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "selftest", help_triggers("-h", "--help", "help"))]
 pub struct Selftest {
-    /// replay a population by its decimal or hexadecimal seed
+    /// seed as a decimal or hexadecimal number (default: random)
     #[argh(option, from_str_fn(parse_seed))]
     seed: Option<u64>,
+
+    /// number of cases (default: 8)
+    #[argh(option, default = "8")]
+    cases: u32,
+
+    /// steps per case (default: 16)
+    #[argh(option, default = "16")]
+    steps: u32,
 }
 
 fn parse_seed(value: &str) -> Result<u64, String> {
@@ -34,8 +77,91 @@ fn parse_seed(value: &str) -> Result<u64, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Runs `f`, and converts a panic in the code under test to an error so that
+/// the rollback still runs.
+pub(crate) fn catch_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown payload");
+        Err(anyhow!("panicked: {message}"))
+    })
+}
+
+/// Runs shell commands in-process against the shared device.
+pub(crate) struct Shell {
+    device: Rc<RefCell<TpmDevice>>,
+    auth: HashMap<TpmHandle, Auth>,
+    cache: Option<PathBuf>,
+    trace: Vec<String>,
+}
+
+impl Shell {
+    fn new(
+        device: Rc<RefCell<TpmDevice>>,
+        auth: HashMap<TpmHandle, Auth>,
+        cache: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            device,
+            auth,
+            cache,
+            trace: Vec::new(),
+        }
+    }
+
+    /// Runs a command, and records it with its outcome to the trace.
+    fn command(&mut self, args: &[&str]) -> Result<String> {
+        let result = catch_panic(|| self.dispatch(args));
+        let line = args.join(" ");
+        self.trace.push(match &result {
+            Ok(output) => format!("tpm2sh {line}: {}", output.trim_end().replace('\n', " | ")),
+            Err(error) => format!("tpm2sh {line}: error: {error:#}"),
+        });
+        result
+    }
+
+    fn dispatch(&self, args: &[&str]) -> Result<String> {
+        let cli =
+            TopLevel::from_args(&["tpm2sh"], args).map_err(|exit| anyhow!("{}", exit.output))?;
+        let mut auth = self.auth.clone();
+        auth.extend(cli.auth_entries());
+        let mut output = Vec::new();
+        cli.command
+            .as_ref()
+            .context("missing command")?
+            .dispatch(|task| {
+                run_task(
+                    task,
+                    Some(self.device.clone()),
+                    self.cache.as_deref(),
+                    auth,
+                    &mut output,
+                    false,
+                )
+            })?;
+        Ok(String::from_utf8(output)?)
+    }
+}
+
+/// Totals of a run.
+#[derive(Default)]
+struct Summary {
+    passed: u32,
+    failed: u32,
+    interrupted: bool,
+}
+
 impl Selftest {
-    pub(crate) fn run(&self) -> Result<()> {
+    /// Runs the self-test on the device at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a case fails, the run is interrupted, or the
+    /// rollback does not restore the device.
+    pub(crate) fn run(&self, path: &Path, auth: &HashMap<TpmHandle, Auth>) -> Result<()> {
         let seed = if let Some(seed) = self.seed {
             seed
         } else {
@@ -43,332 +169,166 @@ impl Selftest {
             openssl::rand::rand_bytes(&mut bytes)?;
             u64::from_ne_bytes(bytes)
         };
-        eprintln!("Replay: tpm2sh selftest --seed {seed:#018x}");
-        Hegel::new(|tc| {
-            let cached = tc.draw(gs::booleans());
-            let model = ShellModel::new(cached).expect("initialize shell model");
-            stateful::machine(model).steps(24).run(tc);
-        })
-        .settings(
-            Settings::new()
-                .test_cases(100)
-                .seed(Some(seed))
-                .database(None),
-        )
-        .run();
-        println!("tpm2sh selftest: OK");
+
+        // Not interruptible: Ctrl-C ends the run between steps, and the
+        // rollback must still be able to talk to the TPM.
+        let device = Rc::new(RefCell::new(TpmDevice::new(Box::new(
+            TpmPosixDevice::builder()
+                .with_path(path)
+                .build()
+                .map_err(device_err)?,
+        ))));
+        let dir = tempfile::tempdir()?;
+        let mut out = std::io::stdout().lock();
+
+        writeln!(out, "device: {}", path.display())?;
+        writeln!(out, "seed: {seed:#018x}")?;
+
+        let baseline = Snapshot::take(&device)?;
+        let mut journal = Journal::default();
+        let result = catch_panic(|| {
+            self.execute(
+                &mut out,
+                &device,
+                auth,
+                dir.path(),
+                seed,
+                &baseline,
+                &mut journal,
+            )
+        });
+        let rollback = journal.rollback(&device, auth, &baseline);
+
+        match &rollback {
+            Ok(()) => writeln!(out, "rollback: ok")?,
+            Err(error) => writeln!(out, "rollback: FAILED: {error:#}")?,
+        }
+
+        let summary = result?;
+        rollback?;
+        writeln!(
+            out,
+            "tpm2sh selftest: {} passed, {} failed",
+            summary.passed, summary.failed
+        )?;
+        ensure!(!summary.interrupted, "interrupted");
+        ensure!(summary.failed == 0, "{} cases failed", summary.failed);
         Ok(())
     }
-}
 
-// A fresh emulator per example, including every shrink attempt. No listening
-// port, device node, user's cache or host TPM credentials are used.
-struct Shell {
-    device: Rc<RefCell<TpmDevice>>,
-    emulator: Child,
-    dir: TempDir,
-    cache: Option<PathBuf>,
-}
+    #[allow(clippy::too_many_arguments)]
+    fn execute(
+        &self,
+        out: &mut dyn Write,
+        device: &Rc<RefCell<TpmDevice>>,
+        auth: &HashMap<TpmHandle, Auth>,
+        dir: &Path,
+        seed: u64,
+        baseline: &Snapshot,
+        journal: &mut Journal,
+    ) -> Result<Summary> {
+        let mut shell = Shell::new(device.clone(), auth.clone(), None);
 
-impl Shell {
-    fn new(cached: bool) -> Result<Self> {
-        let dir = tempfile::tempdir()?;
-        let cache = cached.then(|| dir.path().join("cache"));
-        let (client, server) = UnixStream::pair()?;
-        let timeout = Some(Duration::from_secs(10));
-        client.set_read_timeout(timeout)?;
-        client.set_write_timeout(timeout)?;
-        // swtpm's TCP data frontend accepts a connected stream fd. Give it
-        // the private socketpair endpoint as stdin, not a TCP port.
-        let emulator = Command::new("swtpm")
-            .args([
-                "socket",
-                "--tpm2",
-                "--server",
-                "type=tcp,fd=0",
-                "--terminate",
-                "--tpmstate",
-                "dir=.",
-                "--flags",
-                "not-need-init,startup-clear",
-            ])
-            .current_dir(dir.path())
-            .stdin(Stdio::from(OwnedFd::from(server)))
-            .spawn()
-            .context("start swtpm socket")?;
-        Ok(Self {
-            device: Rc::new(RefCell::new(TpmDevice::new(Box::new(
-                TpmStreamTransport::new(client),
-            )))),
-            emulator,
-            dir,
-            cache,
-        })
-    }
+        let parent = (PARENT_BASE..=PARENT_LAST)
+            .find(|&handle| !baseline.has_persistent(handle))
+            .context("no free persistent handle")?;
+        let parent = format!("{parent:08x}");
+        writeln!(out, "parent: {parent}")?;
 
-    fn command(&self, args: &[&str]) -> Result<String> {
-        let cli =
-            TopLevel::from_args(&["tpm2sh"], args).map_err(|exit| anyhow!("{}", exit.output))?;
-        let auth = cli.auth_entries().into_iter().collect();
-        let mut output = Vec::new();
-        cli.command.context("missing command")?.dispatch(|task| {
-            run_task(
-                task,
-                Some(self.device.clone()),
-                self.cache.as_deref(),
-                auth,
-                &mut output,
-                false,
-            )
-        })?;
-        Ok(String::from_utf8(output)?)
-    }
-}
-
-impl Drop for Shell {
-    fn drop(&mut self) {
-        let _ = self.emulator.kill();
-        let _ = self.emulator.wait();
-    }
-}
-
-const PARENT: &str = "81000042";
-const TEMPLATE: &str = "ecc-nist-p256:sha256";
-
-#[derive(Clone, Debug)]
-struct Secret {
-    data: String,
-    password: String,
-    pcr_epoch: Option<u32>,
-}
-
-impl Secret {
-    fn draw(tc: &TestCase, pcr_epoch: Option<u32>) -> Self {
-        Self {
-            data: hex::encode(tc.draw(gs::binary().min_size(1).max_size(64))),
-            password: hex::encode(tc.draw(gs::binary().min_size(1).max_size(16))),
-            pcr_epoch,
-        }
-    }
-}
-
-// Replacing a file does not replace an already loaded object. Keep these
-// namespaces separate: neither the key file nor the cache is an oracle.
-struct ShellModel {
-    shell: Shell,
-    files: [Option<Secret>; 2],
-    loaded: [Option<(String, Secret)>; 2],
-    pcr_epoch: u32,
-    transient_slots: usize,
-}
-
-impl ShellModel {
-    fn new(cached: bool) -> Result<Self> {
-        let shell = Shell::new(cached)?;
-        let handle = shell.command(&["create-primary", TEMPLATE])?;
-        let handle = transient_handle(&handle)?;
-        shell.command(&["evict", &handle, PARENT])?;
-        if !cached {
-            // TPM2_EvictControl copies the object; the physical transient
-            // remains until the caller deletes it. A vTPM evict consumes it.
-            ensure!(
-                shell.command(&["delete", &handle])?.trim_end() == handle,
-                "transient was not deleted"
-            );
-        }
-        let transient_slots = usize::try_from(
-            shell
-                .device
-                .borrow_mut()
-                .fetch_tpm_property(tpm2_protocol::data::TpmPt::HrTransientAvail)?,
-        )?;
-        Ok(Self {
-            shell,
-            files: [None, None],
-            loaded: [None, None],
-            pcr_epoch: 0,
-            transient_slots,
-        })
-    }
-
-    fn path(&self, slot: usize) -> PathBuf {
-        self.shell.dir.path().join(format!("sealed-{slot}"))
-    }
-
-    fn store(&mut self, slot: usize, tc: &TestCase) {
-        let policy = self.shell.cache.is_some() && tc.draw(gs::booleans());
-        let secret = Secret::draw(tc, policy.then_some(self.pcr_epoch));
-        let path = self.path(slot);
-        let mut args = vec![
-            "seal",
-            PARENT,
-            "sha256",
-            "--data",
-            &secret.data,
-            "--password",
-            &secret.password,
-            "-O",
-            path.to_str().unwrap(),
-        ];
-        if policy {
-            args.extend(["--policy", "pcr(sha256:7)"]);
-        }
-        let result = self.shell.command(&args);
-        // Create needs temporary space for both the persistent parent and
-        // the new object. A refused create must not replace the old file.
-        if self.shell.cache.is_none()
-            && self.loaded.iter().flatten().count() + 2 > self.transient_slots
-        {
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("TPM_RC_OBJECT_MEMORY")
-            );
-            return;
-        }
-        result.unwrap();
-        self.files[slot] = Some(secret);
-    }
-}
-
-fn transient_handle(output: &str) -> Result<String> {
-    let handle = output
-        .strip_suffix('\n')
-        .context("missing handle terminator")?;
-    ensure!(
-        handle.len() == 8 && u32::from_str_radix(handle, 16)? >> 24 == 0x80,
-        "invalid transient handle: {handle}"
-    );
-    Ok(handle.to_owned())
-}
-
-#[hegel::state_machine]
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "Hegel rule callbacks take owned test cases"
-)]
-impl ShellModel {
-    #[rule]
-    fn extend_pcr(&mut self, tc: TestCase) {
-        let event = tc.draw(gs::binary().min_size(1).max_size(32));
-        let path = self.shell.dir.path().join("event");
-        std::fs::write(&path, &event).unwrap();
-        let output = self
-            .shell
-            .command(&["pcr-event", "7", "-I", path.to_str().unwrap()])
-            .unwrap();
-        let expected = format!("sha256:7:{}", hex::encode(openssl::sha::sha256(&event)));
-        assert!(
-            output.trim_end().split('+').any(|bank| bank == expected),
-            "{output}"
+        let primary = model::transient_handle(&shell.command(&["create-primary", TEMPLATE])?)?;
+        let evicted = shell.command(&["evict", &primary, &parent]);
+        journal.adopt_persistent(device, baseline)?;
+        evicted?;
+        let deleted = shell.command(&["delete", &primary])?;
+        ensure!(
+            deleted == format!("{primary}\n"),
+            "transient {primary} was not deleted: {deleted:?}"
         );
-        self.pcr_epoch += 1;
-    }
-    #[rule]
-    fn replace_file(&mut self, tc: TestCase) {
-        self.store(usize::from(tc.draw(gs::booleans())), &tc);
-    }
 
-    #[rule]
-    fn load_or_delete(&mut self, tc: TestCase) {
-        let slot = usize::from(tc.draw(gs::booleans()));
-        if let Some((handle, _)) = self.loaded[slot].take() {
-            assert_eq!(
-                self.shell.command(&["delete", &handle]).unwrap(),
-                format!("{handle}\n")
-            );
-        } else {
-            let file = usize::from(tc.draw(gs::booleans()));
-            if self.files[file].is_none() {
-                self.store(file, &tc);
-            }
-            let output = self
-                .shell
-                .command(&["load", PARENT, "-I", self.path(file).to_str().unwrap()])
-                .unwrap();
-            let handle = transient_handle(&output).unwrap();
-            assert!(
-                self.loaded
-                    .iter()
-                    .flatten()
-                    .all(|(other, _)| *other != handle)
-            );
-            self.loaded[slot] = Some((handle, self.files[file].clone().unwrap()));
-        }
-    }
-
-    #[invariant(always_run)]
-    fn memory_matches_model(&mut self, _: TestCase) {
-        let mut expected = BTreeMap::from([(PARENT, ("persistent", format!("owner:{TEMPLATE}")))]);
-        for (handle, _) in self.loaded.iter().flatten() {
-            let prefix = if self.shell.cache.is_some() {
-                format!("{PARENT}:")
+        let pcr = baseline.pcr_is_reset();
+        writeln!(
+            out,
+            "pcr {PCR}: {}",
+            if pcr {
+                "extended and reset"
             } else {
-                String::new()
-            };
-            expected.insert(
-                handle,
-                ("transient", format!("{prefix}keyedhash-null:sha256")),
-            );
-        }
-        let output = self.shell.command(&["memory"]).unwrap();
-        let mut rows = output.lines().map(str::split_whitespace);
-        assert!(rows.next().unwrap().eq(["HANDLE", "CLASS", "DETAILS"]));
-        for (handle, (class, details)) in expected {
-            assert!(
-                rows.next()
-                    .is_some_and(|row| row.eq([handle, class, &details])),
-                "unexpected memory listing: {output}"
-            );
-        }
-        assert!(rows.next().is_none(), "unexpected extra handle: {output}");
-        if self.shell.cache.is_some() {
-            let physical = self.shell.command(&["memory", "--no-cache"]).unwrap();
-            assert_eq!(
-                physical.split_whitespace().collect::<Vec<_>>(),
-                [
-                    "HANDLE",
-                    "CLASS",
-                    "DETAILS",
-                    PARENT,
-                    "persistent",
-                    &format!("owner:{TEMPLATE}")
-                ]
-            );
-        }
-    }
+                "in use, not extended"
+            }
+        )?;
 
-    #[invariant]
-    fn secrets_match_model(&mut self, _: TestCase) {
-        for (handle, secret) in self.loaded.iter().flatten() {
-            let auth = format!("{handle}:{}", secret.password);
-            let data = self
-                .shell
-                .command(&["-A", &auth, "unseal", handle])
-                .unwrap();
-            assert_eq!(data, format!("{}\n", secret.data));
-            // Auth values can be equivalent after stripping trailing zero
-            // bytes. Append a nonzero byte to get a genuinely different one.
-            let wrong = format!("{auth}01");
-            let err = self
-                .shell
-                .command(&["-A", &wrong, "unseal", handle])
-                .unwrap_err();
-            assert!(err.to_string().contains("TPM_RC_BAD_AUTH"), "{err:#}");
-            if let Some(epoch) = secret.pcr_epoch {
-                let result = self.shell.command(&["unseal", handle]);
-                if epoch == self.pcr_epoch {
-                    assert_eq!(result.unwrap(), data);
-                } else {
-                    let err = result.unwrap_err();
-                    assert!(
-                        err.to_string().contains("TPM_RC_VALUE")
-                            || err.to_string() == "policy denied",
-                        "{err:#}"
-                    );
+        let start = Snapshot::take(device)?;
+        let physical = memory_rows(&shell.command(&["memory"])?);
+        let kernel = KernelCaps::probe(&mut shell, journal, dir, &parent, out)?;
+        journal.rollback_case(device, auth, &start)?;
+
+        let run = Run {
+            parent,
+            pcr,
+            kernel,
+            physical,
+        };
+        let mut summary = Summary::default();
+
+        for index in 0..self.cases {
+            if TEARDOWN.load(Ordering::Relaxed) {
+                summary.interrupted = true;
+                break;
+            }
+
+            let case_seed = seed.wrapping_add(u64::from(index));
+            let case_dir = dir.join(format!("case-{index}"));
+            std::fs::create_dir(&case_dir)?;
+            let started = Instant::now();
+            let report = Case::run(
+                &run,
+                Shell::new(device.clone(), auth.clone(), None),
+                &case_dir,
+                case_seed,
+                self.steps,
+                journal,
+            );
+            let rollback = journal.rollback_case(device, auth, &start);
+            std::fs::remove_dir_all(&case_dir)?;
+
+            let mode = if report.cached { "cached" } else { "direct" };
+            let number = index.saturating_add(1);
+            let verdict = if report.failure.is_some() {
+                "failed"
+            } else {
+                "passed"
+            };
+            writeln!(
+                out,
+                "case {number}/{}: {mode} {verdict} after {} steps in {:.1}s",
+                self.cases,
+                report.steps,
+                started.elapsed().as_secs_f64()
+            )?;
+
+            if let Some(failure) = &report.failure {
+                summary.failed = summary.failed.saturating_add(1);
+                writeln!(out, "  reason: {failure:#}")?;
+                writeln!(out, "  trace:")?;
+                for line in &report.trace {
+                    writeln!(out, "    {line}")?;
                 }
+                writeln!(
+                    out,
+                    "  replay: tpm2sh selftest --seed {case_seed:#018x} --cases 1 --steps {}",
+                    self.steps
+                )?;
+            } else if report.interrupted {
+                summary.interrupted = true;
+            } else {
+                summary.passed = summary.passed.saturating_add(1);
+            }
+
+            rollback.with_context(|| format!("case {number} rollback"))?;
+            if summary.interrupted {
+                break;
             }
         }
+
+        Ok(summary)
     }
 }

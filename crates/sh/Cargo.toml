@@ -18,7 +18,6 @@ anyhow = "1.0"
 argh = { version = "0.1", default-features = false, features = ["help"] }
 ctrlc = "3.4"
 env_logger = { version = "0.11", default-features = false }
-hegeltest = "0.54"
 hex = "0.4"
 indicatif = { version = "0.17", default-features = false }
 libc = "0.2.177"
@@ -26,6 +25,7 @@ log = "0.4"
 nix = { version = "0.31", features = ["fs", "poll"] }
 openssl = "0.10"
 pem = "4.0"
+rand = { version = "0.10", default-features = false }
 strum = { version = "0.28", features = ["derive"] }
 tabled = { version = "0.15", default-features = false, features = ["std", "derive", "ansi"] }
 tempfile = "3.10"
