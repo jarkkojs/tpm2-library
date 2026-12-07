@@ -25,6 +25,11 @@ use tpm2_protocol::{
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
 
+/// The `blobauth` length decoded from hex by the kernel.
+const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
+/// The longest `blobauth` passed verbatim to the kernel.
+const KERNEL_BLOBAUTH_MAX_SIZE: usize = 64;
+
 /// Loads a PEM or DER TPMKey file.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "load", help_triggers("-h", "--help", "help"))]
@@ -41,9 +46,20 @@ pub struct Load {
     /// load to the kernel keyring as a trusted key with the given name
     #[argh(option)]
     pub kernel: Option<String>,
+
+    /// authentication value for --kernel: '<hex string>'
+    #[argh(option)]
+    pub password: Option<String>,
 }
 
 impl Task for Load {
+    fn validate(&self) -> Result<()> {
+        if self.password.is_some() && self.kernel.is_none() {
+            return Err(anyhow!("invalid input: --password requires --kernel"));
+        }
+        Ok(())
+    }
+
     fn run(
         &self,
         task_state: &mut TaskState,
@@ -59,7 +75,7 @@ impl Task for Load {
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
 
         if let Some(name) = &self.kernel {
-            return Self::load_kernel_key(&tpm_key, name, writer, TpmUint32::new(parent));
+            return self.load_kernel_key(&tpm_key, name, writer, TpmUint32::new(parent));
         }
 
         if tpm_key.auth_policy().is_some() {
@@ -146,6 +162,7 @@ impl Task for Load {
 
 impl Load {
     fn load_kernel_key(
+        &self,
         tpm_key: &TpmKeyFile,
         name: &str,
         writer: &mut dyn std::io::Write,
@@ -159,12 +176,6 @@ impl Load {
         if handle_type(parent) != Some(TpmHt::Persistent) && parent_hierarchy(parent).is_none() {
             return Err(anyhow!(
                 "kernel trusted keys require a persistent or hierarchy parent"
-            ));
-        }
-
-        if !tpm_key.empty_auth() {
-            return Err(anyhow!(
-                "kernel trusted keys require an empty authorization value"
             ));
         }
 
@@ -186,6 +197,17 @@ impl Load {
             return Err(anyhow!("kernel trusted keys do not support RSA parents"));
         }
 
+        let blobauth = match self.password.as_deref() {
+            Some(password) => kernel_blobauth(
+                &hex::decode(password)
+                    .map_err(|_| anyhow!("password is not a valid hex string"))?,
+            )?,
+            None if !tpm_key.empty_auth() => {
+                return Err(anyhow!("sealed object requires --password"));
+            }
+            None => String::new(),
+        };
+
         let trimmed_key = TpmKeyFile::new()
             .with_kind(tpm_key.kind())
             .with_empty_auth(tpm_key.empty_auth())
@@ -194,7 +216,11 @@ impl Load {
             .with_private_bytes(tpm_key.private())?;
 
         let der = trimmed_key.to_der()?;
-        let payload = format!("load {}", hex::encode(der));
+        let mut payload = format!("load {}", hex::encode(der));
+        if !blobauth.is_empty() {
+            payload.push_str(" blobauth=");
+            payload.push_str(&blobauth);
+        }
 
         let type_c = CString::new("trusted")
             .map_err(|_| anyhow!("invalid input: type contains null byte"))?;
@@ -291,4 +317,34 @@ impl Load {
         task_state.track(device, resp.handles[0])?;
         Ok((resp.handles[0], in_public.clone()))
     }
+}
+
+/// Encodes an authorization value as the kernel `blobauth` option.
+///
+/// The kernel decodes 40 hex digits to 20 bytes, and otherwise copies up to 64
+/// bytes of a whitespace-separated option verbatim.
+fn kernel_blobauth(auth: &[u8]) -> Result<String> {
+    // The TPM removes trailing zeros from an authValue.
+    let len = auth
+        .iter()
+        .rposition(|&byte| byte != 0)
+        .map_or(0, |index| index + 1);
+    let (auth, _) = auth.split_at(len);
+
+    if auth.len() == KERNEL_BLOBAUTH_HEX_SIZE {
+        return Ok(hex::encode(auth));
+    }
+
+    if auth.len() <= KERNEL_BLOBAUTH_MAX_SIZE
+        && auth.len() != 2 * KERNEL_BLOBAUTH_HEX_SIZE
+        && auth.iter().all(u8::is_ascii_graphic)
+    {
+        return Ok(auth.iter().copied().map(char::from).collect());
+    }
+
+    Err(anyhow!(
+        "password cannot be passed to the kernel: use {KERNEL_BLOBAUTH_HEX_SIZE} bytes, or \
+         printable ASCII of at most {KERNEL_BLOBAUTH_MAX_SIZE} characters other than {}",
+        2 * KERNEL_BLOBAUTH_HEX_SIZE
+    ))
 }
