@@ -13,18 +13,26 @@ use crate::{
 use anyhow::{Context, Result, anyhow};
 use argh::FromArgs;
 use std::{ffi::CString, path::PathBuf};
+use tpm2_crypto::TpmHash;
 use tpm2_device::{TpmDevice, with_device};
 use tpm2_protocol::{
     TpmUnmarshal,
     basic::{TpmHandle, TpmUint32},
     data::{
-        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmHt, TpmtSymDefObject,
+        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmCc, TpmHt,
+        TpmaObject, TpmtPublic, TpmtSymDefObject,
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
-use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
+use tpm2_tpmkey::{TpmKeyFile, TpmKeyPolicyCommand, TpmKeyType};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
 
+/// The number of policy commands accepted by the kernel.
+const KERNEL_POLICY_MAX_COMMANDS: usize = 8;
+/// The number of PCR banks accepted by the kernel in `TPM2_PolicyPCR`.
+const KERNEL_POLICY_MAX_PCR_BANKS: u32 = 16;
+/// The `sizeofSelect` accepted by the kernel in `TPM2_PolicyPCR`.
+const KERNEL_POLICY_MAX_PCR_SELECT: usize = 4;
 /// The `blobauth` length decoded from hex by the kernel.
 const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
 /// The longest `blobauth` passed verbatim to the kernel.
@@ -179,39 +187,49 @@ impl Load {
             ));
         }
 
-        let public = Self::parse_public(tpm_key.public())?;
-        if !tpm_key.policy().is_empty()
-            || tpm_key.auth_policy().is_some()
-            || !public.inner.auth_policy.is_empty()
-        {
-            return Err(anyhow!(
-                "kernel trusted keys do not support policy authorization"
-            ));
-        }
-
         if !tpm_key.secret().is_empty() {
             return Err(anyhow!("kernel trusted keys do not support import secrets"));
+        }
+
+        if tpm_key.auth_policy().is_some() {
+            return Err(anyhow!("kernel trusted keys do not support authPolicy"));
         }
 
         if tpm_key.rsa_parent() {
             return Err(anyhow!("kernel trusted keys do not support RSA parents"));
         }
 
+        let public = Self::parse_public(tpm_key.public())?.inner;
+        let uses_auth = if tpm_key.policy().is_empty() {
+            if !public
+                .object_attributes
+                .contains(TpmaObject::USER_WITH_AUTH)
+            {
+                return Err(anyhow!("sealed object requires a policy"));
+            }
+            true
+        } else {
+            kernel_policy_check(&public, tpm_key.policy())?
+        };
+
         let blobauth = match self.password.as_deref() {
             Some(password) => kernel_blobauth(
                 &hex::decode(password)
                     .map_err(|_| anyhow!("password is not a valid hex string"))?,
             )?,
-            None if !tpm_key.empty_auth() => {
+            None if uses_auth && !tpm_key.empty_auth() => {
                 return Err(anyhow!("sealed object requires --password"));
             }
             None => String::new(),
         };
 
+        // Optional fields such as the description are not understood by
+        // older kernels. Keep only the fields the kernel consumes.
         let trimmed_key = TpmKeyFile::new()
             .with_kind(tpm_key.kind())
             .with_empty_auth(tpm_key.empty_auth())
             .with_parent(parent_handle)
+            .with_policy(tpm_key.policy())
             .with_public_bytes(tpm_key.public())?
             .with_private_bytes(tpm_key.private())?;
 
@@ -317,6 +335,102 @@ impl Load {
         task_state.track(device, resp.handles[0])?;
         Ok((resp.handles[0], in_public.clone()))
     }
+}
+
+/// Checks an embedded policy against the kernel TPMKey policy contract.
+///
+/// The kernel accepts a bounded sequence of `TPM2_PolicyPCR`,
+/// `TPM2_PolicyAuthValue`, `TPM2_PolicyCommandCode`, `TPM2_PolicyLocality`,
+/// `TPM2_PolicyCounterTimer` and `TPM2_PolicyPassword`, and requires their
+/// SHA-256 digest to match the object's `authPolicy`.
+///
+/// Returns `true` if the policy authorizes with the object's `authValue`.
+fn kernel_policy_check(public: &TpmtPublic, policy: &[TpmKeyPolicyCommand]) -> Result<bool> {
+    if policy.len() > KERNEL_POLICY_MAX_COMMANDS {
+        return Err(anyhow!(
+            "kernel TPMKey policies are limited to {KERNEL_POLICY_MAX_COMMANDS} commands"
+        ));
+    }
+
+    if public.name_alg != TpmAlgId::Sha256 {
+        return Err(anyhow!(
+            "kernel TPMKey policies require a SHA-256 name algorithm"
+        ));
+    }
+
+    let hash = TpmHash::Sha256;
+    let mut digest = vec![0; hash.size()];
+    let mut uses_auth = false;
+
+    for command in policy {
+        let cc = command.cc();
+        let body = command.body().as_slice();
+        let malformed = || anyhow!("malformed {cc:?} in the embedded policy");
+        let (cc, args) = match cc {
+            TpmCc::PolicyPcr => (cc, kernel_policy_pcr_args(body).ok_or_else(malformed)?),
+            TpmCc::PolicyCommandCode if body.len() == size_of::<u32>() => (cc, body.to_vec()),
+            TpmCc::PolicyLocality if matches!(body, [locality] if *locality != 0) => {
+                (cc, body.to_vec())
+            }
+            TpmCc::PolicyCounterTimer => {
+                let operands = kernel_policy_counter_timer_operands(body).ok_or_else(malformed)?;
+                (cc, hash.digest(&[operands])?)
+            }
+            TpmCc::PolicyAuthValue | TpmCc::PolicyPassword if body.is_empty() => {
+                // Both extend the policy digest with TPM_CC_PolicyAuthValue.
+                uses_auth = true;
+                (TpmCc::PolicyAuthValue, Vec::new())
+            }
+            TpmCc::PolicyCommandCode
+            | TpmCc::PolicyLocality
+            | TpmCc::PolicyAuthValue
+            | TpmCc::PolicyPassword => return Err(malformed()),
+            _ => {
+                return Err(anyhow!("kernel TPMKey policies do not support {cc:?}"));
+            }
+        };
+        digest = hash.digest(&[&digest, &(cc as u32).to_be_bytes(), &args])?;
+    }
+
+    if digest.as_slice() != public.auth_policy.as_ref() {
+        return Err(anyhow!(
+            "embedded policy does not match the authPolicy of the sealed object"
+        ));
+    }
+
+    Ok(uses_auth)
+}
+
+/// Returns the `TPM2_PolicyPCR` digest arguments in the kernel's validation
+/// order: the PCR selection precedes the PCR digest.
+fn kernel_policy_pcr_args(body: &[u8]) -> Option<Vec<u8>> {
+    let digest_size = TpmHash::Sha256.size();
+    let (size, rest) = body.split_first_chunk::<2>()?;
+    if usize::from(u16::from_be_bytes(*size)) != digest_size {
+        return None;
+    }
+    let (pcr_digest, pcrs) = rest.split_at_checked(digest_size)?;
+    let (count, mut banks) = pcrs.split_first_chunk::<4>()?;
+    let count = u32::from_be_bytes(*count);
+    if count == 0 || count > KERNEL_POLICY_MAX_PCR_BANKS {
+        return None;
+    }
+    for _ in 0..count {
+        let (_, rest) = banks.split_first_chunk::<2>()?;
+        let (&size, rest) = rest.split_first()?;
+        if usize::from(size) > KERNEL_POLICY_MAX_PCR_SELECT {
+            return None;
+        }
+        banks = rest.get(usize::from(size)..)?;
+    }
+    banks.is_empty().then(|| [pcrs, pcr_digest].concat())
+}
+
+/// Returns `operandB || offset || operation` of a `TPM2_PolicyCounterTimer`.
+fn kernel_policy_counter_timer_operands(body: &[u8]) -> Option<&[u8]> {
+    let (size, operands) = body.split_first_chunk::<2>()?;
+    let size = usize::from(u16::from_be_bytes(*size));
+    (size.checked_add(2 * size_of::<u16>()) == Some(operands.len())).then_some(operands)
 }
 
 /// Encodes an authorization value as the kernel `blobauth` option.

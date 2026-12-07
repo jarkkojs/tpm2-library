@@ -108,7 +108,9 @@ Loads a PEM or DER TPMKey file under the given parent. A hierarchy parent
 (40000001, 4000000b or 4000000c) loads under the TCG H\-2 ECC NIST P\-256
 storage primary of that hierarchy.
 With \fB\-\-kernel\fR \fIname\fR, a sealed data object is added to the user
-keyring as a kernel trusted key.
+keyring as a kernel trusted key. The embedded policy is passed to the kernel
+after it is checked against the policy commands the kernel supports and the
+object's authPolicy.
 \fB\-\-password\fR \fIhex\fR passes the authorization value as the
 \fBblobauth\fR option.
 .TP
