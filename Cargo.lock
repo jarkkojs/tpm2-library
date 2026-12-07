@@ -1114,7 +1114,6 @@ version = "1.2.5"
 dependencies = [
  "hegeltest",
  "hex",
- "log",
  "nix 0.31.3",
  "openssl",
  "strum",

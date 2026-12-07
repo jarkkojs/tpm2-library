@@ -11,7 +11,6 @@ version.workspace = true
 
 [dependencies]
 hex = "0.4"
-log = "0.4"
 openssl = "0.10"
 strum = { version = "0.28", features = ["derive"] }
 tpm2-crypto.workspace = true
