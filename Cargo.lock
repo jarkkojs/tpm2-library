@@ -1102,7 +1102,6 @@ dependencies = [
 name = "tpm2-crypto"
 version = "1.2.5"
 dependencies = [
- "hegeltest",
  "openssl",
  "strum",
  "tpm2-protocol",
@@ -1112,7 +1111,6 @@ dependencies = [
 name = "tpm2-device"
 version = "1.2.5"
 dependencies = [
- "hegeltest",
  "hex",
  "nix 0.31.3",
  "openssl",
@@ -1126,7 +1124,6 @@ dependencies = [
 name = "tpm2-policy-language"
 version = "1.2.5"
 dependencies = [
- "hegeltest",
  "hex",
  "strum",
  "tpm2-crypto",
@@ -1141,7 +1138,6 @@ version = "1.2.5"
 name = "tpm2-tpmkey"
 version = "1.2.5"
 dependencies = [
- "hegeltest",
  "pem",
  "rasn",
  "strum",
@@ -1152,10 +1148,8 @@ dependencies = [
 name = "tpm2-vtpm"
 version = "1.2.5"
 dependencies = [
- "hegeltest",
  "log",
  "strum",
- "tempfile",
  "tpm2-crypto",
  "tpm2-protocol",
 ]

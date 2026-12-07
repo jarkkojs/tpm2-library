@@ -28,7 +28,16 @@ Internal crates depend on each other by path. All crates share one workspace ver
     make update
     make install
 
-`tpm2sh` has no automated tests: it is tested in use against a real TPM. The library crates carry randomized property tests. Every test prints the seed of its population; set `TPM2_TEST_SEED` to rerun the same population.
+Run `tpm2sh selftest` with `swtpm` on `PATH`. Hegel generates sequences of
+shell commands against a fresh software TPM and compares their output to a
+model of key files, loaded objects and credentials. The command needs no
+hardware and never opens the configured device or vTPM cache.
+
+`tpm2-protocol` fuzzes wire data separately without a test framework.
+`make ci` runs both. To replay a seed, for example:
+
+    tpm2sh selftest --seed 0x1234
+    cargo test -p tpm2-protocol --test message --test return_code -- --seed 0x1234
 
 ## Versioning
 

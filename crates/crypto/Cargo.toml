@@ -13,6 +13,3 @@ version.workspace = true
 openssl = "0.10"
 strum = { version = "0.28", features = ["derive"] }
 tpm2-protocol.workspace = true
-
-[dev-dependencies]
-hegeltest = "0.54"

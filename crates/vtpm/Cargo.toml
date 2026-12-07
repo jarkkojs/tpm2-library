@@ -14,7 +14,3 @@ log = "0.4"
 strum = { version = "0.28", features = ["derive"] }
 tpm2-crypto.workspace = true
 tpm2-protocol.workspace = true
-
-[dev-dependencies]
-hegeltest = "0.54"
-tempfile = "3.10"
