@@ -7,6 +7,8 @@
 
 #[path = "common/random.rs"]
 mod random;
+#[path = "common/rc.rs"]
+mod rc;
 
 use crate::random::Rng;
 use std::{fmt::Debug, ops::Range};
@@ -134,54 +136,61 @@ fn random_bytes(rng: &mut Rng, max: usize) -> Vec<u8> {
 fn random_error_rc(rng: &mut Rng) -> TpmRc {
     loop {
         let raw = rng.u32() & 0xfff;
-        if raw == 0 {
-            continue;
-        }
-        if let Ok(rc) = TpmRc::try_from(raw) {
+        if raw != 0 && rc::base_code(raw).is_some() {
+            let rc = TpmRc::try_from(raw).unwrap();
+            assert_eq!(rc.value(), raw);
             return rc;
         }
     }
 }
 
-fn discover() -> Vec<Command> {
-    let mut table = Vec::new();
-    for raw in (0x100..=0x1ff).chain(0x2000_0000..=0x2000_00ff) {
-        let Ok(cc) = TpmCc::try_from(raw) else {
-            continue;
-        };
-        assert_eq!(cc.value(), raw);
-
-        let probe = header(NO_SESSIONS, HEADER as u32, raw);
-        let handles = match TpmCommand::cast(&probe) {
-            Ok(_) => 0,
-            Err(TpmError::UnexpectedEnd {
-                offset: HEADER,
-                needed,
-                available: 0,
-            }) if needed % 4 == 0 => needed / 4,
-            Err(err) => panic!("{cc}: command probe failed: {err:?}"),
-        };
-
-        let probe = header(NO_SESSIONS, HEADER as u32, 0);
-        let response = TpmResponse::cast(&probe).unwrap();
-        let response_handles = match response.validate(cc) {
-            Ok(()) => 0,
-            Err(TpmError::UnexpectedEnd {
-                offset: HEADER,
-                needed,
-                available: 0,
-            }) if needed % 4 == 0 => needed / 4,
-            Err(err) => panic!("{cc}: response probe failed: {err:?}"),
-        };
-
-        table.push(Command {
-            cc,
-            handles,
-            response_handles,
-        });
-    }
-    assert!(table.len() > 100, "dispatch table too small");
-    table
+/// Command and response handle areas from the Part 3 command tables.
+/// In particular, FlushContext's handle is a *parameter*, not a handle-area
+/// entry. Never infer these sizes by probing the production frame parser.
+fn command_model() -> Vec<Command> {
+    (0x11f..=0x1a1)
+        .chain([0x2000_0000])
+        .filter_map(|raw| {
+            let handles = match raw {
+                0x123 | 0x15a | 0x15f | 0x166 | 0x175 | 0x197 => return None,
+                0x141..=0x146
+                | 0x161
+                | 0x165
+                | 0x167
+                | 0x178..=0x17e
+                | 0x181
+                | 0x186
+                | 0x18a
+                | 0x18e
+                | 0x2000_0000 => 0,
+                0x11f
+                | 0x120
+                | 0x122
+                | 0x12f
+                | 0x133..=0x138
+                | 0x147
+                | 0x148
+                | 0x14a..=0x14c
+                | 0x14e..=0x152
+                | 0x160
+                | 0x176
+                | 0x185 => 2,
+                0x149 | 0x14d | 0x184 | 0x192 | 0x195 => 3,
+                _ => 1,
+            };
+            let response_handles = usize::from(matches!(
+                raw,
+                0x131 | 0x157 | 0x15b | 0x161 | 0x167 | 0x176 | 0x186 | 0x191
+            ));
+            let cc = TpmCc::try_from(raw).unwrap();
+            assert_eq!(cc.value(), raw);
+            Some(Command {
+                cc,
+                handles,
+                response_handles,
+            })
+        })
+        .collect()
 }
 
 fn lookup(table: &[Command], cc: TpmCc) -> Command {
@@ -778,7 +787,7 @@ fn response_error(rng: &mut Rng, table: &[Command]) {
         } else {
             rng.u32() & 0xfff
         };
-        if TpmRc::try_from(raw).is_err() {
+        if rc::base_code(raw).is_none() {
             break raw;
         }
     };
@@ -1801,7 +1810,7 @@ fn nested(rng: &mut Rng) {
 }
 
 fn main() {
-    let table = discover();
+    let table = command_model();
     random::run("message", |rng| match rng.below(17) {
         0 | 1 => command_valid(rng, &table),
         2 => command_truncated(rng, &table),

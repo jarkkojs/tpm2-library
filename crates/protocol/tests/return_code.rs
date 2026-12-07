@@ -7,6 +7,8 @@
 
 #[path = "common/random.rs"]
 mod random;
+#[path = "common/rc.rs"]
+mod rc;
 
 use crate::random::Rng;
 use std::convert::TryFrom;
@@ -54,13 +56,14 @@ struct Bases {
     fmt1: Vec<(u32, TpmRcBase)>,
 }
 
-fn discover() -> Bases {
+fn base_model() -> Bases {
     let mut fmt0 = Vec::new();
     let mut fmt1 = Vec::new();
     for raw in 0..=FMT1_DEFINED_BITS {
-        let Ok(base) = TpmRcBase::try_from(raw) else {
+        if rc::base_code(raw) != Some(raw) {
             continue;
-        };
+        }
+        let base = TpmRcBase::try_from(raw).unwrap();
         assert_eq!(base.value(), raw);
         assert!(base.to_string().starts_with("TPM_RC_"), "{raw:#x}: {base}");
         if raw & FMT1 != 0 {
@@ -76,8 +79,8 @@ fn discover() -> Bases {
 
 /// Decodes `raw` from first principles of the TCG specification.
 fn oracle(raw: u32) -> Option<(TpmRc, String)> {
+    let base = TpmRcBase::try_from(rc::base_code(raw)?).unwrap();
     if raw & FMT1 == 0 {
-        let base = TpmRcBase::try_from(raw).ok()?;
         let rc = if raw & WARN == WARN {
             TpmRc::Warn(base)
         } else {
@@ -86,11 +89,6 @@ fn oracle(raw: u32) -> Option<(TpmRc, String)> {
         return Some((rc, base.to_string()));
     }
 
-    if raw & !FMT1_DEFINED_BITS != 0 {
-        return None;
-    }
-
-    let base = TpmRcBase::try_from(FMT1 | (raw & 0x3f)).ok()?;
     let n = ((raw >> 8) & 0xf) as u8;
     let index = match (raw & P_BIT != 0, n) {
         (true, 0) => return None,
@@ -205,7 +203,10 @@ fn construct(rng: &mut Rng, bases: &Bases) {
 }
 
 fn main() {
-    let bases = discover();
+    let bases = base_model();
+    for raw in 0..=FMT1_DEFINED_BITS {
+        check(raw);
+    }
     random::run("return_code", |rng| match rng.below(5) {
         0 => vector(rng),
         1 => format1(rng, &bases),
