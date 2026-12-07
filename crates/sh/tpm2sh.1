@@ -120,6 +120,11 @@ Resets the dictionary attack lockout counter.
 .B return-code
 Prints a TPM return code in human-readable format.
 .TP
+.B selftest
+Run the shell state machine against a fresh software TPM using swtpm(8).
+The configured device, cache and credentials are not used.
+Pass \fB\-\-seed\fR \fIN\fR to replay a decimal or hexadecimal seed.
+.TP
 .B unseal
 Retrieves data from a sealed data object.
 

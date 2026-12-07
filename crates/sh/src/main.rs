@@ -11,6 +11,7 @@ pub mod error;
 pub mod handle;
 pub mod io;
 pub mod pcr;
+mod selftest;
 pub mod task;
 
 use crate::{

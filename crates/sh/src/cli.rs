@@ -116,6 +116,7 @@ pub enum Command {
     ReturnCode(ReturnCode),
     ResetLock(ResetLock),
     Seal(Seal),
+    Selftest(crate::selftest::Selftest),
     Unseal(Unseal),
 }
 
@@ -134,6 +135,7 @@ impl Command {
             Self::ReturnCode(cmd) => cmd,
             Self::ResetLock(cmd) => cmd,
             Self::Seal(cmd) => cmd,
+            Self::Selftest(cmd) => return cmd.run(),
             Self::Unseal(cmd) => cmd,
         };
         task.validate()?;
