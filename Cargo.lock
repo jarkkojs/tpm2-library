@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "tpm2-crypto"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "openssl",
  "strum",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "tpm2-device"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "hex",
  "nix 0.31.4",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "tpm2-policy-language"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "hex",
  "strum",
@@ -1132,11 +1132,11 @@ dependencies = [
 
 [[package]]
 name = "tpm2-protocol"
-version = "1.2.5"
+version = "1.2.6"
 
 [[package]]
 name = "tpm2-tpmkey"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "pem",
  "rasn",
@@ -1146,7 +1146,7 @@ dependencies = [
 
 [[package]]
 name = "tpm2-vtpm"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "log",
  "strum",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "tpm2sh"
-version = "1.2.5"
+version = "1.2.6"
 dependencies = [
  "anyhow",
  "argh",
