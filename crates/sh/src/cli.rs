@@ -120,8 +120,8 @@ pub enum Command {
 }
 
 impl Command {
-    fn as_task(&self) -> &dyn Task {
-        match self {
+    pub(crate) fn dispatch(&self, run: impl FnOnce(&dyn Task) -> Result<()>) -> Result<()> {
+        let task: &dyn Task = match self {
             Self::Algorithm(cmd) => cmd,
             Self::Create(cmd) => cmd,
             Self::CreatePrimary(cmd) => cmd,
@@ -135,26 +135,9 @@ impl Command {
             Self::ResetLock(cmd) => cmd,
             Self::Seal(cmd) => cmd,
             Self::Unseal(cmd) => cmd,
-        }
-    }
-}
-
-impl Task for Command {
-    fn run(
-        &self,
-        job: &mut TaskState,
-        writer: &mut dyn std::io::Write,
-        is_tty: bool,
-    ) -> Result<()> {
-        self.as_task().run(job, writer, is_tty)
-    }
-
-    fn validate(&self) -> Result<()> {
-        self.as_task().validate()
-    }
-
-    fn is_local(&self) -> bool {
-        self.as_task().is_local()
+        };
+        task.validate()?;
+        run(task)
     }
 }
 

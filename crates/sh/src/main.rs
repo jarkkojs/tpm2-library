@@ -149,20 +149,40 @@ fn execute_cli(cli: &TopLevel, vtpm_dir: Option<&Path>) -> Result<()> {
         .as_ref()
         .ok_or_else(|| anyhow!("invalid input: missing command"))?;
 
-    command.validate()?;
-    let shared_device = if command.is_local() {
-        None
-    } else {
-        let device = TpmDevice::new(Box::new(
-            TpmPosixDevice::builder()
-                .with_path(&cli.device)
-                .with_interrupted(|| TEARDOWN.load(Ordering::Relaxed))
-                .build()
-                .map_err(device_err)?,
-        ));
-        Some(Rc::new(RefCell::new(device)))
-    };
+    command.dispatch(|command| {
+        let shared_device = if command.is_local() {
+            None
+        } else {
+            let device = TpmDevice::new(Box::new(
+                TpmPosixDevice::builder()
+                    .with_path(&cli.device)
+                    .with_interrupted(|| TEARDOWN.load(Ordering::Relaxed))
+                    .build()
+                    .map_err(device_err)?,
+            ));
+            Some(Rc::new(RefCell::new(device)))
+        };
+        let mut stdout = std::io::stdout();
+        let is_tty = stdout.is_terminal();
+        run_task(
+            command,
+            shared_device,
+            vtpm_dir,
+            build_auth_map(&cli.auth_entries())?,
+            &mut stdout,
+            is_tty,
+        )
+    })
+}
 
+fn run_task(
+    command: &dyn Task,
+    shared_device: Option<Rc<RefCell<TpmDevice>>>,
+    vtpm_dir: Option<&Path>,
+    auth_map: HashMap<tpm2_protocol::basic::TpmHandle, task::Auth>,
+    writer: &mut dyn std::io::Write,
+    is_tty: bool,
+) -> Result<()> {
     let cache = if let Some(vtpm_dir) = vtpm_dir {
         let persistent_handles = if let Some(device_rc) = &shared_device {
             let mut device = device_rc.borrow_mut();
@@ -176,18 +196,12 @@ fn execute_cli(cli: &TopLevel, vtpm_dir: Option<&Path>) -> Result<()> {
         None
     };
 
-    let mut stdout = std::io::stdout();
-    let is_tty = stdout.is_terminal();
-
     let progress: Option<Box<dyn TaskStateProgress>> = if is_tty {
         Some(Box::new(CliProgress(ProgressBar::new_spinner())))
     } else {
         None
     };
 
-    let auth_entries = cli.auth_entries();
-    let auth_map = build_auth_map(&auth_entries)?;
-
     let mut job = TaskState::new(shared_device, cache, progress, auth_map)?;
-    command.run(&mut job, &mut stdout, is_tty)
+    command.run(&mut job, writer, is_tty)
 }
