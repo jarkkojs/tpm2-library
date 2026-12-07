@@ -104,9 +104,9 @@ argument selects the public-area form; when omitted, an unrestricted
 key of the imported type and size is used.
 .TP
 .B load
-Loads a PEM TPMKey file. If the TPMKey file does not include
-a parent public area, a parent handle must be supplied with
-.BR -P " or " --parent .
+Loads a PEM or DER TPMKey file under the given parent. A hierarchy parent
+(40000001, 4000000b or 4000000c) loads under the TCG H\-2 ECC NIST P\-256
+storage primary of that hierarchy.
 .TP
 .B memory
 Lists objects inside TPM memory or inspects a single handle.
@@ -119,6 +119,11 @@ Resets the dictionary attack lockout counter.
 .TP
 .B return-code
 Prints a TPM return code in human-readable format.
+.TP
+.B seal
+Seals data to a TPMKey file under the given parent. A hierarchy parent
+(40000001, 4000000b or 4000000c) seals under the TCG H\-2 ECC NIST P\-256
+storage primary of that hierarchy, and is recorded as the TPMKey parent.
 .TP
 .B selftest
 Run the shell state machine against a fresh software TPM using swtpm(8).

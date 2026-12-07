@@ -4,9 +4,12 @@
 
 use crate::{
     cli::Task,
-    command::common::{build_policy_command_list, default_symmetric, parse_password},
+    command::common::{
+        build_policy_command_list, create_storage_primary, default_symmetric, parent_hierarchy,
+        parse_password,
+    },
     io::{read_file_input, write_key_data},
-    task::TaskState,
+    task::{Auth, TaskState},
 };
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
@@ -30,7 +33,8 @@ type PolicyCommands = Vec<(TpmCommand, TpmAuthCommands)>;
 #[derive(FromArgs, Debug, Clone)]
 #[argh(subcommand, name = "seal", help_triggers("-h", "--help", "help"))]
 pub struct Seal {
-    /// parent's TPM handle as an eight characters hex string
+    /// parent's TPM handle as an eight characters hex string, or a hierarchy
+    /// (40000001, 4000000b, 4000000c) for the TCG H-2 storage primary
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
@@ -183,8 +187,14 @@ impl Seal {
         device: &mut TpmDevice,
         parent: u32,
     ) -> Result<()> {
-        let (parent_phys_handle, _, auth) =
-            task_state.resolve_auth(device, TpmUint32::new(parent))?;
+        let (parent_phys_handle, auth, key_parent) =
+            if let Some(hierarchy) = parent_hierarchy(parent) {
+                let handle = create_storage_primary(task_state, device, hierarchy)?;
+                (handle, Auth::default(), TpmUint32::new(parent))
+            } else {
+                let (handle, _, auth) = task_state.resolve_auth(device, TpmUint32::new(parent))?;
+                (handle, auth, handle)
+            };
 
         let (create_cmd, policy_commands, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;
@@ -199,7 +209,7 @@ impl Seal {
             .with_empty_auth(empty_auth)
             .with_public(resp.out_public)
             .with_private(resp.out_private)
-            .with_parent(parent_phys_handle)
+            .with_parent(key_parent)
             .with_policy(&policy)
             .with_description(self.description.clone().unwrap_or_default());
 

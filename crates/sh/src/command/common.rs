@@ -16,10 +16,15 @@ use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
     data::{
-        Tpm2bAuth, Tpm2bDigest, Tpm2bName, TpmAlgId, TpmHt, TpmRh, TpmaObject, TpmtPublic,
-        TpmtSymDefObject, TpmuSymKeyBits, TpmuSymMode,
+        Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bName, Tpm2bPublic, Tpm2bSensitiveCreate, TpmAlgId,
+        TpmEccCurve, TpmHt, TpmRh, TpmaObject, TpmlPcrSelection, TpmsEccParms, TpmsEccPoint,
+        TpmtEccScheme, TpmtKdfScheme, TpmtPublic, TpmtSymDefObject, TpmuPublicId, TpmuPublicParms,
+        TpmuSymKeyBits, TpmuSymMode,
     },
-    frame::{TpmAuthCommands, TpmCommandValue as TpmCommand},
+    frame::{
+        TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreatePrimaryCommand,
+        TpmCreatePrimaryResponse,
+    },
 };
 
 fn parse_handle_target(s: &str) -> Result<TpmHandle, String> {
@@ -206,6 +211,76 @@ pub fn default_symmetric() -> TpmtSymDefObject {
         key_bits: TpmuSymKeyBits::Aes(TpmUint16::from(128)),
         mode: TpmuSymMode::Aes(TpmAlgId::Cfb),
     }
+}
+
+/// Returns the hierarchy named by a TPMKey parent handle.
+///
+/// TPMKey files can name the owner, endorsement or platform hierarchy instead
+/// of a loaded parent. The parent is then the storage primary created from
+/// [`storage_primary_template`].
+#[must_use]
+pub fn parent_hierarchy(handle: u32) -> Option<TpmRh> {
+    match TpmRh::try_from(handle) {
+        Ok(rh @ (TpmRh::Owner | TpmRh::Endorsement | TpmRh::Platform)) => Some(rh),
+        _ => None,
+    }
+}
+
+/// Returns the TCG H-2 ECC NIST P-256 storage primary template.
+///
+/// TPMKey hierarchy parents are recreated from this template, which is also
+/// used by the kernel trusted-key backend.
+#[must_use]
+pub fn storage_primary_template() -> TpmtPublic {
+    TpmtPublic {
+        object_type: TpmAlgId::Ecc,
+        name_alg: TpmAlgId::Sha256,
+        object_attributes: TpmaObject::FIXED_TPM
+            | TpmaObject::FIXED_PARENT
+            | TpmaObject::SENSITIVE_DATA_ORIGIN
+            | TpmaObject::USER_WITH_AUTH
+            | TpmaObject::NO_DA
+            | TpmaObject::RESTRICTED
+            | TpmaObject::DECRYPT,
+        auth_policy: Tpm2bDigest::default(),
+        parameters: TpmuPublicParms::Ecc(TpmsEccParms {
+            symmetric: default_symmetric(),
+            scheme: TpmtEccScheme::default(),
+            curve_id: TpmEccCurve::NistP256,
+            kdf: TpmtKdfScheme::default(),
+        }),
+        unique: TpmuPublicId::Ecc(TpmsEccPoint::default()),
+    }
+}
+
+/// Creates the storage primary of a TPMKey hierarchy parent.
+///
+/// The handle is tracked, and flushed when the task finishes.
+///
+/// # Errors
+///
+/// Returns an error if `TPM2_CreatePrimary` fails or the handle is already
+/// tracked.
+pub fn create_storage_primary(
+    task_state: &mut TaskState,
+    device: &mut TpmDevice,
+    hierarchy: TpmRh,
+) -> Result<TpmHandle> {
+    let hierarchy_handle = TpmUint32::new(hierarchy as u32);
+    let cmd = TpmCreatePrimaryCommand {
+        in_sensitive: Tpm2bSensitiveCreate::default(),
+        in_public: Tpm2bPublic {
+            inner: storage_primary_template(),
+        },
+        outside_info: Tpm2bData::default(),
+        creation_pcr: TpmlPcrSelection::default(),
+        handles: [hierarchy_handle],
+    };
+    let auth = task_state.auth_for(hierarchy_handle);
+    let resp = task_state.execute(device, &cmd, &[auth])?;
+    let [handle] = resp.unmarshal::<TpmCreatePrimaryResponse>()?.handles;
+    task_state.track(device, handle)?;
+    Ok(handle)
 }
 
 /// Constructs a `TpmtPublic` structure from a template, attributes, and policy.

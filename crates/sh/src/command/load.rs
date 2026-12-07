@@ -4,6 +4,7 @@
 
 use crate::{
     cli::Task,
+    command::common::{create_storage_primary, parent_hierarchy},
     error::device_err,
     handle::handle_type,
     io::read_file_input,
@@ -32,7 +33,8 @@ pub struct Load {
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
 
-    /// parent's TPM handle as an eight characters hex string
+    /// parent's TPM handle as an eight characters hex string, or a hierarchy
+    /// (40000001, 4000000b, 4000000c) for the TCG H-2 storage primary
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
@@ -68,9 +70,18 @@ impl Task for Load {
         let private = Self::parse_private(tpm_key.private())?;
 
         with_device(task_state.device.clone().as_ref(), |device| -> Result<()> {
-            let (parent_public, parent_handle_ref) =
-                Self::parent_from_handle(task_state, device, TpmUint32::new(parent))?;
-            let (parent_handle, _, auth) = task_state.resolve_auth(device, parent_handle_ref)?;
+            let (parent_public, parent_handle, auth) =
+                if let Some(hierarchy) = parent_hierarchy(parent) {
+                    // The hierarchy names the parent in the cache.
+                    let handle = create_storage_primary(task_state, device, hierarchy)?;
+                    (Tpm2bPublic::default(), handle, Auth::default())
+                } else {
+                    let (parent_public, parent_handle_ref) =
+                        Self::parent_from_handle(task_state, device, TpmUint32::new(parent))?;
+                    let (parent_handle, _, auth) =
+                        task_state.resolve_auth(device, parent_handle_ref)?;
+                    (parent_public, parent_handle, auth)
+                };
 
             let object_private = if tpm_key.secret().is_empty() {
                 private
@@ -144,8 +155,11 @@ impl Load {
             return Err(anyhow!("kernel trusted keys require sealed data"));
         }
 
-        if handle_type(parent_handle.value()) != Some(TpmHt::Persistent) {
-            return Err(anyhow!("kernel trusted keys require a persistent parent"));
+        let parent = parent_handle.value();
+        if handle_type(parent) != Some(TpmHt::Persistent) && parent_hierarchy(parent).is_none() {
+            return Err(anyhow!(
+                "kernel trusted keys require a persistent or hierarchy parent"
+            ));
         }
 
         if !tpm_key.empty_auth() {
@@ -166,6 +180,10 @@ impl Load {
 
         if !tpm_key.secret().is_empty() {
             return Err(anyhow!("kernel trusted keys do not support import secrets"));
+        }
+
+        if tpm_key.rsa_parent() {
+            return Err(anyhow!("kernel trusted keys do not support RSA parents"));
         }
 
         let trimmed_key = TpmKeyFile::new()
