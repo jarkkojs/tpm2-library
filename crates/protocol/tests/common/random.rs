@@ -5,7 +5,7 @@
 //!
 //! Every test binary generates a population of [`POPULATION`] cases from a
 //! single 64-bit seed. The seed is printed before the population is run and
-//! can be pinned with the `TPM2_TEST_SEED` environment variable to reproduce
+//! can be supplied again with `--seed <value>` to reproduce
 //! a failing run.
 
 #![allow(dead_code)]
@@ -15,7 +15,6 @@ use std::panic::{self, AssertUnwindSafe};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const POPULATION: usize = 1024;
-pub const SEED_VAR: &str = "TPM2_TEST_SEED";
 
 /// `SplitMix64` pseudo-random generator.
 pub struct Rng(u64);
@@ -75,20 +74,26 @@ impl Rng {
     }
 }
 
-/// Reads the seed from `TPM2_TEST_SEED`, or derives a fresh one.
-pub fn seed() -> u64 {
-    match std::env::var(SEED_VAR) {
-        Ok(value) => {
-            parse_seed(&value).unwrap_or_else(|| panic!("{SEED_VAR}: invalid seed '{value}'"))
+/// Uses the explicit replay seed or generates a fresh one.
+fn seed() -> u64 {
+    let mut args = std::env::args().skip(1);
+    if let Some(flag) = args.next() {
+        let usage = "usage: --seed <decimal or hexadecimal seed>";
+        if flag == "--seed"
+            && let Some(value) = args.next()
+            && args.next().is_none()
+            && let Some(seed) = parse_seed(&value)
+        {
+            return seed;
         }
-        Err(_) => {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let mut rng = Rng::new((nanos as u64) ^ (u64::from(std::process::id()) << 32));
-            rng.u64()
-        }
+        eprintln!("{usage}");
+        std::process::exit(2);
     }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    Rng::new((nanos as u64) ^ (u64::from(std::process::id()) << 32)).u64()
 }
 
 fn parse_seed(value: &str) -> Option<u64> {
@@ -132,7 +137,7 @@ pub fn run(name: &str, case: impl Fn(&mut Rng)) {
     println!("Test {name} ... {}", status(failed.is_empty()));
     if !failed.is_empty() {
         eprintln!(
-            "{name}: {} of {POPULATION} cases failed; rerun with {SEED_VAR}={seed:#018x}",
+            "{name}: {} of {POPULATION} cases failed; rerun with --seed {seed:#018x}",
             failed.len()
         );
         std::process::exit(1);
