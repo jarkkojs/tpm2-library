@@ -920,6 +920,7 @@ dependencies = [
  "tpm2-crypto",
  "tpm2-protocol",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

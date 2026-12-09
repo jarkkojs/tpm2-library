@@ -11,6 +11,12 @@ mod posix;
 #[cfg(unix)]
 pub use posix::{TpmPosixDevice, TpmPosixDeviceBuilder};
 
+#[cfg(windows)]
+mod tbs;
+
+#[cfg(windows)]
+pub use tbs::TpmTbsDevice;
+
 use openssl::{error::ErrorStack, rand::rand_bytes};
 use std::{
     cell::RefCell,
