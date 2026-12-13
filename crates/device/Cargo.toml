@@ -18,4 +18,4 @@ tpm2-protocol.workspace = true
 tracing = { version = "0.1", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["fs", "poll"] }
+nix = { version = "0.32", features = ["fs", "poll"] }
