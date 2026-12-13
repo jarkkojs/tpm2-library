@@ -18,15 +18,15 @@ anyhow = "1.0"
 argh = { version = "0.1", default-features = false, features = ["help"] }
 ctrlc = "3.4"
 env_logger = { version = "0.11", default-features = false }
-hex = "0.4"
+hex.workspace = true
 indicatif = { version = "0.17", default-features = false }
 libc = "0.2.177"
-log = "0.4"
+log.workspace = true
 nix = { version = "0.31", features = ["fs", "poll"] }
-openssl = "0.10"
-pem = "4.0"
+openssl.workspace = true
+pem.workspace = true
 rand = { version = "0.10", default-features = false }
-strum = { version = "0.28", features = ["derive"] }
+strum.workspace = true
 tabled = { version = "0.15", default-features = false, features = ["std", "derive", "ansi"] }
 tempfile = "3.10"
 tpm2-crypto.workspace = true

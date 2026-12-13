@@ -10,7 +10,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-pem = "4.0"
+pem.workspace = true
 rasn = "0.29"
-strum = { version = "0.28", features = ["derive"] }
+strum.workspace = true
 tpm2-protocol.workspace = true
