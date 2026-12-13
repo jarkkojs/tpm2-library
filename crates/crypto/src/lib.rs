@@ -47,7 +47,7 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     fn from_der(bytes: &[u8]) -> Result<(Self, Self::Sensitive), TpmCryptoError>;
 
     /// Converts the public key to a `TpmtPublic` structure. Populates
@@ -62,7 +62,7 @@ where
     ///
     /// Returns [`Marshal`](crate::TpmCryptoError::Marshal) when marshal
     /// operation on TPM protocol compliant data fails.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     /// Returns [`Unmarshal`](crate::TpmCryptoError::Unmarshal) when unmarshal
     /// operation on TPM protocol compliant data fails.
     fn to_seed(
@@ -85,7 +85,7 @@ where
 /// algorithm is not recognized.
 /// Returns [`Marshal`](crate::TpmCryptoError::Marshal) when marshal operation
 /// on TPM protocol compliant data fails.
-/// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+/// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
 /// Returns [`Unmarshal`](crate::TpmCryptoError::Unmarshal) when unmarshal
 /// operation on TPM protocol compliant data fails.
 pub fn tpm_make_name(

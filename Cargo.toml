@@ -23,6 +23,7 @@ log = "0.4"
 openssl = "0.10"
 pem = "4.0"
 strum = { version = "0.28", features = ["derive"] }
+thiserror = "2"
 tpm2-crypto = { version = "1.2.7", path = "crates/crypto" }
 tpm2-device = { version = "1.2.7", path = "crates/device" }
 tpm2-policy-language = { version = "1.2.7", path = "crates/policy-language" }

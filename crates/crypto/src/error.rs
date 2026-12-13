@@ -2,7 +2,6 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use core::fmt;
 use openssl::{error::ErrorStack, nid::Nid};
 use tpm2_protocol::{
     basic::TpmUint32,
@@ -23,26 +22,26 @@ pub enum TpmPublicAreaField {
 }
 
 /// The top-level error type for cryptographic operations.
-///
-/// `Display` renders only the variant name as lowercase space-separated words
-/// (e.g. `BufferTooSmall` becomes `buffer too small`).
-#[derive(Debug, strum::AsRefStr)]
-#[strum(serialize_all = "title_case")]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TpmCryptoError {
     /// The output buffer is too small for the requested operation.
+    #[error("buffer too small: expected {expected} bytes, got {actual}")]
     BufferTooSmall { expected: usize, actual: usize },
 
-    /// A libcrypto operation failed.
-    Crypto(ErrorStack),
-
     /// ECC curve is not supported in the context of use.
+    #[error("invalid ECC curve: {0}")]
     InvalidEccCurve(TpmEccCurve),
 
     /// OpenSSL ECC NID is not supported in the context of use.
+    #[error("invalid ECC NID: {}", .0.as_raw())]
     InvalidEccNid(Nid),
 
     /// Invalid ECC point shape.
+    #[error(
+        "invalid ECC point for {curve}: x is {x_len} bytes, y is {y_len} bytes, \
+         expected {expected_len}"
+    )]
     InvalidEccPoint {
         /// TPM ECC curve associated with the point.
         curve: TpmEccCurve,
@@ -58,27 +57,35 @@ pub enum TpmCryptoError {
     },
 
     /// Invalid ECC key structure.
+    #[error("invalid ECC key")]
     InvalidEccKey,
 
     /// Invalid ECC group degree.
+    #[error("invalid ECC group degree: {0}")]
     InvalidEccGroupDegree(u32),
 
     /// Hash algorithm is not supported in the context of use.
-    InvalidHash,
+    #[error("invalid hash algorithm: {0}")]
+    InvalidHash(TpmAlgId),
 
     /// OpenSSL message digest NID is not supported in the context of use.
+    #[error("invalid message digest NID: {}", .0.as_raw())]
     InvalidMessageDigestNid(Nid),
 
     /// Invalid RSA key bits.
+    #[error("invalid RSA key bits: {0}")]
     InvalidKeyBits(u16),
 
     /// Invalid KDF key bits.
+    #[error("invalid KDF key bits: {0}")]
     InvalidKdfKeyBits(usize),
 
     /// Invalid object type.
+    #[error("invalid object type")]
     InvalidObjectType,
 
     /// Invalid public area.
+    #[error("invalid public area: {field:?} does not match {object_type}")]
     InvalidPublicArea {
         /// Object type reported by the public area.
         object_type: TpmAlgId,
@@ -88,15 +95,19 @@ pub enum TpmCryptoError {
     },
 
     /// Invalid RSA key structure.
+    #[error("invalid RSA key")]
     InvalidRsaKey,
 
     /// Invalid RSA public modulus.
+    #[error("invalid RSA modulus: {} bytes", .0.len())]
     InvalidRsaModulus(Vec<u8>),
 
     /// Invalid RSA public exponent.
+    #[error("invalid RSA exponent: {0}")]
     InvalidRsaExponent(TpmUint32),
 
     /// Invalid private key size.
+    #[error("invalid private key size: {len} bytes, maximum {max}")]
     InvalidPrivateKeySize {
         /// Actual private key length.
         len: usize,
@@ -105,119 +116,31 @@ pub enum TpmCryptoError {
         max: usize,
     },
 
-    /// RSA private prime is missing.
-    MissingRsaPrivatePrime,
-
     /// A random sampling range is empty or inverted.
+    #[error("invalid random range")]
     InvalidRandomRange,
 
-    /// A zero-length key was provided.
-    KeyIsEmpty,
-
-    /// Marshaling a TPM protocol encoded object failed.
-    Marshal(tpm2_protocol::TpmError),
-
     /// The computed message authentication code does not match the expected value.
+    #[error("MAC mismatch")]
     MacMismatch,
 
+    /// Marshaling a TPM protocol encoded object failed.
+    #[error("marshal")]
+    Marshal(#[source] tpm2_protocol::TpmError),
+
+    /// A zero-length key was provided.
+    #[error("missing key")]
+    MissingKey,
+
+    /// RSA private prime is missing.
+    #[error("missing RSA private prime")]
+    MissingRsaPrivatePrime,
+
+    /// A libcrypto operation failed.
+    #[error("openssl")]
+    Openssl(#[from] ErrorStack),
+
     /// Unmarshaling a TPM protocol encoded object failed.
-    Unmarshal(tpm2_protocol::TpmError),
-}
-
-impl fmt::Display for TpmCryptoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.as_ref().to_lowercase())
-    }
-}
-
-impl std::error::Error for TpmCryptoError {}
-
-impl PartialEq for TpmCryptoError {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (
-                Self::BufferTooSmall {
-                    expected: expected_a,
-                    actual: actual_a,
-                },
-                Self::BufferTooSmall {
-                    expected: expected_b,
-                    actual: actual_b,
-                },
-            ) => expected_a == expected_b && actual_a == actual_b,
-            (Self::Crypto(a), Self::Crypto(b)) => crypto_error_stack_eq(a, b),
-            (Self::InvalidEccCurve(a), Self::InvalidEccCurve(b)) => a == b,
-            (Self::InvalidEccNid(a), Self::InvalidEccNid(b))
-            | (Self::InvalidMessageDigestNid(a), Self::InvalidMessageDigestNid(b)) => a == b,
-            (
-                Self::InvalidPublicArea {
-                    object_type: object_type_a,
-                    field: field_a,
-                },
-                Self::InvalidPublicArea {
-                    object_type: object_type_b,
-                    field: field_b,
-                },
-            ) => object_type_a == object_type_b && field_a == field_b,
-            (
-                Self::InvalidEccPoint {
-                    curve: curve_a,
-                    x_len: x_len_a,
-                    y_len: y_len_a,
-                    expected_len: expected_len_a,
-                },
-                Self::InvalidEccPoint {
-                    curve: curve_b,
-                    x_len: x_len_b,
-                    y_len: y_len_b,
-                    expected_len: expected_len_b,
-                },
-            ) => {
-                curve_a == curve_b
-                    && x_len_a == x_len_b
-                    && y_len_a == y_len_b
-                    && expected_len_a == expected_len_b
-            }
-            (
-                Self::InvalidPrivateKeySize {
-                    len: len_a,
-                    max: max_a,
-                },
-                Self::InvalidPrivateKeySize {
-                    len: len_b,
-                    max: max_b,
-                },
-            ) => len_a == len_b && max_a == max_b,
-            (Self::InvalidEccKey, Self::InvalidEccKey)
-            | (Self::InvalidHash, Self::InvalidHash)
-            | (Self::InvalidObjectType, Self::InvalidObjectType)
-            | (Self::InvalidRandomRange, Self::InvalidRandomRange)
-            | (Self::InvalidRsaKey, Self::InvalidRsaKey)
-            | (Self::KeyIsEmpty, Self::KeyIsEmpty)
-            | (Self::MissingRsaPrivatePrime, Self::MissingRsaPrivatePrime)
-            | (Self::MacMismatch, Self::MacMismatch) => true,
-            (Self::InvalidEccGroupDegree(a), Self::InvalidEccGroupDegree(b)) => a == b,
-            (Self::InvalidKeyBits(a), Self::InvalidKeyBits(b)) => a == b,
-            (Self::InvalidKdfKeyBits(a), Self::InvalidKdfKeyBits(b)) => a == b,
-            (Self::InvalidRsaModulus(a), Self::InvalidRsaModulus(b)) => a == b,
-            (Self::InvalidRsaExponent(a), Self::InvalidRsaExponent(b)) => a == b,
-            (Self::Marshal(a), Self::Marshal(b)) | (Self::Unmarshal(a), Self::Unmarshal(b)) => {
-                a == b
-            }
-            _ => false,
-        }
-    }
-}
-
-impl Eq for TpmCryptoError {}
-
-fn crypto_error_stack_eq(a: &ErrorStack, b: &ErrorStack) -> bool {
-    a.errors().len() == b.errors().len()
-        && a.errors().iter().zip(b.errors()).all(|(a, b)| {
-            a.code() == b.code()
-                && a.file() == b.file()
-                && a.line() == b.line()
-                && a.function() == b.function()
-                && a.data() == b.data()
-        })
+    #[error("unmarshal")]
+    Unmarshal(#[source] tpm2_protocol::TpmError),
 }

@@ -131,7 +131,7 @@ impl TryFrom<&PKey<Private>> for TpmRsaExternalKey {
     type Error = TpmCryptoError;
 
     fn try_from(pkey: &PKey<Private>) -> Result<Self, Self::Error> {
-        let rsa = pkey.rsa().map_err(TpmCryptoError::Crypto)?;
+        let rsa = pkey.rsa().map_err(TpmCryptoError::Openssl)?;
         let n_bytes = rsa.n().to_vec();
         let n = Tpm2bPublicKeyRsa::try_from(n_bytes.as_slice())
             .map_err(|_| TpmCryptoError::InvalidRsaModulus(n_bytes))?;
@@ -156,9 +156,9 @@ impl TpmExternalKey for TpmRsaExternalKey {
     type Sensitive = Tpm2bPrivateKeyRsa;
 
     fn from_der(bytes: &[u8]) -> Result<(Self, Self::Sensitive), TpmCryptoError> {
-        let pkey = PKey::private_key_from_der(bytes).map_err(TpmCryptoError::Crypto)?;
+        let pkey = PKey::private_key_from_der(bytes).map_err(TpmCryptoError::Openssl)?;
         let public_key = TpmRsaExternalKey::try_from(&pkey)?;
-        let rsa = pkey.rsa().map_err(TpmCryptoError::Crypto)?;
+        let rsa = pkey.rsa().map_err(TpmCryptoError::Openssl)?;
         let p = rsa
             .p()
             .ok_or(TpmCryptoError::MissingRsaPrivatePrime)?
@@ -194,7 +194,7 @@ impl TpmExternalKey for TpmRsaExternalKey {
     ) -> Result<(Tpm2bDigest, Tpm2bEncryptedSecret), TpmCryptoError> {
         let seed_size = name_alg.size();
         let mut seed_buf = [0u8; MAX_DIGEST_SIZE];
-        rand_bytes(&mut seed_buf[..seed_size]).map_err(TpmCryptoError::Crypto)?;
+        rand_bytes(&mut seed_buf[..seed_size]).map_err(TpmCryptoError::Openssl)?;
         let seed =
             Tpm2bDigest::try_from(&seed_buf[..seed_size]).map_err(TpmCryptoError::Unmarshal)?;
 
@@ -214,7 +214,7 @@ impl TpmRsaExternalKey {
     ///
     /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash)
     /// when the hash algorithm is not recognized.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     fn oaep(&self, name_alg: TpmHash, seed: &[u8]) -> Result<Vec<u8>, TpmCryptoError> {
         const OAEP_LABEL: &[u8] = b"DUPLICATE\0";
 
@@ -223,32 +223,32 @@ impl TpmRsaExternalKey {
         let oaep_md = Md::from_nid(md.type_())
             .ok_or_else(|| TpmCryptoError::InvalidMessageDigestNid(md.type_()))?;
 
-        let n = BigNum::from_slice(self.public_key.as_ref()).map_err(TpmCryptoError::Crypto)?;
+        let n = BigNum::from_slice(self.public_key.as_ref()).map_err(TpmCryptoError::Openssl)?;
         let exponent_value = match self.exponent.value() {
             0 => 65537,
             value => value,
         };
-        let e = BigNum::from_u32(exponent_value).map_err(TpmCryptoError::Crypto)?;
-        let rsa = Rsa::from_public_components(n, e).map_err(TpmCryptoError::Crypto)?;
-        let pkey = PKey::from_rsa(rsa).map_err(TpmCryptoError::Crypto)?;
+        let e = BigNum::from_u32(exponent_value).map_err(TpmCryptoError::Openssl)?;
+        let rsa = Rsa::from_public_components(n, e).map_err(TpmCryptoError::Openssl)?;
+        let pkey = PKey::from_rsa(rsa).map_err(TpmCryptoError::Openssl)?;
 
-        let mut ctx = PkeyCtx::new(&pkey).map_err(TpmCryptoError::Crypto)?;
+        let mut ctx = PkeyCtx::new(&pkey).map_err(TpmCryptoError::Openssl)?;
 
-        ctx.encrypt_init().map_err(TpmCryptoError::Crypto)?;
+        ctx.encrypt_init().map_err(TpmCryptoError::Openssl)?;
         ctx.set_rsa_padding(Padding::PKCS1_OAEP)
-            .map_err(TpmCryptoError::Crypto)?;
+            .map_err(TpmCryptoError::Openssl)?;
         ctx.set_rsa_oaep_md(oaep_md)
-            .map_err(TpmCryptoError::Crypto)?;
+            .map_err(TpmCryptoError::Openssl)?;
         ctx.set_rsa_mgf1_md(oaep_md)
-            .map_err(TpmCryptoError::Crypto)?;
+            .map_err(TpmCryptoError::Openssl)?;
 
         ctx.set_rsa_oaep_label(OAEP_LABEL)
-            .map_err(TpmCryptoError::Crypto)?;
+            .map_err(TpmCryptoError::Openssl)?;
 
         let mut encrypted_seed = vec![0; pkey.size()];
         let len = ctx
             .encrypt(seed, Some(encrypted_seed.as_mut_slice()))
-            .map_err(TpmCryptoError::Crypto)?;
+            .map_err(TpmCryptoError::Openssl)?;
 
         encrypted_seed.truncate(len);
         Ok(encrypted_seed)

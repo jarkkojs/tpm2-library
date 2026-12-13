@@ -46,7 +46,7 @@ impl TryFrom<TpmAlgId> for TpmHash {
             TpmAlgId::Sha3_512 => Ok(Self::Sha3_512),
             TpmAlgId::Shake128 => Ok(Self::Shake128),
             TpmAlgId::Shake256 => Ok(Self::Shake256),
-            _ => Err(TpmCryptoError::InvalidHash),
+            _ => Err(TpmCryptoError::InvalidHash(alg)),
         }
     }
 }
@@ -98,7 +98,7 @@ impl TpmHash {
     ///
     /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
     /// hash algorithm is not recognized.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn digest(&self, data_chunks: &[&[u8]]) -> Result<Vec<u8>, TpmCryptoError> {
         let mut digest = vec![0; self.size()];
         let len = self.digest_into(data_chunks, &mut digest)?;
@@ -114,7 +114,7 @@ impl TpmHash {
     ///
     /// Returns [`BufferTooSmall`](crate::TpmCryptoError::BufferTooSmall) when
     /// `output` is too small for the digest.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn digest_into(
         &self,
         data_chunks: &[&[u8]],
@@ -123,11 +123,11 @@ impl TpmHash {
         check_output_len(output, self.size())?;
 
         let md = (*self).into();
-        let mut hasher = Hasher::new(md).map_err(TpmCryptoError::Crypto)?;
+        let mut hasher = Hasher::new(md).map_err(TpmCryptoError::Openssl)?;
         for chunk in data_chunks {
-            hasher.update(chunk).map_err(TpmCryptoError::Crypto)?;
+            hasher.update(chunk).map_err(TpmCryptoError::Openssl)?;
         }
-        let digest = hasher.finish().map_err(TpmCryptoError::Crypto)?;
+        let digest = hasher.finish().map_err(TpmCryptoError::Openssl)?;
         output[..digest.len()].copy_from_slice(digest.as_ref());
         Ok(digest.len())
     }
@@ -138,9 +138,9 @@ impl TpmHash {
     ///
     /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
     /// hash algorithm is not recognized.
-    /// Returns [`KeyIsEmpty`](crate::TpmCryptoError::KeyIsEmpty) when the
+    /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
     /// provided key is empty.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn hmac(&self, key: &[u8], data_chunks: &[&[u8]]) -> Result<Vec<u8>, TpmCryptoError> {
         let mut hmac = vec![0; self.size()];
         let len = self.hmac_into(key, data_chunks, &mut hmac)?;
@@ -156,9 +156,9 @@ impl TpmHash {
     ///
     /// Returns [`BufferTooSmall`](crate::TpmCryptoError::BufferTooSmall) when
     /// `output` is too small for the HMAC digest.
-    /// Returns [`KeyIsEmpty`](crate::TpmCryptoError::KeyIsEmpty) when the
+    /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
     /// provided key is empty.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn hmac_into(
         &self,
         key: &[u8],
@@ -166,19 +166,19 @@ impl TpmHash {
         output: &mut [u8],
     ) -> Result<usize, TpmCryptoError> {
         if key.is_empty() {
-            return Err(TpmCryptoError::KeyIsEmpty);
+            return Err(TpmCryptoError::MissingKey);
         }
         let md = (*self).into();
-        let public_key = PKey::hmac(key).map_err(TpmCryptoError::Crypto)?;
-        let mut signer = Signer::new(md, &public_key).map_err(TpmCryptoError::Crypto)?;
+        let public_key = PKey::hmac(key).map_err(TpmCryptoError::Openssl)?;
+        let mut signer = Signer::new(md, &public_key).map_err(TpmCryptoError::Openssl)?;
         for chunk in data_chunks {
-            signer.update(chunk).map_err(TpmCryptoError::Crypto)?;
+            signer.update(chunk).map_err(TpmCryptoError::Openssl)?;
         }
-        let len = signer.len().map_err(TpmCryptoError::Crypto)?;
+        let len = signer.len().map_err(TpmCryptoError::Openssl)?;
         check_output_len(output, len)?;
         signer
             .sign(&mut output[..len])
-            .map_err(TpmCryptoError::Crypto)
+            .map_err(TpmCryptoError::Openssl)
     }
 
     /// Verifies an HMAC signature over a series of data chunks.
@@ -189,7 +189,7 @@ impl TpmHash {
     /// when the HMAC does not match the expected value.
     /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
     /// hash algorithm is not recognized.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn hmac_verify(
         &self,
         key: &[u8],
@@ -211,11 +211,11 @@ impl TpmHash {
     ///
     /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
     /// hash algorithm is not recognized.
-    /// Returns [`KeyIsEmpty`](crate::TpmCryptoError::KeyIsEmpty) when the
+    /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
     /// provided key is empty.
     /// Returns [`InvalidKdfKeyBits`](crate::TpmCryptoError::InvalidKdfKeyBits)
     /// when `key_bits` does not fit in a TPM `UINT32`.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn kdfa(
         &self,
         hmac_key: &[u8],
@@ -246,11 +246,11 @@ impl TpmHash {
     ///
     /// Returns [`BufferTooSmall`](crate::TpmCryptoError::BufferTooSmall) when
     /// `output` is too small for the requested key size.
-    /// Returns [`KeyIsEmpty`](crate::TpmCryptoError::KeyIsEmpty) when the
+    /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
     /// provided key is empty.
     /// Returns [`InvalidKdfKeyBits`](crate::TpmCryptoError::InvalidKdfKeyBits)
     /// when `key_bits` does not fit in a TPM `UINT32`.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn kdfa_into(
         &self,
         hmac_key: &[u8],
@@ -261,7 +261,7 @@ impl TpmHash {
         output: &mut [u8],
     ) -> Result<usize, TpmCryptoError> {
         if hmac_key.is_empty() {
-            return Err(TpmCryptoError::KeyIsEmpty);
+            return Err(TpmCryptoError::MissingKey);
         }
 
         let (key_bytes, key_bits_bytes) = checked_kdf_key_bits(key_bits)?;
@@ -272,7 +272,7 @@ impl TpmHash {
         let mut counter: u32 = 1;
 
         let md = (*self).into();
-        let pkey = PKey::hmac(hmac_key).map_err(TpmCryptoError::Crypto)?;
+        let pkey = PKey::hmac(hmac_key).map_err(TpmCryptoError::Openssl)?;
         let mut offset = 0;
         let mut block = [0u8; MAX_DIGEST_SIZE];
         let block_len = self.size();
@@ -288,13 +288,13 @@ impl TpmHash {
                 key_bits_bytes.as_slice(),
             ];
 
-            let mut signer = Signer::new(md, &pkey).map_err(TpmCryptoError::Crypto)?;
+            let mut signer = Signer::new(md, &pkey).map_err(TpmCryptoError::Openssl)?;
             for chunk in &hmac_payload {
-                signer.update(chunk).map_err(TpmCryptoError::Crypto)?;
+                signer.update(chunk).map_err(TpmCryptoError::Openssl)?;
             }
             let len = signer
                 .sign(&mut block[..block_len])
-                .map_err(TpmCryptoError::Crypto)?;
+                .map_err(TpmCryptoError::Openssl)?;
 
             let remaining = key_bytes - offset;
             let to_take = remaining.min(len);
@@ -318,7 +318,7 @@ impl TpmHash {
     /// hash algorithm is not recognized.
     /// Returns [`InvalidKdfKeyBits`](crate::TpmCryptoError::InvalidKdfKeyBits)
     /// when `key_bits` does not fit in a TPM `UINT32`.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn kdfe(
         &self,
         z: &[u8],
@@ -344,7 +344,7 @@ impl TpmHash {
     /// `output` is too small for the requested key size.
     /// Returns [`InvalidKdfKeyBits`](crate::TpmCryptoError::InvalidKdfKeyBits)
     /// when `key_bits` does not fit in a TPM `UINT32`.
-    /// Returns [`Crypto`](crate::TpmCryptoError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn kdfe_into(
         &self,
         z: &[u8],
@@ -374,11 +374,11 @@ impl TpmHash {
                 context_v,
             ];
 
-            let mut hasher = Hasher::new(md).map_err(TpmCryptoError::Crypto)?;
+            let mut hasher = Hasher::new(md).map_err(TpmCryptoError::Openssl)?;
             for chunk in &digest_payload {
-                hasher.update(chunk).map_err(TpmCryptoError::Crypto)?;
+                hasher.update(chunk).map_err(TpmCryptoError::Openssl)?;
             }
-            let result = hasher.finish().map_err(TpmCryptoError::Crypto)?;
+            let result = hasher.finish().map_err(TpmCryptoError::Openssl)?;
 
             let remaining = key_bytes - offset;
             let to_take = remaining.min(result.len());
