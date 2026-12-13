@@ -11,6 +11,7 @@ mod posix;
 #[cfg(unix)]
 pub use posix::{TpmPosixDevice, TpmPosixDeviceBuilder};
 
+use log::{debug, trace};
 use openssl::{error::ErrorStack, rand::rand_bytes};
 use std::{
     cell::RefCell,
@@ -39,7 +40,6 @@ use tpm2_protocol::{
         tpm_marshal_command,
     },
 };
-use tracing::{debug, trace};
 
 /// Errors that can occur when talking to a TPM device.
 ///
