@@ -11,6 +11,6 @@ version.workspace = true
 
 [dependencies]
 hex.workspace = true
-strum.workspace = true
+thiserror.workspace = true
 tpm2-crypto.workspace = true
 tpm2-protocol.workspace = true

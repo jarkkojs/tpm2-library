@@ -162,7 +162,7 @@ fn parse_tpml_pcr_selection_str(
             .map_err(|_| TpmPolicyError::InvalidPcrDigestAlgorithm)?;
 
         if !context.pcrs.contains_key(&alg.into()) {
-            return Err(TpmPolicyError::PcrBankNotAvailable(alg));
+            return Err(TpmPolicyError::MissingPcrBank(alg));
         }
 
         let indices: Vec<u32> = indices_str

@@ -131,10 +131,9 @@ impl TpmPolicyExpression {
         let mut iter = tokens.iter().peekable();
         let expr = crate::parse_expression(&mut iter, context)?;
 
-        if iter.peek().is_none() {
-            Ok(expr)
-        } else {
-            Err(TpmPolicyError::TrailingData)
+        match iter.next() {
+            None => Ok(expr),
+            Some(token) => Err(TpmPolicyError::UnexpectedToken(token.to_string())),
         }
     }
 
@@ -156,9 +155,7 @@ impl TpmPolicyExpression {
         let mut stack: Vec<Vec<TpmPolicyExpression>> = vec![vec![]];
 
         for command_body in command_list {
-            let current_branch = stack
-                .last_mut()
-                .ok_or(TpmPolicyError::CommandStreamBranchUnderflow)?;
+            let current_branch = stack.last_mut().ok_or(TpmPolicyError::MissingBranches)?;
 
             match command_body {
                 TpmCommand::PolicyRestart(_) => {
@@ -188,7 +185,7 @@ impl TpmPolicyExpression {
                 TpmCommand::PolicyOr(cmd) => {
                     let num_branches = cmd.p_hash_list.iter().len();
                     if stack.len() < num_branches {
-                        return Err(TpmPolicyError::CommandStreamBranchUnderflow);
+                        return Err(TpmPolicyError::MissingBranches);
                     }
 
                     let mut branches = Vec::with_capacity(num_branches);
@@ -196,7 +193,7 @@ impl TpmPolicyExpression {
                         if let Some(branch_vec) = stack.pop() {
                             branches.push(build_and_branch(branch_vec));
                         } else {
-                            return Err(TpmPolicyError::CommandStreamBranchUnderflow);
+                            return Err(TpmPolicyError::MissingBranches);
                         }
                     }
 
@@ -206,7 +203,7 @@ impl TpmPolicyExpression {
                     if let Some(branch_to_push_to) = stack.last_mut() {
                         branch_to_push_to.push(expr);
                     } else {
-                        return Err(TpmPolicyError::CommandStreamBranchUnderflow);
+                        return Err(TpmPolicyError::MissingBranches);
                     }
                 }
                 _ => return Err(TpmPolicyError::InvalidCc(command_body.cc())),
@@ -214,13 +211,13 @@ impl TpmPolicyExpression {
         }
 
         if stack.len() != 1 {
-            return Err(TpmPolicyError::CommandStreamUnbalancedBranches);
+            return Err(TpmPolicyError::UnexpectedBranches);
         }
 
         if let Some(final_branch) = stack.pop() {
             Ok(build_and_branch(final_branch))
         } else {
-            Err(TpmPolicyError::CommandStreamBranchUnderflow)
+            Err(TpmPolicyError::MissingBranches)
         }
     }
 
@@ -346,7 +343,7 @@ impl TpmPolicyExpression {
                 let bank_pcrs = context
                     .pcrs
                     .get(&selection.hash)
-                    .ok_or(TpmPolicyError::PcrDigestMissing)?;
+                    .ok_or(TpmPolicyError::MissingPcrDigest)?;
 
                 for (byte_index, &byte) in selection.pcr_select.iter().enumerate() {
                     for bit_index in 0..8 {
@@ -355,7 +352,7 @@ impl TpmPolicyExpression {
                             let pcr_index = (byte_index * 8 + bit_index) as u32;
                             let pcr_value = bank_pcrs
                                 .get(&pcr_index)
-                                .ok_or(TpmPolicyError::PcrDigestMissing)?;
+                                .ok_or(TpmPolicyError::MissingPcrDigest)?;
                             pcr_data.extend_from_slice(pcr_value.as_ref());
                         }
                     }

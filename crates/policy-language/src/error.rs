@@ -5,101 +5,90 @@
 use tpm2_protocol::data::TpmCc;
 
 /// Language interpretation and compilation errors.
-///
-/// `Display` renders only the variant name as lowercase space-separated words
-/// (e.g. `InvalidToken` becomes `invalid token`).
-#[derive(Debug, strum::AsRefStr)]
-#[strum(serialize_all = "title_case")]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TpmPolicyError {
     /// A digest calculation failed.
-    Crypto(tpm2_crypto::TpmCryptoError),
+    #[error("crypto")]
+    Crypto(#[from] tpm2_crypto::TpmCryptoError),
 
     /// An invalid command code was encountered.
+    #[error("invalid command code: {0}")]
     InvalidCc(TpmCc),
 
     /// An invalid expression was encountered.
+    #[error("invalid expression")]
     InvalidExpression,
 
     /// Handle type byte is not valid.
+    #[error("invalid handle type: 0x{0:02x}")]
     InvalidHandleType(u8),
 
-    /// An invalid token was encountered.
-    InvalidToken(String),
-
     /// An invalid PCR digest was encountered.
+    #[error("invalid PCR digest")]
     InvalidPcrDigest,
 
     /// An invalid PCR digest algorithm was encountered.
+    #[error("invalid PCR digest algorithm")]
     InvalidPcrDigestAlgorithm,
 
     /// An invalid PCR selection was encountered.
+    #[error("invalid PCR selection")]
     InvalidPcrSelection,
 
+    /// An invalid token was encountered.
+    #[error("invalid token: {0}")]
+    InvalidToken(String),
+
     /// TPM data marshaling failed.
-    Marshal(tpm2_protocol::TpmError),
+    #[error("marshal")]
+    Marshal(#[from] tpm2_protocol::TpmError),
 
     /// A command stream requires more branches than it has provided.
-    CommandStreamBranchUnderflow,
-
-    /// A command stream left unmerged branches after parsing.
-    CommandStreamUnbalancedBranches,
-
-    /// Parenthesis mismatch in expression.
-    ParenthesisMismatch,
+    #[error("missing branches")]
+    MissingBranches,
 
     /// PCR bank is not available.
-    PcrBankNotAvailable(tpm2_crypto::TpmHash),
-
-    /// PCR count mismatch.
-    PcrCountMismatch,
+    #[error("missing PCR bank: {0}")]
+    MissingPcrBank(tpm2_crypto::TpmHash),
 
     /// PCR digest is missing.
-    PcrDigestMissing,
+    #[error("missing PCR digest")]
+    MissingPcrDigest,
+
+    /// Parenthesis mismatch in expression.
+    #[error("parenthesis mismatch")]
+    ParenthesisMismatch,
+
+    /// PCR count mismatch.
+    #[error("PCR count mismatch")]
+    PcrCountMismatch,
 
     /// PCR digest is too large.
+    #[error("PCR digest too large")]
     PcrDigestTooLarge,
 
     /// PCR index is too large.
+    #[error("PCR index too large")]
     PcrIndexTooLarge,
 
     /// PCR selection size is too large.
+    #[error("PCR selection too large")]
     PcrSelectionTooLarge,
 
     /// Too many branches were provided.
+    #[error("too many branches")]
     TooManyBranches,
 
-    /// After unmarshaling, there was still data left over.
-    TrailingData,
+    /// A command stream left unmerged branches after parsing.
+    #[error("unexpected branches")]
+    UnexpectedBranches,
 
-    /// Unmarshaling could not be completed because there was not enough data.
+    /// The expression ended before it was complete.
+    #[error("unexpected end")]
     UnexpectedEnd,
-}
 
-impl core::fmt::Display for TpmPolicyError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}", self.as_ref().to_lowercase())
-    }
-}
-
-impl std::error::Error for TpmPolicyError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Crypto(e) => Some(e),
-            Self::Marshal(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-impl From<tpm2_crypto::TpmCryptoError> for TpmPolicyError {
-    fn from(err: tpm2_crypto::TpmCryptoError) -> Self {
-        Self::Crypto(err)
-    }
-}
-
-impl From<tpm2_protocol::TpmError> for TpmPolicyError {
-    fn from(err: tpm2_protocol::TpmError) -> Self {
-        Self::Marshal(err)
-    }
+    /// A complete expression was followed by another token.
+    #[error("unexpected token: {0}")]
+    UnexpectedToken(String),
 }
