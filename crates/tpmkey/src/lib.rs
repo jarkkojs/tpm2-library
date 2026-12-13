@@ -331,7 +331,7 @@ impl TpmKeyFile {
     ///
     /// # Errors
     ///
-    /// Returns [`Asn1EncodingFailed`](TpmKeyError::Asn1EncodingFailed) when ASN.1
+    /// Returns [`Asn1Encode`](TpmKeyError::Asn1Encode) when ASN.1
     /// DER encoding fails.
     /// Returns [`MissingSecret`](TpmKeyError::MissingSecret),
     /// [`UnexpectedSecret`](TpmKeyError::UnexpectedSecret), or
@@ -350,11 +350,11 @@ impl TpmKeyFile {
     ///
     /// # Errors
     ///
-    /// Returns [`PemDecodingFailed`](TpmKeyError::PemDecodingFailed) when PEM
+    /// Returns [`Pem`](TpmKeyError::Pem) when PEM
     /// parsing fails.
     /// Returns [`InvalidPemTag`](TpmKeyError::InvalidPemTag) when the PEM tag is
     /// not `TSS2 PRIVATE KEY`.
-    /// Returns [`Asn1DecodingFailed`](TpmKeyError::Asn1DecodingFailed) when ASN.1
+    /// Returns [`Asn1Decode`](TpmKeyError::Asn1Decode) when ASN.1
     /// DER decoding fails.
     /// Returns [`Unmarshal`](TpmKeyError::Unmarshal) when the embedded
     /// `TPM2B_PUBLIC` or `TPM2B_PRIVATE` is malformed.
@@ -369,7 +369,7 @@ impl TpmKeyFile {
     /// Returns [`InvalidCc`](TpmKeyError::InvalidCc) when a policy item uses an
     /// unknown or non-policy TPM command code.
     pub fn from_pem(pem_bytes: &[u8]) -> Result<Self, TpmKeyError> {
-        let pem = pem::parse(pem_bytes).map_err(TpmKeyError::PemDecodingFailed)?;
+        let pem = pem::parse(pem_bytes).map_err(TpmKeyError::Pem)?;
         if pem.tag() == "TSS2 PRIVATE KEY" {
             Self::from_der(pem.contents())
         } else {
@@ -381,7 +381,7 @@ impl TpmKeyFile {
     ///
     /// # Errors
     ///
-    /// Returns [`Asn1EncodingFailed`](TpmKeyError::Asn1EncodingFailed) when ASN.1
+    /// Returns [`Asn1Encode`](TpmKeyError::Asn1Encode) when ASN.1
     /// DER encoding fails.
     /// Returns [`MissingSecret`](TpmKeyError::MissingSecret),
     /// [`UnexpectedSecret`](TpmKeyError::UnexpectedSecret), or
@@ -389,11 +389,13 @@ impl TpmKeyFile {
     /// satisfy the constraints for this key type.
     /// Returns [`InvalidCc`](TpmKeyError::InvalidCc) when a policy item uses a
     /// non-policy TPM command code.
+    /// Returns [`InvalidParent`](TpmKeyError::InvalidParent) when `rsaParent`
+    /// is set for a non-permanent parent handle.
     pub fn to_der(&self) -> Result<Vec<u8>, TpmKeyError> {
         tpm_validate_secret(self.kind, &self.secret)?;
 
         if self.rsa_parent && (self.parent.value() >> 24) != 0x40 {
-            return Err(TpmKeyError::InvalidPolicy);
+            return Err(TpmKeyError::InvalidParent(self.parent.value()));
         }
 
         let branches = self.auth_policy.iter().flatten();
@@ -408,14 +410,14 @@ impl TpmKeyFile {
         }
 
         let asn1 = self.to_asn1();
-        rasn::der::encode(&asn1).map_err(TpmKeyError::Asn1EncodingFailed)
+        rasn::der::encode(&asn1).map_err(TpmKeyError::Asn1Encode)
     }
 
     /// Parse a key from DER bytes.
     ///
     /// # Errors
     ///
-    /// Returns [`Asn1DecodingFailed`](TpmKeyError::Asn1DecodingFailed) when ASN.1
+    /// Returns [`Asn1Decode`](TpmKeyError::Asn1Decode) when ASN.1
     /// DER decoding fails.
     /// Returns [`Unmarshal`](TpmKeyError::Unmarshal) when the embedded
     /// `TPM2B_PUBLIC` or `TPM2B_PRIVATE` is malformed.
@@ -429,9 +431,10 @@ impl TpmKeyFile {
     /// satisfy the constraints for the key type named by the OID.
     /// Returns [`InvalidCc`](TpmKeyError::InvalidCc) when a policy item uses an
     /// unknown or non-policy TPM command code.
+    /// Returns [`InvalidParent`](TpmKeyError::InvalidParent) when `rsaParent`
+    /// is set for a non-permanent parent handle.
     pub fn from_der(der_bytes: &[u8]) -> Result<Self, TpmKeyError> {
-        let asn1: TpmKeyAsn1 =
-            rasn::ber::decode(der_bytes).map_err(TpmKeyError::Asn1DecodingFailed)?;
+        let asn1: TpmKeyAsn1 = rasn::ber::decode(der_bytes).map_err(TpmKeyError::Asn1Decode)?;
         Self::from_asn1(asn1)
     }
 
@@ -505,7 +508,7 @@ impl TpmKeyFile {
         };
 
         if asn1.rsa_parent == Some(true) && (asn1.parent >> 24) != 0x40 {
-            return Err(TpmKeyError::InvalidPolicy);
+            return Err(TpmKeyError::InvalidParent(asn1.parent));
         }
 
         let secret = asn1

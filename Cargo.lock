@@ -852,7 +852,7 @@ version = "1.2.7"
 dependencies = [
  "pem",
  "rasn",
- "strum",
+ "thiserror",
  "tpm2-protocol",
 ]
 

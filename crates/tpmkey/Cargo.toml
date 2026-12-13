@@ -12,5 +12,5 @@ version.workspace = true
 [dependencies]
 pem.workspace = true
 rasn = "0.30"
-strum.workspace = true
+thiserror.workspace = true
 tpm2-protocol.workspace = true
