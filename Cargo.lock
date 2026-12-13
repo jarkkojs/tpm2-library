@@ -827,7 +827,7 @@ dependencies = [
  "log",
  "nix",
  "openssl",
- "strum",
+ "thiserror",
  "tpm2-crypto",
  "tpm2-protocol",
 ]

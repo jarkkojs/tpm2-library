@@ -19,10 +19,9 @@ use std::{
     rc::Rc,
 };
 
-use core::fmt;
-use tpm2_crypto::TpmHash;
+use tpm2_crypto::{TpmCryptoError, TpmHash};
 use tpm2_protocol::{
-    TpmError, TpmWriter,
+    TpmError, TpmUnmarshal, TpmWriter,
     basic::{TpmHandle, TpmUint32},
     constant::{MAX_DIGEST_SIZE, MAX_HANDLES, TPM_MAX_COMMAND_SIZE},
     data::{
@@ -42,131 +41,77 @@ use tpm2_protocol::{
 };
 
 /// Errors that can occur when talking to a TPM device.
-///
-/// `Display` renders only the variant name as lowercase space-separated words
-/// (e.g. `UnexpectedEof` becomes `unexpected eof`).
-#[derive(Debug, strum::AsRefStr)]
-#[strum(serialize_all = "title_case")]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum TpmDeviceError {
     /// The TPM device is already mutably borrowed.
+    #[error("device already borrowed")]
     AlreadyBorrowed,
 
-    /// The requested capability is not available from the TPM.
-    CapabilityMissing(TpmCap),
-
-    /// A libcrypto operation failed.
-    Crypto(ErrorStack),
+    /// A cryptographic operation failed.
+    #[error("crypto")]
+    Crypto(#[from] TpmCryptoError),
 
     /// The operation was interrupted by the caller.
+    #[error("interrupted")]
     Interrupted,
 
     /// An invalid command code was used.
-    InvalidCc(tpm2_protocol::data::TpmCc),
+    #[error("invalid command code: {0}")]
+    InvalidCc(TpmCc),
 
-    /// The TPM returned an invalid or malformed response.
-    InvalidResponse,
+    /// A TPM frame header declares an out-of-range size.
+    #[error("invalid frame size: {0}")]
+    InvalidFrameSize(usize),
 
     /// An I/O error occurred when accessing the TPM device.
-    Io(std::io::Error),
+    #[error("I/O")]
+    Io(#[from] std::io::Error),
 
     /// Marshaling a TPM protocol encoded object failed.
-    Marshal(TpmError),
+    #[error("marshal")]
+    Marshal(#[source] TpmError),
+
+    /// The requested capability is not available from the TPM.
+    #[error("missing capability: {0}")]
+    MissingCapability(TpmCap),
 
     /// No TPM device is available.
-    NotAvailable,
+    #[error("missing device")]
+    MissingDevice,
 
     /// No PCR banks are available on the TPM.
-    PcrBanksNotAvailable,
+    #[error("missing PCR banks")]
+    MissingPcrBanks,
+
+    /// A libcrypto operation failed.
+    #[error("openssl")]
+    Openssl(#[from] ErrorStack),
 
     /// The PCR selection masks differ between active banks.
+    #[error("PCR bank selection mismatch")]
     PcrBankSelectionMismatch,
 
     /// The TPM response did not match the expected command code.
+    #[error("response mismatch: {0}")]
     ResponseMismatch(TpmCc),
 
     /// The TPM command timed out.
+    #[error("timeout")]
     Timeout,
 
     /// The TPM returned an error code.
+    #[error("{0}")]
     TpmRc(TpmRc),
 
-    /// Trailing data after the response.
-    TrailingData,
-
     /// Unmarshaling a TPM protocol encoded object failed.
-    Unmarshal(TpmError),
-
-    /// An unexpected end-of-file was encountered.
-    UnexpectedEof,
-
-    /// The requested algorithm is not supported.
-    UnsupportedAlgorithm(TpmAlgId),
-}
-
-impl fmt::Display for TpmDeviceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.as_ref().to_lowercase())
-    }
-}
-
-impl std::error::Error for TpmDeviceError {}
-
-impl PartialEq for TpmDeviceError {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::CapabilityMissing(a), Self::CapabilityMissing(b)) => a == b,
-            (Self::Crypto(a), Self::Crypto(b)) => crypto_error_stack_eq(a, b),
-            (Self::InvalidCc(a), Self::InvalidCc(b))
-            | (Self::ResponseMismatch(a), Self::ResponseMismatch(b)) => a == b,
-            (Self::Io(a), Self::Io(b)) => a.kind() == b.kind(),
-            (Self::Marshal(a), Self::Marshal(b)) | (Self::Unmarshal(a), Self::Unmarshal(b)) => {
-                a == b
-            }
-            (Self::TpmRc(a), Self::TpmRc(b)) => a == b,
-            (Self::UnsupportedAlgorithm(a), Self::UnsupportedAlgorithm(b)) => a == b,
-            (Self::AlreadyBorrowed, Self::AlreadyBorrowed)
-            | (Self::Interrupted, Self::Interrupted)
-            | (Self::InvalidResponse, Self::InvalidResponse)
-            | (Self::NotAvailable, Self::NotAvailable)
-            | (Self::PcrBanksNotAvailable, Self::PcrBanksNotAvailable)
-            | (Self::PcrBankSelectionMismatch, Self::PcrBankSelectionMismatch)
-            | (Self::Timeout, Self::Timeout)
-            | (Self::TrailingData, Self::TrailingData)
-            | (Self::UnexpectedEof, Self::UnexpectedEof) => true,
-            _ => false,
-        }
-    }
-}
-
-impl Eq for TpmDeviceError {}
-
-fn crypto_error_stack_eq(a: &ErrorStack, b: &ErrorStack) -> bool {
-    a.errors().len() == b.errors().len()
-        && a.errors().iter().zip(b.errors()).all(|(a, b)| {
-            a.code() == b.code()
-                && a.file() == b.file()
-                && a.line() == b.line()
-                && a.function() == b.function()
-                && a.data() == b.data()
-        })
-}
-
-impl From<ErrorStack> for TpmDeviceError {
-    fn from(err: ErrorStack) -> Self {
-        Self::Crypto(err)
-    }
+    #[error("unmarshal")]
+    Unmarshal(#[source] TpmError),
 }
 
 impl From<TpmRc> for TpmDeviceError {
     fn from(rc: TpmRc) -> Self {
         Self::TpmRc(rc)
-    }
-}
-
-impl From<std::io::Error> for TpmDeviceError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err)
     }
 }
 
@@ -177,7 +122,7 @@ impl From<std::io::Error> for TpmDeviceError {
 ///
 /// # Errors
 ///
-/// Returns [`NotAvailable`](crate::TpmDeviceError::NotAvailable) when no device
+/// Returns [`MissingDevice`](crate::TpmDeviceError::MissingDevice) when no device
 /// is present.
 /// Returns [`AlreadyBorrowed`](crate::TpmDeviceError::AlreadyBorrowed) when the
 /// device is already mutably borrowed.
@@ -188,7 +133,7 @@ where
     F: FnOnce(&mut TpmDevice) -> Result<T, E>,
     E: From<TpmDeviceError>,
 {
-    let device_rc = device.ok_or(TpmDeviceError::NotAvailable)?;
+    let device_rc = device.ok_or(TpmDeviceError::MissingDevice)?;
     let mut device_guard = device_rc
         .try_borrow_mut()
         .map_err(|_| TpmDeviceError::AlreadyBorrowed)?;
@@ -217,9 +162,9 @@ pub trait TpmTransport {
     /// [`Timeout`](crate::TpmDeviceError::Timeout) when no complete frame
     /// arrives in time, [`Interrupted`](crate::TpmDeviceError::Interrupted)
     /// when cancellation is requested, or
-    /// [`InvalidResponse`](crate::TpmDeviceError::InvalidResponse) /
-    /// [`TrailingData`](crate::TpmDeviceError::TrailingData) when the frame
-    /// envelope is malformed.
+    /// [`InvalidFrameSize`](crate::TpmDeviceError::InvalidFrameSize) /
+    /// [`Unmarshal`](crate::TpmDeviceError::Unmarshal) when the frame envelope
+    /// is malformed.
     fn recv(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError>;
 }
 
@@ -229,31 +174,18 @@ const TPM_HEADER_SIZE: usize = 10;
 ///
 /// # Errors
 ///
-/// Returns [`InvalidResponse`](crate::TpmDeviceError::InvalidResponse) when the
-/// header is shorter than its size field or declares a size outside the range
-/// `[TPM_HEADER_SIZE, TPM_MAX_COMMAND_SIZE]`.
+/// Returns [`Unmarshal`](crate::TpmDeviceError::Unmarshal) when the header is
+/// shorter than its size field, or
+/// [`InvalidFrameSize`](crate::TpmDeviceError::InvalidFrameSize) when it
+/// declares a size outside the range `[TPM_HEADER_SIZE, TPM_MAX_COMMAND_SIZE]`.
 fn frame_size(header: &[u8]) -> Result<usize, TpmDeviceError> {
-    let Some(size_bytes) = header.get(2..6) else {
-        return Err(TpmDeviceError::InvalidResponse);
-    };
-    let Ok(size_bytes): Result<[u8; 4], _> = size_bytes.try_into() else {
-        return Err(TpmDeviceError::InvalidResponse);
-    };
-    let size = u32::from_be_bytes(size_bytes) as usize;
+    let (size, _) = TpmUint32::unmarshal(header.get(2..).unwrap_or_default())
+        .map_err(TpmDeviceError::Unmarshal)?;
+    let size = size.value() as usize;
     if !(TPM_HEADER_SIZE..=TPM_MAX_COMMAND_SIZE).contains(&size) {
-        return Err(TpmDeviceError::InvalidResponse);
+        return Err(TpmDeviceError::InvalidFrameSize(size));
     }
     Ok(size)
-}
-
-fn fill_exact<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), TpmDeviceError> {
-    match reader.read_exact(buf) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
-            Err(TpmDeviceError::UnexpectedEof)
-        }
-        Err(e) => Err(TpmDeviceError::Io(e)),
-    }
 }
 
 /// Reads one complete TPM frame from a blocking stream into `buf`.
@@ -265,19 +197,19 @@ fn fill_exact<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<(), TpmDeviceEr
 ///
 /// # Errors
 ///
-/// Returns [`UnexpectedEof`](crate::TpmDeviceError::UnexpectedEof) when the
-/// stream ends before a complete frame, [`Io`](crate::TpmDeviceError::Io) on any
-/// other read failure, or
-/// [`InvalidResponse`](crate::TpmDeviceError::InvalidResponse) when the header
-/// declares an out-of-range size.
+/// Returns [`Io`](crate::TpmDeviceError::Io) when reading fails, with
+/// [`UnexpectedEof`](std::io::ErrorKind::UnexpectedEof) when the stream ends
+/// before a complete frame, or
+/// [`InvalidFrameSize`](crate::TpmDeviceError::InvalidFrameSize) when the
+/// header declares an out-of-range size.
 pub fn read_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError> {
     buf.clear();
     buf.resize(TPM_HEADER_SIZE, 0);
-    fill_exact(reader, buf)?;
+    reader.read_exact(buf)?;
 
     let size = frame_size(buf)?;
     buf.resize(size, 0);
-    fill_exact(reader, &mut buf[TPM_HEADER_SIZE..])?;
+    reader.read_exact(&mut buf[TPM_HEADER_SIZE..])?;
 
     Ok(())
 }
@@ -288,8 +220,8 @@ pub fn read_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> Result<(), TpmD
 ///
 /// Returns [`Io`](crate::TpmDeviceError::Io) when writing or flushing fails.
 pub fn write_frame<W: Write>(writer: &mut W, frame: &[u8]) -> Result<(), TpmDeviceError> {
-    writer.write_all(frame).map_err(TpmDeviceError::Io)?;
-    writer.flush().map_err(TpmDeviceError::Io)?;
+    writer.write_all(frame)?;
+    writer.flush()?;
     Ok(())
 }
 
@@ -479,7 +411,7 @@ impl TpmDevice {
             Self::CAPABILITY_PAGE_SIZE,
             |caps| match caps {
                 TpmuCapabilities::Algs(algs) => Ok(algs),
-                _ => Err(TpmDeviceError::CapabilityMissing(TpmCap::Algs)),
+                _ => Err(TpmDeviceError::MissingCapability(TpmCap::Algs)),
             },
             |last| u32::from(last.alg.value()) + 1,
         )
@@ -502,7 +434,7 @@ impl TpmDevice {
             Self::CAPABILITY_PAGE_SIZE,
             |caps| match caps {
                 TpmuCapabilities::Handles(handles) => Ok(handles),
-                _ => Err(TpmDeviceError::CapabilityMissing(TpmCap::Handles)),
+                _ => Err(TpmDeviceError::MissingCapability(TpmCap::Handles)),
             },
             |last| last.value().saturating_add(1),
         )
@@ -529,7 +461,7 @@ impl TpmDevice {
             Self::CAPABILITY_PAGE_SIZE,
             |caps| match caps {
                 TpmuCapabilities::EccCurves(curves) => Ok(curves),
-                _ => Err(TpmDeviceError::CapabilityMissing(TpmCap::EccCurves)),
+                _ => Err(TpmDeviceError::MissingCapability(TpmCap::EccCurves)),
             },
             |last| u32::from(last.value()) + 1,
         )
@@ -540,7 +472,7 @@ impl TpmDevice {
     /// # Errors
     ///
     /// Returns
-    /// [`PcrBanksNotAvailable`](crate::TpmDeviceError::PcrBanksNotAvailable)
+    /// [`MissingPcrBanks`](crate::TpmDeviceError::MissingPcrBanks)
     /// when no PCR banks are available.
     /// Return
     /// [`PcrBankSelectionMismatch`](crate::TpmDeviceError::PcrBankSelectionMismatch)
@@ -558,13 +490,13 @@ impl TpmDevice {
             Self::CAPABILITY_PAGE_SIZE,
             |caps| match caps {
                 TpmuCapabilities::Pcrs(pcrs) => Ok(pcrs),
-                _ => Err(TpmDeviceError::CapabilityMissing(TpmCap::Pcrs)),
+                _ => Err(TpmDeviceError::MissingCapability(TpmCap::Pcrs)),
             },
             |last| last.hash as u32 + 1,
         )?;
 
         if pcrs.is_empty() {
-            return Err(TpmDeviceError::PcrBanksNotAvailable);
+            return Err(TpmDeviceError::MissingPcrBanks);
         }
 
         let mut common_select: Option<TpmsPcrSelect> = None;
@@ -590,7 +522,7 @@ impl TpmDevice {
             algs.push(bank.hash);
         }
 
-        let select = common_select.ok_or(TpmDeviceError::PcrBanksNotAvailable)?;
+        let select = common_select.ok_or(TpmDeviceError::MissingPcrBanks)?;
 
         algs.sort();
         Ok((algs, select))
@@ -642,11 +574,11 @@ impl TpmDevice {
         )?;
 
         let TpmuCapabilities::TpmProperties(props) = &cap_data.data else {
-            return Err(TpmDeviceError::CapabilityMissing(TpmCap::TpmProperties));
+            return Err(TpmDeviceError::MissingCapability(TpmCap::TpmProperties));
         };
 
         let Some(prop) = props.iter().find(|prop| prop.property == property) else {
-            return Err(TpmDeviceError::CapabilityMissing(TpmCap::TpmProperties));
+            return Err(TpmDeviceError::MissingCapability(TpmCap::TpmProperties));
         };
 
         Ok(prop.value.value())
@@ -819,8 +751,9 @@ impl TpmResponder {
     ///
     /// # Errors
     ///
-    /// Returns [`UnexpectedEof`](crate::TpmDeviceError::UnexpectedEof) when the
-    /// peer disconnects, or other [`TpmDeviceError`](crate::TpmDeviceError)
+    /// Returns [`Io`](crate::TpmDeviceError::Io) with
+    /// [`UnexpectedEof`](std::io::ErrorKind::UnexpectedEof) when the peer
+    /// disconnects, or other [`TpmDeviceError`](crate::TpmDeviceError)
     /// variants when the transport fails.
     pub fn recv_command(&mut self) -> Result<&[u8], TpmDeviceError> {
         self.transport.recv(&mut self.command)?;
@@ -855,7 +788,9 @@ impl TpmResponder {
         loop {
             match self.transport.recv(&mut self.command) {
                 Ok(()) => {}
-                Err(TpmDeviceError::UnexpectedEof) => return Ok(()),
+                Err(TpmDeviceError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Ok(());
+                }
                 Err(e) => return Err(e),
             }
             let response = handler(&self.command);
@@ -941,24 +876,22 @@ impl TpmPolicySessionBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`Crypto`](crate::TpmDeviceError::Crypto) when libcrypto fails.
+    /// Returns [`Openssl`](crate::TpmDeviceError::Openssl) when libcrypto fails.
     /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch) if
     /// the TPM response is unexpected.
     /// Returns [`Unmarshal`](crate::TpmDeviceError::Unmarshal) when unmarshal
     /// operation on TPM protocol compliant data fails.
-    /// Returns [`UnsupportedAlgorithm`](crate::TpmDeviceError::UnsupportedAlgorithm)
-    /// when the session hash algorithm is not supported.
+    /// Returns [`Crypto`](crate::TpmDeviceError::Crypto) when the session hash
+    /// algorithm is not supported.
     /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants depending
     /// on function.
     pub fn open(self, device: &mut TpmDevice) -> Result<TpmPolicySession, TpmDeviceError> {
         let nonce_caller = if let Some(nonce) = self.nonce_caller {
             nonce
         } else {
-            let digest_len = TpmHash::try_from(self.auth_hash)
-                .map_err(|_| TpmDeviceError::UnsupportedAlgorithm(self.auth_hash))?
-                .size();
+            let digest_len = TpmHash::try_from(self.auth_hash)?.size();
             let mut nonce_bytes = [0u8; MAX_DIGEST_SIZE];
-            rand_bytes(&mut nonce_bytes[..digest_len]).map_err(TpmDeviceError::Crypto)?;
+            rand_bytes(&mut nonce_bytes[..digest_len])?;
             Tpm2bNonce::try_from(&nonce_bytes[..digest_len]).map_err(TpmDeviceError::Unmarshal)?
         };
 

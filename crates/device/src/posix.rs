@@ -17,6 +17,7 @@ use std::{
 };
 
 use crate::{TPM_HEADER_SIZE, TpmDeviceError, TpmTransport, frame_size};
+use tpm2_protocol::TpmError;
 
 impl From<nix::Error> for TpmDeviceError {
     fn from(err: nix::Error) -> Self {
@@ -55,19 +56,19 @@ impl TpmPosixDevice {
         let revents = fds[0].revents().unwrap_or(PollFlags::empty());
 
         if revents.intersects(PollFlags::POLLERR | PollFlags::POLLNVAL) {
-            return Err(TpmDeviceError::UnexpectedEof);
+            return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
         }
 
         if revents.contains(PollFlags::POLLIN) {
             match self.file.read(buf) {
-                Ok(0) => Err(TpmDeviceError::UnexpectedEof),
+                Ok(0) => Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()),
                 Ok(n) => Ok(n),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(0),
                 Err(e) => Err(e.into()),
             }
         } else if revents.contains(PollFlags::POLLHUP) {
-            Err(TpmDeviceError::UnexpectedEof)
+            Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into())
         } else {
             Ok(0)
         }
@@ -109,7 +110,10 @@ impl TpmTransport for TpmPosixDevice {
                     break;
                 }
                 if buf.len() > size {
-                    return Err(TpmDeviceError::TrailingData);
+                    return Err(TpmDeviceError::Unmarshal(TpmError::TrailingData {
+                        offset: size,
+                        actual: buf.len() - size,
+                    }));
                 }
             }
         }
