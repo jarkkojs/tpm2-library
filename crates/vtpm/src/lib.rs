@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     process,
 };
-use tpm2_crypto::tpm_make_name;
+use tpm2_crypto::{TpmCryptoError, tpm_make_name};
 use tpm2_protocol::{
     TpmError, TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
     basic::{TpmBuffer, TpmHandle, TpmUint32, TpmUint64},
@@ -220,81 +220,60 @@ impl VtpmKey {
 }
 
 /// Error type for VTPM cache operations and TPM serialization.
-///
-/// `Display` renders only the variant name as lowercase space-separated words
-/// (e.g. `HandleNotFound` becomes `handle not found`).
-#[derive(Debug, strum::AsRefStr)]
-#[strum(serialize_all = "title_case")]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum VtpmError {
+    /// A cryptographic operation failed.
+    #[error("crypto")]
+    Crypto(#[from] TpmCryptoError),
+
     /// Handle not found in the cache.
+    #[error("handle not found: {:#010x}", .0.value())]
     HandleNotFound(TpmHandle),
 
-    /// Handle type byte is not valid.
-    InvalidHandleType(u8),
-
-    /// No free VTPM handle slots are available.
-    NoHandles,
-
     /// Command code in a policy command is not a valid `TPM_CC`.
+    #[error("invalid command code: {0}")]
     InvalidCc(tpm2_protocol::data::TpmCc),
 
+    /// Handle type byte is not valid.
+    #[error("invalid handle type: 0x{0:02x}")]
+    InvalidHandleType(u8),
+
     /// A policy command body is malformed or invalid for that command.
-    InvalidPolicy,
+    #[error("invalid policy: {0}")]
+    InvalidPolicy(tpm2_protocol::data::TpmCc),
 
     /// An I/O operation failed.
-    Io(io::Error),
+    #[error("I/O")]
+    Io(#[from] io::Error),
 
     /// Marshaling a TPM protocol encoded object failed.
-    Marshal(TpmError),
-
-    /// An operation failed because of an internal error.
-    OperationFailed,
+    #[error("marshal")]
+    Marshal(#[source] TpmError),
 
     /// A parent key could not be found in the cache or persistent handles.
+    #[error("parent not found")]
     ParentNotFound,
 
-    /// A cached handle is stale or incompatible.
-    StaleHandle,
-
-    /// Unmarshaling a TPM protocol encoded object failed.
-    Unmarshal(TpmError),
-
-    /// While unmarshaling, the end of data was reached unexpectedly.
-    UnexpectedEnd,
-
     /// A cache record exceeds the maximum accepted serialized size.
+    #[error("record too large: {0} bytes")]
     RecordTooLarge(usize),
 
+    /// A cached handle is stale or incompatible.
+    #[error("stale handle")]
+    StaleHandle,
+
+    /// No free VTPM handle slots are available.
+    #[error("too many handles")]
+    TooManyHandles,
+
     /// A cache record declares more policy commands than allowed.
+    #[error("too many policies: {0}")]
     TooManyPolicies(usize),
-}
 
-impl core::fmt::Display for VtpmError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        for c in self.as_ref().chars() {
-            for lc in c.to_lowercase() {
-                core::fmt::Write::write_char(f, lc)?;
-            }
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for VtpmError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io(err) => Some(err),
-            Self::Marshal(err) | Self::Unmarshal(err) => Some(err),
-            _ => None,
-        }
-    }
-}
-
-impl From<io::Error> for VtpmError {
-    fn from(err: io::Error) -> Self {
-        Self::Io(err)
-    }
+    /// Unmarshaling a TPM protocol encoded object failed.
+    #[error("unmarshal")]
+    Unmarshal(#[source] TpmError),
 }
 
 #[derive(Debug)]
@@ -475,8 +454,7 @@ impl<'a> VtpmCache<'a> {
                 chain.push_front(current_virtual_handle);
                 current_virtual_handle = TpmUint32::new(parent_virtual_handle);
             } else {
-                let parent_name =
-                    tpm_make_name(&key.parent).map_err(|_| VtpmError::OperationFailed)?;
+                let parent_name = tpm_make_name(&key.parent)?;
                 match self.handles.get(&parent_name) {
                     Some(phandle) => {
                         physical_primary = Some(*phandle);
@@ -555,12 +533,12 @@ impl<'a> VtpmCache<'a> {
     ///
     /// # Errors
     ///
-    /// Returns [`NoHandles`](crate::VtpmError::NoHandles) when no free VTPM
+    /// Returns [`TooManyHandles`](crate::VtpmError::TooManyHandles) when no free VTPM
     /// handle slot is found.
     /// Returns [`TooManyPolicies`](crate::VtpmError::TooManyPolicies) or
     /// [`RecordTooLarge`](crate::VtpmError::RecordTooLarge) when the record
     /// would exceed the limits enforced on load.
-    /// Returns [`OperationFailed`](crate::VtpmError::OperationFailed) if name
+    /// Returns [`Crypto`](crate::VtpmError::Crypto) if name
     /// calculation fails.
     pub fn save_transient(
         &mut self,
@@ -578,7 +556,7 @@ impl<'a> VtpmCache<'a> {
             policy: policy.map(<[_]>::to_vec).unwrap_or_default(),
         };
         key.check_limits()?;
-        let name = tpm_make_name(&key.public).map_err(|_| VtpmError::OperationFailed)?;
+        let name = tpm_make_name(&key.public)?;
 
         for i in 0..TRANSIENT_COUNT {
             let virtual_handle = self.next_virtual_handle.wrapping_add(i);
@@ -606,7 +584,7 @@ impl<'a> VtpmCache<'a> {
                 return Ok(TpmUint32::new(virtual_handle));
             }
         }
-        Err(VtpmError::NoHandles)
+        Err(VtpmError::TooManyHandles)
     }
 
     /// Caches metadata for a persistent key.
@@ -621,7 +599,7 @@ impl<'a> VtpmCache<'a> {
     /// Returns [`TooManyPolicies`](crate::VtpmError::TooManyPolicies) or
     /// [`RecordTooLarge`](crate::VtpmError::RecordTooLarge) when the record
     /// would exceed the limits enforced on load.
-    /// Returns [`OperationFailed`](crate::VtpmError::OperationFailed) if name
+    /// Returns [`Crypto`](crate::VtpmError::Crypto) if name
     /// calculation fails.
     pub fn save_persistent(
         &mut self,
@@ -650,7 +628,7 @@ impl<'a> VtpmCache<'a> {
         };
         key.check_limits()?;
 
-        let name = tpm_make_name(&key.public).map_err(|_| VtpmError::OperationFailed)?;
+        let name = tpm_make_name(&key.public)?;
 
         self.contexts.insert(handle.value(), key);
         self.publish_name(handle.value(), name);
@@ -695,8 +673,7 @@ impl<'a> VtpmCache<'a> {
             if ht == TpmHt::Transient as u8 || ht == TpmHt::Persistent as u8 {
                 match VtpmKey::load(&path, virtual_handle) {
                     Ok(key) => {
-                        let name =
-                            tpm_make_name(&key.public).map_err(|_| VtpmError::OperationFailed)?;
+                        let name = tpm_make_name(&key.public)?;
                         self.contexts.insert(virtual_handle, key);
                         self.publish_name(virtual_handle, name);
                     }

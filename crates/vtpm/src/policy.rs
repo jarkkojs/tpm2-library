@@ -99,7 +99,7 @@ pub fn vtpm_policy_command_from_parts(
         | TpmCc::PolicyRestart
         | TpmCc::PolicyPhysicalPresence => {
             if !body.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
 
             Ok(Box::new(VtpmPolicyDefaultCommand {
@@ -112,7 +112,7 @@ pub fn vtpm_policy_command_from_parts(
                 VtpmPolicyAuthorizeCommand::unmarshal(body).map_err(VtpmError::Unmarshal)?;
 
             if !remainder.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
 
             Ok(Box::new(command))
@@ -122,7 +122,7 @@ pub fn vtpm_policy_command_from_parts(
                 VtpmPolicySecretCommand::unmarshal(body).map_err(VtpmError::Unmarshal)?;
 
             if !remainder.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
 
             Ok(Box::new(command))
@@ -131,7 +131,7 @@ pub fn vtpm_policy_command_from_parts(
             let (pcr_digest, rest) = Tpm2bDigest::unmarshal(body).map_err(VtpmError::Unmarshal)?;
             let (pcrs, rest) = TpmlPcrSelection::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
             if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
             let _ = (pcr_digest, pcrs);
             Ok(Box::new(VtpmPolicyDefaultCommand {
@@ -142,7 +142,7 @@ pub fn vtpm_policy_command_from_parts(
         TpmCc::PolicyOr => {
             let (p_hash_list, rest) = TpmlDigest::unmarshal(body).map_err(VtpmError::Unmarshal)?;
             if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
             let _ = p_hash_list;
             Ok(Box::new(VtpmPolicyDefaultCommand {
@@ -153,7 +153,7 @@ pub fn vtpm_policy_command_from_parts(
         TpmCc::PolicyCommandCode => {
             let (code, rest) = TpmCc::unmarshal(body).map_err(VtpmError::Unmarshal)?;
             if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
             let _ = code;
             Ok(Box::new(VtpmPolicyDefaultCommand {
@@ -164,7 +164,7 @@ pub fn vtpm_policy_command_from_parts(
         TpmCc::PolicyCpHash | TpmCc::PolicyNameHash | TpmCc::PolicyTemplate => {
             let (hash, rest) = Tpm2bDigest::unmarshal(body).map_err(VtpmError::Unmarshal)?;
             if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
             let _ = hash;
             Ok(Box::new(VtpmPolicyDefaultCommand {
@@ -175,7 +175,7 @@ pub fn vtpm_policy_command_from_parts(
         TpmCc::PolicyNvWritten => {
             let (written_set, rest) = TpmiYesNo::unmarshal(body).map_err(VtpmError::Unmarshal)?;
             if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
             let _ = written_set;
             Ok(Box::new(VtpmPolicyDefaultCommand {
@@ -189,7 +189,7 @@ pub fn vtpm_policy_command_from_parts(
             let (offset, rest) = TpmUint16::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
             let (operation, rest) = TpmEo::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
             if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy);
+                return Err(VtpmError::InvalidPolicy(cc));
             }
             let _ = (operand_b, offset, operation);
             Ok(Box::new(VtpmPolicyDefaultCommand {
@@ -267,14 +267,16 @@ pub(crate) fn vtpm_marshal_policy_list(
     policies: &[Box<dyn VtpmPolicyCommand>],
     writer: &mut TpmWriter,
 ) -> Result<(), VtpmError> {
-    let count = TpmUint32::try_from(policies.len()).map_err(|_| VtpmError::OperationFailed)?;
+    let count = TpmUint32::try_from(policies.len())
+        .map_err(|_| VtpmError::TooManyPolicies(policies.len()))?;
     count.marshal(writer).map_err(VtpmError::Marshal)?;
 
     for command in policies {
         command.cc().marshal(writer).map_err(VtpmError::Marshal)?;
 
         let body = command.body();
-        let body_len = TpmUint32::try_from(body.len()).map_err(|_| VtpmError::OperationFailed)?;
+        let body_len =
+            TpmUint32::try_from(body.len()).map_err(|_| VtpmError::RecordTooLarge(body.len()))?;
         body_len.marshal(writer).map_err(VtpmError::Marshal)?;
         writer.write_bytes(&body).map_err(VtpmError::Marshal)?;
     }
@@ -303,7 +305,11 @@ pub(crate) fn vtpm_unmarshal_policy_list(
         let len = len_u32.value() as usize;
 
         if tail_next.len() < len {
-            return Err(VtpmError::UnexpectedEnd);
+            return Err(VtpmError::Unmarshal(TpmError::UnexpectedEnd {
+                offset: buffer.len() - tail_next.len(),
+                needed: len,
+                available: tail_next.len(),
+            }));
         }
 
         let (body, tail_next) = tail_next.split_at(len);
@@ -374,7 +380,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (pcrs, rest) =
                     TpmlPcrSelection::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
 
                 let inner = TpmPolicyPcrCommand {
@@ -389,7 +395,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (p_hash_list, rest) =
                     TpmlDigest::unmarshal(self.body.as_slice()).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
 
                 let inner = TpmPolicyOrCommand {
@@ -403,7 +409,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (code, rest) =
                     TpmCc::unmarshal(self.body.as_slice()).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
                 let inner = TpmPolicyCommandCodeCommand {
                     handles: [ZERO_HANDLE],
@@ -415,7 +421,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (cp_hash_a, rest) =
                     Tpm2bDigest::unmarshal(self.body.as_slice()).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
                 let inner = TpmPolicyCpHashCommand {
                     handles: [ZERO_HANDLE],
@@ -427,7 +433,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (name_hash, rest) =
                     Tpm2bDigest::unmarshal(self.body.as_slice()).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
                 let inner = TpmPolicyNameHashCommand {
                     handles: [ZERO_HANDLE],
@@ -439,7 +445,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (template_hash, rest) =
                     Tpm2bDigest::unmarshal(self.body.as_slice()).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
                 let inner = TpmPolicyTemplateCommand {
                     handles: [ZERO_HANDLE],
@@ -451,7 +457,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (written_set, rest) =
                     TpmiYesNo::unmarshal(self.body.as_slice()).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
                 let inner = TpmPolicyNvWrittenCommand {
                     handles: [ZERO_HANDLE],
@@ -465,7 +471,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 let (offset, rest) = TpmUint16::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
                 let (operation, rest) = TpmEo::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
                 if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy);
+                    return Err(VtpmError::InvalidPolicy(self.cc));
                 }
                 let inner = TpmPolicyCounterTimerCommand {
                     handles: [ZERO_HANDLE],
@@ -519,7 +525,7 @@ impl VtpmPolicyCommand for VtpmPolicyAuthorizeCommand {
     }
 
     fn to_command(&self) -> Result<TpmCommandValue, VtpmError> {
-        Err(VtpmError::InvalidPolicy)
+        Err(VtpmError::InvalidPolicy(self.cc()))
     }
 
     fn box_clone(&self) -> Box<dyn VtpmPolicyCommand> {

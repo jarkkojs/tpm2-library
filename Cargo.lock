@@ -861,7 +861,7 @@ name = "tpm2-vtpm"
 version = "1.2.7"
 dependencies = [
  "log",
- "strum",
+ "thiserror",
  "tpm2-crypto",
  "tpm2-protocol",
 ]
