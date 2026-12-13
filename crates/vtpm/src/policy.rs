@@ -128,12 +128,7 @@ pub fn vtpm_policy_command_from_parts(
             Ok(Box::new(command))
         }
         TpmCc::PolicyPcr => {
-            let (pcr_digest, rest) = Tpm2bDigest::unmarshal(body).map_err(VtpmError::Unmarshal)?;
-            let (pcrs, rest) = TpmlPcrSelection::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
-            if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy(cc));
-            }
-            let _ = (pcr_digest, pcrs);
+            vtpm_policy_pcr_decode(body)?;
             Ok(Box::new(VtpmPolicyDefaultCommand {
                 cc,
                 body: body.into(),
@@ -184,14 +179,7 @@ pub fn vtpm_policy_command_from_parts(
             }))
         }
         TpmCc::PolicyCounterTimer => {
-            let (operand_b, rest) =
-                Tpm2bMaxBuffer::unmarshal(body).map_err(VtpmError::Unmarshal)?;
-            let (offset, rest) = TpmUint16::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
-            let (operation, rest) = TpmEo::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
-            if !rest.is_empty() {
-                return Err(VtpmError::InvalidPolicy(cc));
-            }
-            let _ = (operand_b, offset, operation);
+            vtpm_policy_counter_timer_decode(body)?;
             Ok(Box::new(VtpmPolicyDefaultCommand {
                 cc,
                 body: body.into(),
@@ -216,14 +204,30 @@ pub fn vtpm_policy_command_from(
     let view = TpmCommandView::cast(cmd).map_err(VtpmError::Unmarshal)?;
 
     match view {
-        TpmCommandView::PolicyPcr(_)
-        | TpmCommandView::PolicyOr(_)
+        TpmCommandView::PolicyPcr(_) => {
+            let parameters = cmd.parameters().map_err(VtpmError::Unmarshal)?;
+            let (pcr_digest, pcrs) =
+                Tpm2bDigest::unmarshal(parameters).map_err(VtpmError::Unmarshal)?;
+            Ok(Box::new(VtpmPolicyDefaultCommand {
+                cc: view.cc(),
+                body: [pcrs, &pcr_digest].concat(),
+            }))
+        }
+        TpmCommandView::PolicyCounterTimer(_) => {
+            let parameters = cmd.parameters().map_err(VtpmError::Unmarshal)?;
+            let (operand_b, rest) =
+                Tpm2bMaxBuffer::unmarshal(parameters).map_err(VtpmError::Unmarshal)?;
+            Ok(Box::new(VtpmPolicyDefaultCommand {
+                cc: view.cc(),
+                body: [&operand_b, rest].concat(),
+            }))
+        }
+        TpmCommandView::PolicyOr(_)
         | TpmCommandView::PolicyCommandCode(_)
         | TpmCommandView::PolicyCpHash(_)
         | TpmCommandView::PolicyNameHash(_)
         | TpmCommandView::PolicyTemplate(_)
-        | TpmCommandView::PolicyNvWritten(_)
-        | TpmCommandView::PolicyCounterTimer(_) => {
+        | TpmCommandView::PolicyNvWritten(_) => {
             let buf = vtpm_marshal_command_parameters(cmd)?;
             Ok(Box::new(VtpmPolicyDefaultCommand {
                 cc: view.cc(),
@@ -245,6 +249,38 @@ pub fn vtpm_policy_command_from(
 
 fn vtpm_marshal_command_parameters(command: &TpmCommand) -> Result<Vec<u8>, VtpmError> {
     Ok(command.parameters().map_err(VtpmError::Unmarshal)?.to_vec())
+}
+
+/// Decodes a `TPM2_PolicyPCR` body.
+///
+/// The body follows `openssl_tpm2_engine` and the policy digest order:
+/// `TPML_PCR_SELECTION || pcrDigest`, where `pcrDigest` has no size prefix and
+/// may be empty.
+fn vtpm_policy_pcr_decode(body: &[u8]) -> Result<(TpmlPcrSelection, Tpm2bDigest), VtpmError> {
+    let (pcrs, pcr_digest) = TpmlPcrSelection::unmarshal(body).map_err(VtpmError::Unmarshal)?;
+    let pcr_digest = Tpm2bDigest::try_from(pcr_digest)
+        .map_err(|_| VtpmError::InvalidPolicy(TpmCc::PolicyPcr))?;
+    Ok((pcrs, pcr_digest))
+}
+
+/// Decodes a `TPM2_PolicyCounterTimer` body.
+///
+/// The body follows `openssl_tpm2_engine` and the policy digest order:
+/// `operandB || offset || operation`, where `operandB` has no size prefix and
+/// spans the bytes before the trailing `offset` and `operation`.
+fn vtpm_policy_counter_timer_decode(
+    body: &[u8],
+) -> Result<(Tpm2bMaxBuffer, TpmUint16, TpmEo), VtpmError> {
+    let operand_len = body
+        .len()
+        .checked_sub(TpmUint16::SIZE + TpmEo::SIZE)
+        .ok_or(VtpmError::InvalidPolicy(TpmCc::PolicyCounterTimer))?;
+    let (operand_b, rest) = body.split_at(operand_len);
+    let operand_b = Tpm2bMaxBuffer::try_from(operand_b)
+        .map_err(|_| VtpmError::InvalidPolicy(TpmCc::PolicyCounterTimer))?;
+    let (offset, rest) = TpmUint16::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
+    let (operation, _) = TpmEo::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
+    Ok((operand_b, offset, operation))
 }
 
 fn vtpm_policy_secret_from_command(
@@ -375,14 +411,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 Ok(TpmCommandValue::PolicyPhysicalPresence(inner))
             }
             TpmCc::PolicyPcr => {
-                let (pcr_digest, rest) =
-                    Tpm2bDigest::unmarshal(self.body.as_slice()).map_err(VtpmError::Unmarshal)?;
-                let (pcrs, rest) =
-                    TpmlPcrSelection::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
-                if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy(self.cc));
-                }
-
+                let (pcrs, pcr_digest) = vtpm_policy_pcr_decode(&self.body)?;
                 let inner = TpmPolicyPcrCommand {
                     pcr_digest,
                     pcrs,
@@ -466,13 +495,7 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                 Ok(TpmCommandValue::PolicyNvWritten(inner))
             }
             TpmCc::PolicyCounterTimer => {
-                let (operand_b, rest) = Tpm2bMaxBuffer::unmarshal(self.body.as_slice())
-                    .map_err(VtpmError::Unmarshal)?;
-                let (offset, rest) = TpmUint16::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
-                let (operation, rest) = TpmEo::unmarshal(rest).map_err(VtpmError::Unmarshal)?;
-                if !rest.is_empty() {
-                    return Err(VtpmError::InvalidPolicy(self.cc));
-                }
+                let (operand_b, offset, operation) = vtpm_policy_counter_timer_decode(&self.body)?;
                 let inner = TpmPolicyCounterTimerCommand {
                     handles: [ZERO_HANDLE],
                     operand_b,

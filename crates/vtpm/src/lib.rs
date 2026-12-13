@@ -26,7 +26,7 @@ use tpm2_protocol::{
     data::{Tpm2bName, TpmAlgId, TpmHt, TpmRh, TpmsContext, TpmtPublic},
 };
 
-const VERSION: u32 = 0x0000_0002;
+const VERSION: u32 = 0x0000_0003;
 const TRANSIENT_START: u32 = 0x8000_0000;
 const TRANSIENT_END: u32 = 0x80FF_FFFF;
 const TRANSIENT_COUNT: u32 = 0x0100_0000;

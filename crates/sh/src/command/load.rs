@@ -367,22 +367,28 @@ fn kernel_policy_check(public: &TpmtPublic, policy: &[TpmKeyPolicyCommand]) -> R
         let body = command.body().as_slice();
         let malformed = || anyhow!("malformed {cc:?} in the embedded policy");
         let (cc, args) = match cc {
-            TpmCc::PolicyPcr => (cc, kernel_policy_pcr_args(body).ok_or_else(malformed)?),
+            TpmCc::PolicyPcr
+                if kernel_policy_pcr_digest(body)
+                    .is_some_and(|pcr_digest| pcr_digest.len() == hash.size()) =>
+            {
+                (cc, body.to_vec())
+            }
             TpmCc::PolicyCommandCode if body.len() == size_of::<u32>() => (cc, body.to_vec()),
             TpmCc::PolicyLocality if matches!(body, [locality] if *locality != 0) => {
                 (cc, body.to_vec())
             }
-            TpmCc::PolicyCounterTimer => {
-                let operands = kernel_policy_counter_timer_operands(body).ok_or_else(malformed)?;
-                (cc, hash.digest(&[operands])?)
+            TpmCc::PolicyCounterTimer if body.len() >= 2 * size_of::<u16>() => {
+                (cc, hash.digest(&[body])?)
             }
             TpmCc::PolicyAuthValue | TpmCc::PolicyPassword if body.is_empty() => {
                 // Both extend the policy digest with TPM_CC_PolicyAuthValue.
                 uses_auth = true;
                 (TpmCc::PolicyAuthValue, Vec::new())
             }
-            TpmCc::PolicyCommandCode
+            TpmCc::PolicyPcr
+            | TpmCc::PolicyCommandCode
             | TpmCc::PolicyLocality
+            | TpmCc::PolicyCounterTimer
             | TpmCc::PolicyAuthValue
             | TpmCc::PolicyPassword => return Err(malformed()),
             _ => {
@@ -401,16 +407,11 @@ fn kernel_policy_check(public: &TpmtPublic, policy: &[TpmKeyPolicyCommand]) -> R
     Ok(uses_auth)
 }
 
-/// Returns the `TPM2_PolicyPCR` digest arguments in the kernel's validation
-/// order: the PCR selection precedes the PCR digest.
-fn kernel_policy_pcr_args(body: &[u8]) -> Option<Vec<u8>> {
-    let digest_size = TpmHash::Sha256.size();
-    let (size, rest) = body.split_first_chunk::<2>()?;
-    if usize::from(u16::from_be_bytes(*size)) != digest_size {
-        return None;
-    }
-    let (pcr_digest, pcrs) = rest.split_at_checked(digest_size)?;
-    let (count, mut banks) = pcrs.split_first_chunk::<4>()?;
+/// Returns the `pcrDigest` of a `TPM2_PolicyPCR` body, encoded as
+/// `TPML_PCR_SELECTION || pcrDigest`, if the selection is within the kernel
+/// limits.
+fn kernel_policy_pcr_digest(body: &[u8]) -> Option<&[u8]> {
+    let (count, mut banks) = body.split_first_chunk::<4>()?;
     let count = u32::from_be_bytes(*count);
     if count == 0 || count > KERNEL_POLICY_MAX_PCR_BANKS {
         return None;
@@ -423,14 +424,7 @@ fn kernel_policy_pcr_args(body: &[u8]) -> Option<Vec<u8>> {
         }
         banks = rest.get(usize::from(size)..)?;
     }
-    banks.is_empty().then(|| [pcrs, pcr_digest].concat())
-}
-
-/// Returns `operandB || offset || operation` of a `TPM2_PolicyCounterTimer`.
-fn kernel_policy_counter_timer_operands(body: &[u8]) -> Option<&[u8]> {
-    let (size, operands) = body.split_first_chunk::<2>()?;
-    let size = usize::from(u16::from_be_bytes(*size));
-    (size.checked_add(2 * size_of::<u16>()) == Some(operands.len())).then_some(operands)
+    Some(banks)
 }
 
 /// Encodes an authorization value as the kernel `blobauth` option.
