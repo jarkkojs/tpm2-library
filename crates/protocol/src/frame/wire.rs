@@ -550,6 +550,22 @@ impl TpmResponse {
     /// Returns `Err(TpmError)` when the response frame is malformed or
     /// `cc` has no dispatch entry.
     pub fn validate(&self, cc: TpmCc) -> TpmResult<()> {
+        validate_auth_responses(&self.0, self.auth_area(cc)?)
+    }
+
+    /// Returns the response authorization bytes, or an empty slice without sessions.
+    ///
+    /// # Errors
+    /// Returns an error if the frame boundaries or command code are invalid.
+    pub fn auth_area(&self, cc: TpmCc) -> TpmResult<&[u8]> {
+        self.parameters_and_auth(cc).map(|(_, auth)| auth)
+    }
+
+    /// Borrows the parameter and authorization areas, excluding response handles.
+    ///
+    /// # Errors
+    /// Returns an error if the frame boundaries or command code are invalid.
+    pub fn parameters_and_auth(&self, cc: TpmCc) -> TpmResult<(&[u8], &[u8])> {
         Self::validate_envelope(&self.0)?;
         let dispatch = dispatch_for(cc)?;
         let tag = self.tag()?;
@@ -569,7 +585,7 @@ impl TpmResponse {
                 });
             }
 
-            return Ok(());
+            return Ok((&[], &[]));
         }
 
         let handle_area_size = handle_area_size(dispatch.response_handles, HEADER_SIZE)?;
@@ -582,11 +598,10 @@ impl TpmResponse {
             });
         }
 
-        if tag != TpmSt::Sessions {
-            return Ok(());
-        }
-
         let after_handles = &body[handle_area_size..];
+        if tag != TpmSt::Sessions {
+            return Ok((after_handles, &[]));
+        }
         if after_handles.len() < size_of::<u32>() {
             return Err(TpmError::UnexpectedEnd {
                 offset: HEADER_SIZE + handle_area_size,
@@ -612,7 +627,7 @@ impl TpmResponse {
             });
         }
 
-        validate_auth_responses(&self.0, &after_handles[sessions_start..])
+        Ok(after_handles[size_of::<u32>()..].split_at(params_len))
     }
 
     /// Reconstructs an owned response body from this frame.
