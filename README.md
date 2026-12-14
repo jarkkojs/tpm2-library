@@ -1,77 +1,122 @@
 # tpm2-library
 
-Cargo workspace for the TPM 2.0 protocol crates and `tpm2sh`.
+This repository contains Rust libraries for TPM 2.0 and `tpm2sh`, a Linux
+command-line tool. A program that only needs to read or write TPM messages
+can use `tpm2-protocol` without a device, a heap allocator or the Rust standard
+library. The other crates handle device access, cryptography, policies, key
+files and saved contexts.
 
-The libraries are a unipolar TPM 2.0 stack: marshal/unmarshal, crypto, device access, policy language, TPMKey files, and a virtual context cache. `tpm2sh` is the Linux command-line tool that uses them.
+## Install
 
-Crate names on crates.io stay `tpm2-*`. Sources live under `crates/`.
+Building `tpm2sh` requires Rust 1.95 or later and the OpenSSL development
+files. On Linux, `pkg-config` locates OpenSSL. To install the executable and
+[tpm2sh(1)](crates/sh/tpm2sh.1) under `$HOME/.local`:
+
+```sh
+make install PREFIX="$HOME/.local"
+```
+
+The default prefix is `/usr/local`. Use `make uninstall` with the same prefix
+to remove the executable and manual page.
+
+## Usage
+
+Decode a TPM return code without opening a device:
+
+```sh
+tpm2sh return-code 0x101
+```
+
+This prints `TPM_RC_FAILURE`. To list the algorithms and objects on the TPM:
+
+```sh
+tpm2sh algorithm
+tpm2sh memory
+```
+
+Both commands use `/dev/tpmrm0` by default. The Linux resource manager flushes
+transient objects when the device is closed. To use an object in a subsequent
+command, save its context with `--vtpm`. See the [tpm2sh examples](crates/sh)
+for sealing and unsealing data with a shared context directory.
 
 ## Crates
 
-| Crate                  | Path                                               | Description                                       | License           |
-|------------------------|----------------------------------------------------|---------------------------------------------------|-------------------|
-| `tpm2-protocol`        | [`crates/protocol`](crates/protocol)               | `no_std` marshaler/unmarshaler, zero dependencies | MIT OR Apache-2.0 |
-| `tpm2-crypto`          | [`crates/crypto`](crates/crypto)                   | TPM 2.0 cryptographic routines                    | MIT OR Apache-2.0 |
-| `tpm2-policy-language` | [`crates/policy-language`](crates/policy-language) | Policy language interpreter                       | MIT OR Apache-2.0 |
-| `tpm2-device`          | [`crates/device`](crates/device)                   | TPM device interface                              | MIT OR Apache-2.0 |
-| `tpm2-tpmkey`          | [`crates/tpmkey`](crates/tpmkey)                   | TPM 2.0 key ASN.1 reader/writer                   | MIT OR Apache-2.0 |
-| `tpm2-vtpm`            | [`crates/vtpm`](crates/vtpm)                       | Virtual TPM context cache                         | MIT OR Apache-2.0 |
-| `tpm2sh`               | [`crates/sh`](crates/sh)                           | Command-line interface for Linux TPM 2.0 devices  | GPL-2.0-or-later  |
+- [tpm2-protocol](crates/protocol) reads and writes TPM commands and responses.
+- [tpm2-crypto](crates/crypto) computes Names, digests and HMACs using OpenSSL.
+- [tpm2-device](crates/device) sends commands and manages TPM sessions.
+- [tpm2-policy-language](crates/policy-language) compiles policy expressions.
+- [tpm2-tpmkey](crates/tpmkey) reads and writes ASN.1 TPMKey files.
+- [tpm2-vtpm](crates/vtpm) maps virtual handles to saved TPM contexts.
+- [tpm2sh](crates/sh) implements the command-line interface.
 
-Internal crates depend on each other by path. All crates share one workspace version.
+The libraries are available under `MIT OR Apache-2.0`. `tpm2sh` is licensed
+under `GPL-2.0-or-later`. Each crate contains its license files.
 
-## Build
+## Build and test
 
-    make
-    make ci
-    CI_MSRV=1 make ci
-    make update
-    make install
+`make` builds the workspace. `make ci` builds with the lockfile, runs the
+protocol wire tests, checks the code with Clippy and checks formatting. It
+requires no TPM. `CI_MSRV=1 make ci` also builds and runs the protocol tests
+with the minimum Rust version specified in `Cargo.toml`. This uses `rustup`.
 
-`tpm2sh selftest` runs seeded sequences of shell commands on the configured
-TPM device, and compares their outcomes with a model of key files, loaded
-objects, PCR 16 and kernel trusted keys. It probes which TPMKey features the
-kernel accepts. Every change to the TPM and to the kernel keyring is journaled
-and rolled back after each case, and the device is checked against a snapshot.
-PCR 16 is extended only if it is in its reset state. A failed case prints its
-command trace and the seed that replays it.
+```sh
+make ci
+cargo doc --workspace --no-deps
+```
 
-`tpm2-protocol` fuzzes wire data separately without a test framework.
-`make ci` runs it, and runs the self-test when `CI_SELFTEST` names a device:
+To run the hardware tests, select a test device explicitly:
 
-    CI_SELFTEST=/dev/tpmrm0 make ci
+```sh
+CI_SELFTEST=/dev/tpmrm0 make ci
+```
 
-To replay a seed, for example:
+This enables the `selftest` feature, which is not part of the default build.
+The test runs sequences of shell commands and compares their results with a
+model. It can create persistent objects, add kernel trusted keys and extend
+PCR 16 if the register is in its reset state. It records changes, rolls them
+back after each case and checks the result against a snapshot. Use a TPM on
+which these changes are acceptable.
 
-    cargo run -p tpm2sh --features selftest -- selftest --seed 0x1234 --cases 1
-    cargo test -p tpm2-protocol --test message --test return_code -- --seed 0x1234
+A failed case reports its seed. To replay a shell case or a protocol test:
 
-## Versioning
+```sh
+cargo run -p tpm2sh --features selftest -- selftest --seed 0x1234 --cases 1
+cargo test -p tpm2-protocol --test message --test return_code -- --seed 0x1234
+```
 
-- Major versions contain API or ABI breaks.
-- Minor versions contain non-exhaustive additive changes.
-- Patch versions contain only bug fixes.
+## Contributing
 
-The workspace is versioned as a whole. Release with:
+Submit changes as [GitHub pull requests][prs] against `main`. Describe the
+problem, the change and how you tested it. Run `make ci` before submitting.
+For changes to device behavior, state which TPM and kernel you used, or note
+that you did not run the hardware tests.
 
-    scripts/release.sh <next-version>
+Keep each commit to one logical change. Start the subject with the crate or
+subsystem and use the imperative, for example `device: Check response sizes`.
+Explain the problem and its cause in the commit body. Wrap it at 72 columns
+and sign off each commit with `git commit -s`.
 
-Publish to crates.io from the bottom of the dependency graph first: `tpm2-protocol`, then `tpm2-crypto` and `tpm2-tpmkey`, then `tpm2-policy-language`, `tpm2-device`, and `tpm2-vtpm`, then `tpm2sh`.
+Use `//!` for crate and module documentation and `///` for items. Describe
+what the caller supplies and receives. For fallible operations, use an
+`# Errors` section to describe the failure conditions and link to the relevant
+error variants. Keep Markdown lines within 80 columns.
 
-## Submitting patches
+Use [tpm-protocol@lists.linux.dev][list] for discussion. Send plain text.
+To [subscribe][subscribe] or [unsubscribe][unsubscribe], send an empty message
+to the corresponding address. Submit patches on GitHub, not on the list.
 
-Contributions can be submitted as merge requests.
+[prs]: https://github.com/jarkkojs/tpm2-library/pulls
+[list]: mailto:tpm-protocol@lists.linux.dev
+[subscribe]: mailto:tpm-protocol+subscribe@lists.linux.dev
+[unsubscribe]: mailto:tpm-protocol+unsubscribe@lists.linux.dev
 
-Commit messages should follow simple kernel alike format. Write a clear summary of the change to the long description.
+## Releases
 
-## Mailing List
+All crates share a version. Major releases can break the API or ABI. Minor
+releases add compatible interfaces. Patch releases contain fixes.
 
-For broader discussions there is a mailing list.
-
-The list can be subscribed by sending an empty message to `tpm-protocol+subscribe@lists.linux.dev`. Unsubscribing follows the same pattern except that the subaddress is `+unsubscribe`.
-
-Emails must be in `text/plain`.
-
-## Licensing
-
-Library crates are `MIT OR Apache-2.0`. `tpm2sh` is `GPL-2.0-or-later`. See the `LICENSE*` files in each crate directory.
+On a clean `main` branch, `scripts/release.sh <next-version>` updates the
+version and manual page, runs CI, commits the changes and signs a Git tag.
+It does not publish the crates. Publish `tpm2-protocol` first, followed by
+`tpm2-crypto` and `tpm2-tpmkey`, then `tpm2-device`, `tpm2-policy-language`
+and `tpm2-vtpm`, and finally `tpm2sh`.

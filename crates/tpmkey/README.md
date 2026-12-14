@@ -1,42 +1,30 @@
-# TPM 2.0 ASN.1 Format Reader and Writer
+# tpm2-tpmkey
 
-`tpm2-tpmkey` is a Rust library for reading and writing TPM 2.0 key ASN.1 files.
+`tpm2-tpmkey` reads and writes [TPMKey][format] files. A file describes a
+loadable key, an importable key or sealed data. It contains the public and
+private areas, a parent handle and, optionally, policy commands. Reading a
+file does not load the object into a TPM.
 
-## Semantic versions
+## Usage
 
-- Major versions contain API or ABI breaks.
-- Minor versions contain non-exhaustive additive changes.
-- Patch versions contain only bug fixes.
+Convert a PEM file to DER without opening a device:
 
-## Submitting patches
+```rust
+use tpm2_tpmkey::TpmKeyFile;
 
-Contributions can be submitted as merge requests.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("key.pem")?;
+    let key = TpmKeyFile::from_pem(&bytes)?;
+    std::fs::write("key.der", key.to_der()?)?;
+    Ok(())
+}
+```
 
-Commit messages should follow simple kernel alike format. Write a clear summary
-of the change to the long description. NOTE: conventional commit messages have
-been abandoned despite used in the early development.
+Use `from_der` and `to_pem` for the reverse conversion. The `public` and
+`private` accessors return the encoded TPM values, including their length
+fields. A policy entry contains a command code and a TPMKey policy body,
+not a complete TPM command frame.
 
-## Mailing List
+[API documentation](https://docs.rs/tpm2-tpmkey) · `MIT OR Apache-2.0`
 
-For broader discussions there is a mailing list.
-
-The list can be subscribed by sending an empty message to
-`tpm-protocol+subscribe@lists.linux.dev`, Unsubscribing follows the same exact
-pattern except that the subaddress is `+unsubscribe`.
-
-Emails must be in `text/plain` (instead of e.g., `text/html`) .
-
-## Documenting errors
-
-The following snippet demonstrates the recommended pattern for documenting
-the return values on error:
-
-    /// # Errors
-    ///
-    /// Returns [`<variant's unqualified name>`](<variant's unqualified name>)
-    /// Returns ...
-
-## Licensing
-
-The `tpm2-tpmkey` library is licensed under the permissive `MIT OR Apache-2.0`
-license to allow for wide adoption.
+[format]: https://www.hansenpartnership.com/draft-bottomley-tpm2-keys.html

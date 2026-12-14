@@ -1,45 +1,33 @@
-# TPM 2.0 marshaler/unmarshaler
+# tpm2-protocol
 
-A unipolar `no_std` TPM 2.0 implementation that does not require heap allocator
-and has zero dependencies. It now in stable state.
+`tpm2-protocol` reads and writes TPM 2.0 messages. It uses `core` and
+caller-supplied buffers. It has no dependencies and does not allocate on
+the heap. It does not open a TPM device.
 
-## Semantic versions
+## Usage
 
-- Major versions contain API or ABI breaks.
-- Minor versions contain non-exhaustive additive changes.
-- Patch versions contain only bug fixes.
+`TpmCommand::cast` borrows a complete command frame. Use `cast_prefix` to
+read one frame from a buffer that may contain several. To inspect a response,
+keep the command code: the TPM does not repeat it in the response header.
 
-## Submitting patches
+```rust
+use tpm2_protocol::frame::{TpmCommand, TpmResponse};
+use tpm2_protocol::TpmResult;
 
-Contributions can be submitted as merge requests.
-
-Commit messages should follow simple kernel alike format. Write a clear summary
-of the change to the long description. NOTE: conventional commit messages have
-been abandoned despite used in the early development.
-
-## Mailing List
-
-For broader discussions there is a mailing list.
-
-The list can be subscribed by sending an empty message to
-`tpm-protocol+subscribe@lists.linux.dev`, Unsubscribing follows the same exact
-pattern except that the subaddress is `+unsubscribe`.
-
-Emails must be in `text/plain` (instead of e.g., `text/html`) .
-
-## Documenting errors
-
-The following snippet demonstrates the recommended pattern for documenting
-the return values on error:
-
-```
-/// # Errors
-///
-/// Returns [`<variant's unqualified name>`](<variant's unqualified name>)
-/// Returns ...
+fn check_exchange(request: &[u8], reply: &[u8]) -> TpmResult<()> {
+    let command = TpmCommand::cast(request)?;
+    command.validate()?;
+    TpmResponse::cast(reply)?.validate(command.cc()?)
+}
 ```
 
-## Licensing
+`validate` checks frame structure. It does not check whether the command
+succeeded or authenticate the response. Read `TpmResponse::rc` for the TPM
+return code. Use `unmarshal` when an owned, typed body is needed.
 
-The `tpm2-protocol` library is licensed under the permissive `MIT OR Apache-2.0`
-license to allow for wide adoption.
+## Build
+
+Run `make test` in `crates/protocol` to build the wire tests with `rustc`
+without Cargo. From the workspace root, run `cargo test -p tpm2-protocol`.
+
+[API documentation](https://docs.rs/tpm2-protocol) · `MIT OR Apache-2.0`

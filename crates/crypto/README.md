@@ -1,42 +1,30 @@
-# TPM 2.0 cryptographic routines
+# tpm2-crypto
 
-## Semantic versions
+`tpm2-crypto` implements TPM 2.0 cryptographic operations using OpenSSL.
+It computes object Names, hashes, HMACs and derived keys without sending
+commands to a TPM.
 
-- Major versions contain API or ABI breaks.
-- Minor versions contain non-exhaustive additive changes.
-- Patch versions contain only bug fixes.
+## Usage
 
-## Submitting patches
+`TpmHash` accepts a sequence of byte slices. The following calls hash the
+same bytes. The first returns a vector. The second writes into a buffer
+supplied by the caller.
 
-Contributions can be submitted as merge requests.
+```rust
+use tpm2_crypto::{TpmCryptoError, TpmHash};
 
-Commit messages should follow simple kernel alike format. Write a clear summary
-of the change to the long description. NOTE: conventional commit messages have
-been abandoned despite used in the early development.
-
-## Mailing List
-
-For broader discussions there is a mailing list.
-
-The list can be subscribed by sending an empty message to
-`tpm-protocol+subscribe@lists.linux.dev`, Unsubscribing follows the same exact
-pattern except that the subaddress is `+unsubscribe`.
-
-Emails must be in `text/plain` (instead of e.g., `text/html`) .
-
-## Documenting errors
-
-The following snippet demonstrates the recommended pattern for documenting
-the return values on error:
-
-```
-/// # Errors
-///
-/// Returns [`<variant's unqualified name>`](<variant's unqualified name>)
-/// Returns ...
+fn example() -> Result<(), TpmCryptoError> {
+    let hash = TpmHash::Sha256;
+    let digest = hash.digest(&[b"abc"])?;
+    let mut buffer = [0; 32];
+    let n = hash.digest_into(&[b"a", b"bc"], &mut buffer)?;
+    assert_eq!(digest, &buffer[..n]);
+    Ok(())
+}
 ```
 
-## Licensing
+Use `tpm_make_name` for an object's public area. It prefixes the digest
+with the identifier of the hash algorithm in the public area. A digest
+alone is not the object's Name.
 
-The `tpm2-crypto` library is licensed under the permissive `MIT OR Apache-2.0`
-license to allow for wide adoption.
+[API documentation](https://docs.rs/tpm2-crypto) · `MIT OR Apache-2.0`

@@ -1,44 +1,38 @@
-# TPM 2.0 virtual context cache
+# tpm2-device
 
-`tpm2-device` is a Rust library for accessing TPM device files.
+`tpm2-device` sends TPM 2.0 commands and reads their responses. `TpmDevice`
+uses a `TpmTransport` for I/O. On Linux, `TpmPosixDevice` opens a device file.
 
-## Semantic versions
+## Usage
 
-- Major versions contain API or ABI breaks.
-- Minor versions contain non-exhaustive additive changes.
-- Patch versions contain only bug fixes.
+Read the algorithms reported by the TPM through the Linux resource manager:
 
-## Submitting patches
+```rust
+use tpm2_device::{TpmDevice, TpmDeviceError, TpmPosixDevice};
 
-Contributions can be submitted as merge requests.
-
-Commit messages should follow simple kernel alike format. Write a clear summary
-of the change to the long description. NOTE: conventional commit messages have
-been abandoned despite used in the early development.
-
-## Mailing List
-
-For broader discussions there is a mailing list.
-
-The list can be subscribed by sending an empty message to
-`tpm-protocol+subscribe@lists.linux.dev`, Unsubscribing follows the same exact
-pattern except that the subaddress is `+unsubscribe`.
-
-Emails must be in `text/plain` (instead of e.g., `text/html`) .
-
-## Documenting errors
-
-The following snippet demonstrates the recommended pattern for documenting
-the return values on error:
-
-```
-/// # Errors
-///
-/// Returns [`<variant's unqualified name>`](<variant's unqualified name>)
-/// Returns ...
+fn main() -> Result<(), TpmDeviceError> {
+    let transport = TpmPosixDevice::builder().with_path("/dev/tpmrm0").build()?;
+    let mut device = TpmDevice::new(Box::new(transport));
+    for property in device.fetch_algorithm_properties()? {
+        println!("{property:?}");
+    }
+    Ok(())
+}
 ```
 
-## Licensing
+`transmit` returns a view into the device's response buffer. Unmarshal the
+body before sending another command if you need to keep the result.
 
-The `tpm2-device` library is licensed under the permissive `MIT OR Apache-2.0`
-license to allow for wide adoption.
+## Authorization
+
+Use `transmit_authorized` with `TpmPassword` or `TpmPolicySession`. For an
+HMAC session, pass `TpmHmacSession` and `TpmHmacAuth` to
+`transmit_authorized_with`. Supply the authorization value and the object
+and NV Names in command handle order, including repeated Names.
+
+The HMAC session is unbound and unsalted. It authenticates the command and
+response but does not encrypt parameters. The device updates the session
+nonce only after verifying the response. Call `TpmSession::flush` when you
+finish using a session.
+
+[API documentation](https://docs.rs/tpm2-device) · `MIT OR Apache-2.0`

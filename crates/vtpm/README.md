@@ -1,42 +1,34 @@
-# TPM 2.0 virtual context cache
+# tpm2-vtpm
 
-`tpm2-vtpm` is a Rust library for caching saved context blobs.
+`tpm2-vtpm` stores saved TPM 2.0 contexts in a directory. It assigns virtual
+handles so that separate invocations of a program can refer to the same
+object. It does not emulate a TPM or execute commands.
 
-## Semantic versions
+## Usage
 
-- Major versions contain API or ABI breaks.
-- Minor versions contain non-exhaustive additive changes.
-- Patch versions contain only bug fixes.
+Open a cache without supplying any persistent handles and list its entries:
 
-## Submitting patches
+```rust
+use std::collections::HashMap;
+use std::path::Path;
+use tpm2_vtpm::{VtpmCache, VtpmError};
 
-Contributions can be submitted as merge requests.
+fn list(directory: &Path) -> Result<(), VtpmError> {
+    let cache = VtpmCache::new(directory, HashMap::new())?;
+    for (handle, _) in cache.key_iter() {
+        println!("{handle:08x}");
+    }
+    Ok(())
+}
+```
 
-Commit messages should follow simple kernel alike format. Write a clear summary
-of the change to the long description. NOTE: conventional commit messages have
-been abandoned despite used in the early development.
+If the TPM has persistent objects, pass their handles indexed by Name to
+`VtpmCache::new`. For a transient object, save its context on the TPM and
+pass the result to `save_transient`. Call `flush` to check for write errors
+before dropping the cache.
 
-## Mailing List
+To use a saved object, look it up with `find_by_handle` or `find_by_name`
+and load its context on the same TPM. Use the handle returned by the TPM
+for subsequent commands. A saved context may no longer load after a reset.
 
-For broader discussions there is a mailing list.
-
-The list can be subscribed by sending an empty message to
-`tpm-protocol+subscribe@lists.linux.dev`, Unsubscribing follows the same exact
-pattern except that the subaddress is `+unsubscribe`.
-
-Emails must be in `text/plain` (instead of e.g., `text/html`) .
-
-## Documenting errors
-
-The following snippet demonstrates the recommended pattern for documenting
-the return values on error:
-
-    /// # Errors
-    ///
-    /// Returns [`<variant's unqualified name>`](<variant's unqualified name>)
-    /// Returns ...
-
-## Licensing
-
-The `tpm2-vtpm` library is licensed under the permissive `MIT OR Apache-2.0`
-license to allow for wide adoption.
+[API documentation](https://docs.rs/tpm2-vtpm) · `MIT OR Apache-2.0`
