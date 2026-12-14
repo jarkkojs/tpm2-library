@@ -129,6 +129,12 @@ macro_rules! tpm_struct {
             }
         }
 
+        impl AsRef<[$crate::basic::TpmHandle]> for $name {
+            fn as_ref(&self) -> &[$crate::basic::TpmHandle] {
+                &self.handles
+            }
+        }
+
         impl $crate::TpmSized for $name {
             const SIZE: usize = (Self::HANDLES * <$crate::basic::TpmHandle>::SIZE) $(+ <$param_type>::SIZE)*;
             fn len(&self) -> usize {

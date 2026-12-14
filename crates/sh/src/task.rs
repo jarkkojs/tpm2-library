@@ -12,15 +12,18 @@ use crate::{command::common::fetch_device_names, error::device_err, handle::hand
 
 use anyhow::{Result, anyhow};
 use tpm2_crypto::tpm_make_name;
-use tpm2_device::{TpmDevice, TpmDeviceError, TpmPassword, TpmPolicySession, TpmSession};
+use tpm2_device::{
+    TpmDevice, TpmDeviceError, TpmHmacAuth, TpmHmacSession, TpmPassword, TpmPolicySession,
+    TpmSession,
+};
 use tpm2_protocol::{
     TpmUnmarshal, TpmWriter,
     basic::{TpmHandle, TpmInt32, TpmUint32},
     constant::TPM_MAX_COMMAND_SIZE,
     data::{
-        Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce, Tpm2bNvPublic,
-        Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmCc, TpmHt, TpmRcBase, TpmRh, TpmSt, TpmsContext,
-        TpmtPublic, TpmtSymDefObject,
+        Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce,
+        Tpm2bNvPublic, Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmCc, TpmHt, TpmRcBase, TpmRh, TpmSt,
+        TpmsContext, TpmtPublic, TpmtSymDefObject,
     },
     frame::{
         TpmAuthCommands, TpmCommand as TpmCommandFrame, TpmCommandValue as TpmCommand,
@@ -41,6 +44,7 @@ pub trait TaskStateProgress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Auth {
     Password(Vec<u8>),
+    Hmac(Tpm2bAuth),
     Policy(TpmHandle),
 }
 
@@ -55,6 +59,8 @@ pub struct TaskState<'a> {
     /// The vTPM cache. When `None`, transient handles are physical handles.
     pub cache: Option<VtpmCache<'a>>,
     pub progress: Option<Box<dyn TaskStateProgress>>,
+    hmac: Option<TpmHmacSession>,
+    names: HashMap<TpmHandle, Tpm2bName>,
     /// Temporary policy sessions indexed by their virtual handle.
     pub sessions: HashMap<TpmHandle, TpmPolicySession>,
     /// Loaded virtual handles. Handles contained are a subset of
@@ -89,6 +95,8 @@ impl<'a> TaskState<'a> {
             cache,
             progress,
             sessions: HashMap::new(),
+            hmac: None,
+            names: HashMap::new(),
             virt_handles: HashMap::new(),
             phys_handles: HashSet::new(),
             auth_map,
@@ -170,6 +178,7 @@ impl<'a> TaskState<'a> {
     /// Removes a handle from the live handle tracking list.
     pub fn untrack(&mut self, handle: TpmHandle) {
         self.phys_handles.remove(&handle);
+        self.names.remove(&handle);
         self.virt_handles.retain(|_, v| *v != handle);
     }
 
@@ -378,7 +387,7 @@ impl<'a> TaskState<'a> {
     ///
     /// Returns an error if a referenced session handle is missing, building an
     /// auth session fails, or the TPM transmission fails.
-    pub fn execute<'device, C: TpmFrame>(
+    pub fn execute<'device, C: TpmFrame + AsRef<[TpmHandle]>>(
         &mut self,
         device: &'device mut TpmDevice,
         command: &C,
@@ -398,6 +407,7 @@ impl<'a> TaskState<'a> {
                         .transmit_authorized(command, session)
                         .map_err(device_err)
                 }),
+            Some(Auth::Hmac(value)) => self.execute_hmac(device, command, value),
             Some(Auth::Password(password)) => device
                 .transmit_authorized(command, &mut TpmPassword(password))
                 .map_err(device_err),
@@ -409,6 +419,53 @@ impl<'a> TaskState<'a> {
         }
 
         result
+    }
+
+    fn execute_hmac<'device>(
+        &mut self,
+        device: &'device mut TpmDevice,
+        command: &(impl TpmFrame + AsRef<[TpmHandle]>),
+        auth_value: &Tpm2bAuth,
+    ) -> Result<&'device TpmResponse> {
+        let mut names = Vec::new();
+        for &handle in command.as_ref() {
+            if let Some(name) = self.names.get(&handle) {
+                names.push(*name);
+            } else if matches!(
+                handle_type(handle.value()),
+                Some(TpmHt::Transient | TpmHt::Persistent)
+            ) {
+                let (public, name) = device.read_public(handle).map_err(device_err)?;
+                self.remember_object_name(handle, &public, name)?;
+                names.push(name);
+            }
+        }
+        let session = match &mut self.hmac {
+            Some(session) => session,
+            None => self
+                .hmac
+                .insert(TpmHmacSession::builder().open(device).map_err(device_err)?),
+        };
+        let input = TpmHmacAuth {
+            auth_value,
+            names: &names,
+        };
+        device
+            .transmit_authorized_with(command, session, &input)
+            .map_err(device_err)
+    }
+
+    pub(crate) fn remember_object_name(
+        &mut self,
+        handle: TpmHandle,
+        public: &TpmtPublic,
+        name: Tpm2bName,
+    ) -> Result<()> {
+        if tpm_make_name(public)? != name {
+            return Err(anyhow!("object Name mismatch: {handle:08x}"));
+        }
+        self.names.insert(handle, name);
+        Ok(())
     }
 
     pub(crate) fn read_nv_public(
@@ -423,6 +480,7 @@ impl<'a> TaskState<'a> {
         if public.nv_public.nv_index != handle {
             return Err(anyhow!("NV index mismatch: {handle:08x}"));
         }
+        self.names.insert(handle, public.nv_name);
         Ok(public.nv_public)
     }
 
@@ -453,6 +511,7 @@ impl<'a> TaskState<'a> {
 
         let resp = self.execute(device, &cmd, Some(&auth))?;
         resp.unmarshal::<TpmEvictControlResponse>()?;
+        self.names.remove(&persistent_handle);
         Ok(())
     }
 
@@ -590,6 +649,7 @@ impl<'a> TaskState<'a> {
         handle: TpmHandle,
     ) -> Result<(TpmHandle, Vec<Box<dyn VtpmPolicyCommand>>, TpmAlgId)> {
         let phys_handle = self.load_key_by_handle(device, handle)?;
+        let hmac = matches!(self.auth_map.get(&handle), Some(Auth::Hmac(_)));
         if let Some(cache) = &self.cache
             && handle_type(handle.value()) == Some(TpmHt::Transient)
         {
@@ -597,9 +657,15 @@ impl<'a> TaskState<'a> {
             let key = cache
                 .find_by_handle(TpmUint32::new(vhandle))
                 .ok_or_else(|| anyhow!("handle not found: {vhandle:08x}"))?;
+            if hmac {
+                self.names.insert(phys_handle, tpm_make_name(key.public())?);
+            }
             Ok((phys_handle, key.policy().to_vec(), key.public().name_alg))
         } else {
-            let (public, _) = device.read_public(phys_handle).map_err(device_err)?;
+            let (public, name) = device.read_public(phys_handle).map_err(device_err)?;
+            if hmac {
+                self.remember_object_name(phys_handle, &public, name)?;
+            }
             Ok((phys_handle, Vec::new(), public.name_alg))
         }
     }
@@ -647,6 +713,7 @@ impl<'a> TaskState<'a> {
             (hint, Auth::default())
         } else {
             let handle = self.load_key_by_name(device, &name)?;
+            self.names.insert(handle, name);
             let vhandle = self
                 .cache
                 .as_ref()
@@ -678,6 +745,11 @@ impl Drop for TaskState<'_> {
                 if let Err(err) = dev.flush_context(handle) {
                     log::error!("{handle}: {err}");
                 }
+            }
+            if let Some(session) = &self.hmac
+                && let Err(e) = session.flush(&mut dev)
+            {
+                log::error!("{:08x}: {e}", session.handle());
             }
             for session in self.sessions.values() {
                 if let Err(e) = session.flush(&mut dev) {

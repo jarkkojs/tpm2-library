@@ -42,7 +42,7 @@ fn parse_handle_target(s: &str) -> Result<TpmHandle, String> {
     }
 }
 
-/// Parses an authentication entry in the format `<handle>:<value>`.
+/// Parses `<handle>:<hex>` or `<handle>:hmac:<hex>`.
 ///
 /// # Errors
 ///
@@ -51,15 +51,21 @@ fn parse_handle_target(s: &str) -> Result<TpmHandle, String> {
 pub fn parse_auth(s: &str) -> Result<(TpmHandle, Auth), String> {
     let (handle_str, auth_str) = s
         .split_once(':')
-        .ok_or_else(|| "format must be <handle>:<value>".to_string())?;
+        .ok_or_else(|| "expected <handle>:<hex> or <handle>:hmac:<hex>".to_string())?;
 
     let handle_str = handle_str.trim();
     let auth_str = auth_str.trim();
 
     let handle = parse_handle_target(handle_str)?;
-    let auth = hex::decode(auth_str)
-        .map(Auth::Password)
-        .map_err(|e| e.to_string())?;
+    let auth = if let Some(hex) = auth_str.strip_prefix("hmac:") {
+        let value = parse_password(Some(hex)).map_err(|e| e.to_string())?;
+        if value.as_ref().iter().all(|&byte| byte == 0) {
+            return Err("HMAC requires a nonzero authorization value".to_string());
+        }
+        Auth::Hmac(value)
+    } else {
+        Auth::Password(hex::decode(auth_str).map_err(|e| e.to_string())?)
+    };
 
     Ok((handle, auth))
 }
@@ -78,7 +84,7 @@ pub fn build_auth_map(auth_entries: &[(TpmHandle, Auth)]) -> Result<HashMap<TpmH
             if s.trim().is_empty() {
                 continue;
             }
-            let (handle, auth) = parse_auth(s).map_err(|e| anyhow!("invalid input: {s}: {e}"))?;
+            let (handle, auth) = parse_auth(s).map_err(|e| anyhow!("invalid TPM2SH_AUTH: {e}"))?;
             map.insert(handle, auth);
         }
     }

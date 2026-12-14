@@ -42,7 +42,7 @@ pub trait Task {
     }
 }
 
-/// Authentication entries parsed from one `--auth` argument.
+/// Authorization entries parsed from one `--auth` argument.
 #[derive(Debug, Clone)]
 pub struct AuthEntries(pub Vec<(TpmHandle, Auth)>);
 
@@ -55,7 +55,7 @@ fn parse_auth_entries(s: &str) -> Result<AuthEntries, String> {
 
     let entries = entries?;
     if entries.is_empty() {
-        Err("format must be <handle>:<value>".to_string())
+        Err("expected <handle>:<hex> or <handle>:hmac:<hex>".to_string())
     } else {
         Ok(AuthEntries(entries))
     }
@@ -77,7 +77,7 @@ pub struct TopLevel {
     #[argh(option)]
     pub vtpm: Option<PathBuf>,
 
-    /// list of authentication values in the format '<handle>:<hex string>'
+    /// authorization entries: handle:hex or handle:hmac:hex
     #[argh(option, short = 'A', long = "auth", from_str_fn(parse_auth_entries))]
     pub auth: Vec<AuthEntries>,
 
@@ -91,7 +91,7 @@ pub struct TopLevel {
 }
 
 impl TopLevel {
-    /// Returns flattened authentication entries.
+    /// Returns flattened authorization entries.
     #[must_use]
     pub fn auth_entries(&self) -> Vec<(TpmHandle, Auth)> {
         self.auth

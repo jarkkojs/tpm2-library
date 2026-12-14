@@ -277,7 +277,9 @@ impl Journal {
 fn evict(device: &mut TpmDevice, task: &mut TaskState, handle: u32, name: &[u8]) -> Result<()> {
     let persistent = TpmUint32::new(handle);
     match device.read_public(persistent) {
-        Ok((_, current)) if current.as_ref() == name => {}
+        Ok((public, current)) if current.as_ref() == name => {
+            task.remember_object_name(persistent, &public, current)?;
+        }
         Ok(_) => bail!("replaced by another object, left in place"),
         Err(TpmDeviceError::TpmRc(rc)) if rc.base() == TpmRcBase::Handle => return Ok(()),
         Err(error) => return Err(device_err(error)),
