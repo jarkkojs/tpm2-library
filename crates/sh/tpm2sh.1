@@ -203,6 +203,27 @@ Quote patterns to prevent shell expansion.
 This command can remove persistent objects even with a cache in use.
 .SS Measurements
 .TP
+.B extend \fR[\fB\-\-data\fI hex\fR] \fIbank\fB:\fIindex
+Extend one PCR in the selected bank with a precomputed digest.
+For example,
+.B sha256:11
+requires exactly 32 bytes and leaves other banks unchanged.
+For authorization, use the PCR handle, for example
+.B 0000000b
+for PCR 11.
+.TP
+.B extend \fR[\fB\-\-data\fI hex\fR] \fInvindex
+Extend an existing NV extend index with the input bytes in one operation.
+The TPM hashes the old value followed by the input using the index's
+Name algorithm.
+Among permitted write handles, prefer one with supplied authorization.
+The order is index, owner, then platform.
+.IP
+Both forms read binary input verbatim and print nothing on success.
+.B \-\-data
+supplies hexadecimal input instead and cannot be combined with
+.BR \-I .
+.TP
 .BI "pcr\-event " index
 Extend platform configuration register (PCR)
 .I index
@@ -217,6 +238,7 @@ Place these options after the command.
 .TP
 .BI "\-I, \-\-input " file
 Read input for
+.BR extend ,
 .BR import ,
 .BR load ,
 .BR pcr\-event ,
@@ -225,7 +247,9 @@ or
 from
 .I file
 instead of standard input.
-Leading and trailing whitespace is removed from valid UTF-8 standard input.
+Except for
+.BR extend ,
+leading and trailing whitespace is removed from valid UTF-8 standard input.
 Use a file to preserve the input byte for byte.
 .TP
 .BI "\-O, \-\-output " file

@@ -50,6 +50,25 @@ protect the confidentiality of parameters, including the new authorization
 value during `seal` or the data returned by `unseal`.
 Use `unseal -O file` to write the original bytes instead of hexadecimal text.
 
+## Extend a PCR or an NV index
+
+`extend` takes a precomputed digest for a single PCR bank. `pcr-event` takes
+an event and lets the TPM hash it for each active bank. For an NV extend
+index, `extend` takes the data itself. The TPM uses the index's Name algorithm.
+
+These examples change TPM state. Use a test TPM. The second command assumes
+that `01000001` is an existing extend index with index writes enabled and
+that `auth` holds its hexadecimal authorization value.
+
+```sh
+tpm2sh extend sha256:16 -I digest.bin
+tpm2sh -A "01000001:hmac:$auth" extend 01000001 --data aabbcc
+```
+
+Without `-I` or `--data`, `extend` reads standard input byte for byte.
+For PCR authorization, use the eight-digit hexadecimal handle with `-A`;
+PCR 16 is `00000010`.
+
 ## Load a trusted key from either of two boot images
 
 The normal and recovery images can use one sealed volume key even if their
