@@ -5,9 +5,11 @@
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 
+mod hmac;
 #[cfg(unix)]
 mod posix;
 
+pub use hmac::TpmHmacAuth;
 #[cfg(unix)]
 pub use posix::{TpmPosixDevice, TpmPosixDeviceBuilder};
 
@@ -68,6 +70,10 @@ pub enum TpmDeviceError {
     /// A TPM frame header declares an out-of-range size.
     #[error("invalid frame size: {0}")]
     InvalidFrameSize(usize),
+
+    /// Command handles and the supplied object Names do not match.
+    #[error("invalid or missing object Names for {0}")]
+    InvalidNames(TpmCc),
 
     /// Bound or salted HMAC sessions need additional key material.
     #[error("HMAC authorization requires an unbound, unsalted session")]
@@ -1071,7 +1077,7 @@ impl TpmPolicySessionBuilder {
 }
 
 impl TpmHmacSessionBuilder {
-    /// Opens an unbound, unsalted HMAC session.
+    /// Opens an unbound, unsalted HMAC session for use with [`TpmHmacAuth`].
     ///
     /// # Errors
     /// Returns an error for binding or salt inputs, or if session creation fails.
