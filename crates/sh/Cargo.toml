@@ -37,3 +37,4 @@ tpm2-policy-language.workspace = true
 tpm2-protocol.workspace = true
 tpm2-tpmkey.workspace = true
 tpm2-vtpm.workspace = true
+zeroize.workspace = true

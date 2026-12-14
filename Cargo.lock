@@ -891,6 +891,7 @@ dependencies = [
  "tpm2-protocol",
  "tpm2-tpmkey",
  "tpm2-vtpm",
+ "zeroize",
 ]
 
 [[package]]

@@ -50,6 +50,29 @@ protect the confidentiality of parameters, including the new authorization
 value during `seal` or the data returned by `unseal`.
 Use `unseal -O file` to write the original bytes instead of hexadecimal text.
 
+## Read random bytes
+
+`random` prints two hexadecimal digits per byte. Use `-O` to write the bytes
+to a new file readable only by its owner. The command repeats short TPM reads
+until it has the requested number of bytes.
+
+```sh
+tpm2sh random 32
+tpm2sh random 32 -O seed.bin
+```
+
+By default, the bytes travel in cleartext between the TPM and the host.
+Use `--bind` to authenticate and encrypt the response. For example, if `auth`
+holds the owner hierarchy's existing nonzero authorization value in hex:
+
+```sh
+TPM2SH_AUTH="owner:hmac:$auth" tpm2sh random 32 --bind owner
+```
+
+Binding does not change the hierarchy's authorization value. Use a strong,
+random value: an unsalted session does not protect a weak password against
+offline guessing.
+
 ## Extend a PCR or an NV index
 
 `extend` takes a precomputed digest for a single PCR bank. `pcr-event` takes

@@ -231,6 +231,28 @@ with the input event and print the event digests.
 Specify the index in decimal or hexadecimal with a 0x prefix.
 .SS Other commands
 .TP
+.B random \fR[\fB\-\-bind\fI hierarchy\fR] \fIcount
+Read 1 to 65535 bytes from the TPM and print them in hexadecimal.
+Repeat short reads until the requested byte count is available.
+With
+.BR \-O ,
+write binary data to a new file with mode 0600, subject to the umask.
+.IP
+By default, the TPM returns the bytes in cleartext.
+.B \-\-bind
+binds an HMAC session to
+.BR owner ,
+.BR endorsement ,
+or
+.BR platform .
+Supply the hierarchy's existing nonzero authorization value in HMAC form with
+.B \-A
+or
+.BR TPM2SH_AUTH .
+The command verifies each response before decrypting the random bytes
+with AES-128-CFB.
+It does not retry without protection if binding fails.
+.TP
 .B reset\-lock
 Reset the dictionary attack lockout counter.
 .SH COMMAND OPTIONS
@@ -256,6 +278,7 @@ Use a file to preserve the input byte for byte.
 Write output from
 .BR create ,
 .BR import ,
+.BR random ,
 .BR seal ,
 or
 .B unseal
@@ -353,6 +376,11 @@ is absent.
 Default Linux TPM resource manager device.
 .SH NOTES
 HMAC sessions authenticate commands and responses.
+Only
+.B random \-\-bind
+encrypts response parameters.
+Use a strong random hierarchy authorization value for binding.
+An unsalted session does not protect a weak password against offline guessing.
 Other processes may be able to read authorization values in command-line
 arguments or the environment.
 .SH EXAMPLES
