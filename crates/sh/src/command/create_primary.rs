@@ -127,7 +127,7 @@ impl CreatePrimary {
 
         let auth = task_state.auth_for(TpmUint32::new(primary_handle as u32));
 
-        let resp = task_state.execute(device, &cmd, &[auth])?;
+        let resp = task_state.execute(device, &cmd, Some(&auth))?;
         let resp = resp.unmarshal::<TpmCreatePrimaryResponse>()?;
 
         let object_handle = resp.handles[0];

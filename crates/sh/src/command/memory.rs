@@ -3,11 +3,7 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
 use crate::{
-    cli::Task,
-    command::print_table,
-    error::device_err,
-    handle::handle_type,
-    task::{Auth, TaskState},
+    cli::Task, command::print_table, error::device_err, handle::handle_type, task::TaskState,
 };
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
@@ -21,13 +17,8 @@ use tpm2_device::{TpmDevice, TpmDeviceError, with_device};
 use tpm2_policy_language::TpmPolicyExpression;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
-    data::{
-        Tpm2bName, Tpm2bNvPublic, TpmAlgId, TpmHt, TpmPt, TpmRcBase, TpmRh, TpmaNv, TpmtPublic,
-    },
-    frame::{
-        TpmCommandValue as TpmCommand, TpmNvReadCommand, TpmNvReadPublicCommand,
-        TpmNvReadPublicResponse, TpmNvReadResponse,
-    },
+    data::{Tpm2bName, TpmAlgId, TpmHt, TpmPt, TpmRcBase, TpmRh, TpmaNv, TpmtPublic},
+    frame::{TpmCommandValue as TpmCommand, TpmNvReadCommand, TpmNvReadResponse},
 };
 use tpm2_vtpm::VtpmPolicyCommand;
 
@@ -412,19 +403,6 @@ impl Memory {
         }
     }
 
-    fn read_nv_public(
-        session: &mut TaskState,
-        device: &mut TpmDevice,
-        handle: u32,
-    ) -> Result<Tpm2bNvPublic> {
-        let nv_read_public_cmd = TpmNvReadPublicCommand {
-            handles: [handle.into()],
-        };
-        let resp = session.execute(device, &nv_read_public_cmd, &[])?;
-        let read_public_resp = resp.unmarshal::<TpmNvReadPublicResponse>()?;
-        Ok(read_public_resp.nv_public)
-    }
-
     fn read_nv_index(
         session: &mut TaskState,
         device: &mut TpmDevice,
@@ -433,7 +411,7 @@ impl Memory {
         let max_read_size = device
             .fetch_tpm_property(TpmPt::NvBufferMax)
             .map_err(device_err)?;
-        let nv_public = Self::read_nv_public(session, device, handle)?;
+        let nv_public = session.read_nv_public(device, handle.into())?;
         let data_size = nv_public.data_size.value() as usize;
 
         if data_size == 0 {
@@ -445,13 +423,7 @@ impl Memory {
         let flags_to_check = TpmaNv::AUTHREAD | TpmaNv::OWNERREAD | TpmaNv::PPREAD;
         let needs_auth = (nv_public.attributes.bits() & flags_to_check.bits()) != 0;
 
-        let auth = session.auth_for(TpmUint32::new(auth_handle_val));
-
-        let effective_auths: &[Auth] = if needs_auth {
-            std::slice::from_ref(&auth)
-        } else {
-            &[]
-        };
+        let auth = needs_auth.then(|| session.auth_for(TpmUint32::new(auth_handle_val)));
 
         let mut cert_bytes = Vec::with_capacity(data_size);
         let mut offset: usize = 0;
@@ -464,7 +436,7 @@ impl Memory {
                 handles: [auth_handle_val.into(), handle.into()],
             };
 
-            let resp = session.execute(device, &nv_read_cmd, effective_auths)?;
+            let resp = session.execute(device, &nv_read_cmd, auth.as_ref())?;
             let read_resp = resp.unmarshal::<TpmNvReadResponse>()?;
 
             let received_len = read_resp.data.len();

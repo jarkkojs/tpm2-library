@@ -11,28 +11,26 @@ use std::{
 use crate::{command::common::fetch_device_names, error::device_err, handle::handle_type};
 
 use anyhow::{Result, anyhow};
-use openssl::rand::rand_bytes;
-use tpm2_crypto::{TpmHash, tpm_make_name};
-use tpm2_device::{TpmDevice, TpmDeviceError, TpmPolicySession, TpmSession};
+use tpm2_crypto::tpm_make_name;
+use tpm2_device::{TpmDevice, TpmDeviceError, TpmPassword, TpmPolicySession, TpmSession};
 use tpm2_protocol::{
     TpmUnmarshal, TpmWriter,
     basic::{TpmHandle, TpmInt32, TpmUint32},
-    constant::{MAX_DIGEST_SIZE, MAX_SESSIONS, TPM_MAX_COMMAND_SIZE},
+    constant::TPM_MAX_COMMAND_SIZE,
     data::{
-        Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce,
-        Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmCc, TpmHt, TpmRcBase, TpmRh, TpmSt, TpmaSession,
-        TpmsAuthCommand, TpmsContext, TpmtPublic, TpmtSymDefObject,
+        Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce, Tpm2bNvPublic,
+        Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmCc, TpmHt, TpmRcBase, TpmRh, TpmSt, TpmsContext,
+        TpmtPublic, TpmtSymDefObject,
     },
     frame::{
         TpmAuthCommands, TpmCommand as TpmCommandFrame, TpmCommandValue as TpmCommand,
         TpmEvictControlCommand, TpmEvictControlResponse, TpmFrame, TpmImportCommand,
-        TpmImportResponse, TpmResponse,
+        TpmImportResponse, TpmNvReadPublicCommand, TpmNvReadPublicResponse, TpmPolicySecretCommand,
+        TpmPolicySecretResponse, TpmResponse,
     },
 };
 use tpm2_tpmkey::TpmKeyPolicyCommand;
 use tpm2_vtpm::{VtpmCache, VtpmPolicyCommand, VtpmPolicySecretCommand, vtpm_policy_command_from};
-
-type TpmCommandList = Vec<(TpmCommand, TpmAuthCommands)>;
 
 /// Interface for reporting progress of long-running TPM operations.
 pub trait TaskStateProgress {
@@ -43,7 +41,7 @@ pub trait TaskStateProgress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Auth {
     Password(Vec<u8>),
-    Session(u32),
+    Policy(TpmHandle),
 }
 
 impl Default for Auth {
@@ -57,7 +55,7 @@ pub struct TaskState<'a> {
     /// The vTPM cache. When `None`, transient handles are physical handles.
     pub cache: Option<VtpmCache<'a>>,
     pub progress: Option<Box<dyn TaskStateProgress>>,
-    /// Holds all temporary sessions, indexed by their virtual handle.
+    /// Temporary policy sessions indexed by their virtual handle.
     pub sessions: HashMap<TpmHandle, TpmPolicySession>,
     /// Loaded virtual handles. Handles contained are a subset of
     /// `phys_handles`.
@@ -96,8 +94,9 @@ impl<'a> TaskState<'a> {
             auth_map,
         };
 
-        let device_opt = state.device.clone();
-        if let Some(device_rc) = device_opt {
+        if state.cache.is_some()
+            && let Some(device_rc) = state.device.clone()
+        {
             let mut dev = device_rc.borrow_mut();
             state.validate_persistent_handles(&mut dev)?;
         }
@@ -235,27 +234,26 @@ impl<'a> TaskState<'a> {
             return Ok((phys_handle, name_alg, auth));
         }
 
-        if let Some(commands) = self.load_policy(device, &policy)?
-            && !commands.is_empty()
-        {
+        if !policy.is_empty() {
             let session = TpmPolicySession::builder()
                 .with_auth_hash(name_alg)
                 .open(device)
                 .map_err(device_err)?;
-            if let Err(e) = session.run(device, commands) {
-                let _ = session.flush(device);
-                return Err(device_err(e));
+            if let Err(e) = self.run_policy(device, &session, &policy) {
+                if let Err(err) = session.flush(device) {
+                    log::error!("{:08x}: {err}", session.handle());
+                }
+                return Err(e);
             }
             let vhandle = session.handle();
             self.sessions.insert(vhandle, session);
-            return Ok((phys_handle, name_alg, Auth::Session(vhandle.value())));
+            return Ok((phys_handle, name_alg, Auth::Policy(vhandle)));
         }
 
         Ok((phys_handle, name_alg, Auth::default()))
     }
 
-    /// Constructs a [`TpmKeyPolicy`](tpm2_tpmkey::TpmKeyPolicy) instance from
-    /// the given sequence of policy commands.
+    /// Converts policy commands to [`TpmKeyPolicyCommand`] entries for a key file.
     ///
     /// # Errors
     ///
@@ -288,7 +286,7 @@ impl<'a> TaskState<'a> {
         in_sym_seed: &Tpm2bEncryptedSecret,
         encryption_key: &Tpm2bData,
         symmetric_alg: &TpmtSymDefObject,
-        auth_list: &[Auth],
+        auth: &Auth,
     ) -> Result<Tpm2bPrivate> {
         let import_cmd = TpmImportCommand {
             encryption_key: *encryption_key,
@@ -299,7 +297,7 @@ impl<'a> TaskState<'a> {
             handles: [parent_handle.value().into()],
         };
 
-        let resp = self.execute(device, &import_cmd, auth_list)?;
+        let resp = self.execute(device, &import_cmd, Some(auth))?;
         let import_resp = resp.unmarshal::<TpmImportResponse>()?;
 
         Ok(import_resp.out_private)
@@ -374,7 +372,7 @@ impl<'a> TaskState<'a> {
         ))
     }
 
-    /// Executes a TPM command with full authorization session handling.
+    /// Executes a TPM command with an optional authorization.
     ///
     /// # Errors
     ///
@@ -384,53 +382,51 @@ impl<'a> TaskState<'a> {
         &mut self,
         device: &'device mut TpmDevice,
         command: &C,
-        auth_list: &[Auth],
+        auth: Option<&Auth>,
     ) -> Result<&'device TpmResponse> {
         if let Some(p) = &self.progress {
             p.start();
         }
 
-        let mut sessions = Vec::new();
-
-        for auth in auth_list {
-            let auth_cmd = match auth {
-                Auth::Session(vhandle) => {
-                    let session = self
-                        .sessions
-                        .get(&TpmUint32::new(*vhandle))
-                        .ok_or_else(|| anyhow!("handle not found: {vhandle:08x}"))?;
-                    let nonce_size = TpmHash::try_from(session.hash_alg())?.size();
-                    let mut nonce_bytes = vec![0; nonce_size];
-                    rand_bytes(&mut nonce_bytes)
-                        .map_err(|_| anyhow!("failed to generate nonce"))?;
-                    let nonce = Tpm2bNonce::try_from(nonce_bytes.as_slice()).map_err(|_| {
-                        anyhow!(
-                            "nonce of {nonce_size} bytes exceeds {MAX_DIGEST_SIZE} byte capacity"
-                        )
-                    })?;
-
-                    TpmsAuthCommand {
-                        session_handle: session.handle(),
-                        nonce,
-                        session_attributes: session.attributes(),
-                        hmac: Tpm2bAuth::default(),
-                    }
-                }
-                Auth::Password(password) => build_password_session(password)?,
-            };
-            sessions.push(auth_cmd);
-        }
-
-        let result = device.transmit(command, &sessions);
+        let result = match auth {
+            Some(Auth::Policy(vhandle)) => self
+                .sessions
+                .get_mut(vhandle)
+                .ok_or_else(|| anyhow!("handle not found: {vhandle:08x}"))
+                .and_then(|session| {
+                    device
+                        .transmit_authorized(command, session)
+                        .map_err(device_err)
+                }),
+            Some(Auth::Password(password)) => device
+                .transmit_authorized(command, &mut TpmPassword(password))
+                .map_err(device_err),
+            None => device.transmit(command, &[]).map_err(device_err),
+        };
 
         if let Some(p) = &self.progress {
             p.stop();
         }
 
-        result.map_err(device_err)
+        result
     }
 
-    /// Evicts a persistent object or makes a transient object persistent using `Session::execute`.
+    pub(crate) fn read_nv_public(
+        &mut self,
+        device: &mut TpmDevice,
+        handle: TpmHandle,
+    ) -> Result<Tpm2bNvPublic> {
+        let cmd = TpmNvReadPublicCommand { handles: [handle] };
+        let public = self
+            .execute(device, &cmd, None)?
+            .unmarshal::<TpmNvReadPublicResponse>()?;
+        if public.nv_public.nv_index != handle {
+            return Err(anyhow!("NV index mismatch: {handle:08x}"));
+        }
+        Ok(public.nv_public)
+    }
+
+    /// Evicts a persistent object or makes a transient object persistent.
     ///
     /// # Errors
     ///
@@ -455,7 +451,7 @@ impl<'a> TaskState<'a> {
             handles: [auth_handle, object_to_evict],
         };
 
-        let resp = self.execute(device, &cmd, &[auth])?;
+        let resp = self.execute(device, &cmd, Some(&auth))?;
         resp.unmarshal::<TpmEvictControlResponse>()?;
         Ok(())
     }
@@ -608,35 +604,30 @@ impl<'a> TaskState<'a> {
         }
     }
 
-    fn load_policy(
+    fn run_policy(
         &mut self,
         device: &mut TpmDevice,
+        session: &TpmPolicySession,
         policy: &[Box<dyn VtpmPolicyCommand>],
-    ) -> Result<Option<TpmCommandList>> {
-        if policy.is_empty() {
-            return Ok(None);
-        }
-
-        let mut commands = Vec::with_capacity(policy.len());
-
-        for vtpm_cmd in policy {
-            let (cmd, auth) = if vtpm_cmd.cc() == TpmCc::PolicySecret {
-                self.load_policy_secret(device, vtpm_cmd.as_ref())?
+    ) -> Result<()> {
+        for cmd in policy {
+            if cmd.cc() == TpmCc::PolicySecret {
+                self.run_policy_secret(device, session.handle(), cmd.as_ref())?;
             } else {
-                let tpm_cmd = vtpm_cmd.to_command()?;
-                (tpm_cmd, TpmAuthCommands::new())
-            };
-            commands.push((cmd, auth));
+                session
+                    .run(device, [(cmd.to_command()?, TpmAuthCommands::new())])
+                    .map_err(device_err)?;
+            }
         }
-
-        Ok(Some(commands))
+        Ok(())
     }
 
-    fn load_policy_secret(
+    fn run_policy_secret(
         &mut self,
         device: &mut TpmDevice,
+        session: TpmHandle,
         vtpm_cmd: &dyn VtpmPolicyCommand,
-    ) -> Result<(TpmCommand, TpmAuthCommands)> {
+    ) -> Result<()> {
         let body = vtpm_cmd.body();
         let (vtpm_secret_cmd, rest) = VtpmPolicySecretCommand::unmarshal(&body)?;
 
@@ -644,50 +635,36 @@ impl<'a> TaskState<'a> {
             return Err(anyhow!("malformed data"));
         }
 
-        let live_handle = if vtpm_secret_cmd.object_name.is_empty() {
-            log::warn!(
-                "PolicySecret uses handle hint {:08x} but has no object name. Policy may fail.",
-                vtpm_secret_cmd.object_handle_hint.value()
-            );
-            vtpm_secret_cmd.object_handle_hint
+        let name = vtpm_secret_cmd.object_name;
+        let (live_handle, auth) = if name.is_empty() {
+            let hint = vtpm_secret_cmd.object_handle_hint;
+            if self.auth_map.contains_key(&hint) {
+                return Err(anyhow!(
+                    "PolicySecret requires a Name for explicit authorization"
+                ));
+            }
+            log::warn!("PolicySecret uses handle hint {hint:08x} without an object Name");
+            (hint, Auth::default())
         } else {
-            self.load_key_by_name(device, &vtpm_secret_cmd.object_name)?
+            let handle = self.load_key_by_name(device, &name)?;
+            let vhandle = self
+                .cache
+                .as_ref()
+                .and_then(|cache| cache.find_by_name(&name))
+                .map_or(handle, tpm2_vtpm::VtpmKey::handle);
+            (handle, self.auth_for(vhandle))
         };
 
-        let tpm_cmd = TpmCommand::PolicySecret(tpm2_protocol::frame::TpmPolicySecretCommand {
+        let tpm_cmd = TpmPolicySecretCommand {
             nonce_tpm: Tpm2bNonce::default(),
             cp_hash_a: Tpm2bDigest::default(),
             policy_ref: vtpm_secret_cmd.policy_ref,
             expiration: TpmInt32::new(0),
-            handles: [live_handle, TpmUint32::new(0)],
-        });
-
-        let vhandle = if vtpm_secret_cmd.object_name.is_empty() {
-            None
-        } else if let Some(cache) = &self.cache {
-            cache
-                .find_by_name(&vtpm_secret_cmd.object_name)
-                .map(|k| TpmUint32::new(k.handle().value()))
-        } else {
-            Some(live_handle)
+            handles: [live_handle, session],
         };
-
-        let task_auth = vhandle
-            .and_then(|vhandle| self.auth_map.get(&vhandle))
-            .cloned()
-            .unwrap_or_default();
-
-        let auth_cmd = match task_auth {
-            Auth::Password(password) => build_password_session(&password)?,
-            Auth::Session(_) => return Err(anyhow!("invalid auth")),
-        };
-
-        let mut auths = TpmAuthCommands::new();
-        auths
-            .try_push(auth_cmd)
-            .map_err(|_| anyhow!("too many auth sessions (limit {MAX_SESSIONS})"))?;
-
-        Ok((tpm_cmd, auths))
+        self.execute(device, &tpm_cmd, Some(&auth))?
+            .unmarshal::<TpmPolicySecretResponse>()?;
+        Ok(())
     }
 }
 
@@ -712,20 +689,6 @@ impl Drop for TaskState<'_> {
             cache.teardown();
         }
     }
-}
-
-pub(crate) fn build_password_session(password: &[u8]) -> Result<TpmsAuthCommand> {
-    Ok(TpmsAuthCommand {
-        session_handle: (tpm2_protocol::data::TpmRh::Pw as u32).into(),
-        nonce: Tpm2bNonce::default(),
-        session_attributes: TpmaSession::empty(),
-        hmac: Tpm2bAuth::try_from(password).map_err(|_| {
-            anyhow!(
-                "password of {} bytes exceeds {MAX_DIGEST_SIZE} byte capacity",
-                password.len()
-            )
-        })?,
-    })
 }
 
 fn marshal_command_frame(command: &TpmCommand, auths: &TpmAuthCommands) -> Result<Vec<u8>> {

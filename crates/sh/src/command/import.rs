@@ -118,7 +118,7 @@ impl Task for Import {
                 parent_handle,
                 &der_bytes,
                 template,
-                &[auth],
+                &auth,
                 user_auth,
                 auth_policy,
                 object_attributes,
@@ -374,7 +374,7 @@ impl Import {
         duplicate: &Tpm2bPrivate,
         in_sym_seed: &Tpm2bEncryptedSecret,
         encryption_key: &Tpm2bData,
-        auths: &[Auth],
+        auth: &Auth,
         user_auth: Tpm2bAuth,
         policy_commands: Vec<(TpmCommand, TpmAuthCommands)>,
     ) -> Result<TpmKeyFile> {
@@ -390,7 +390,7 @@ impl Import {
                 in_sym_seed,
                 encryption_key,
                 &symmetric_alg,
-                auths,
+                auth,
             )?;
 
             TpmKeyFile::new()
@@ -426,7 +426,7 @@ impl Import {
         parent_handle: TpmHandle,
         der_bytes: &[u8],
         template: TpmPublicTemplate,
-        auths: &[Auth],
+        auth: &Auth,
         user_auth: Tpm2bAuth,
         auth_policy: Tpm2bDigest,
         object_attributes: TpmaObject,
@@ -471,7 +471,7 @@ impl Import {
             &duplicate,
             &in_sym_seed,
             &encryption_key,
-            auths,
+            auth,
             user_auth,
             policy_commands,
         )

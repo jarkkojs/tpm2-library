@@ -277,7 +277,7 @@ pub fn create_storage_primary(
         handles: [hierarchy_handle],
     };
     let auth = task_state.auth_for(hierarchy_handle);
-    let resp = task_state.execute(device, &cmd, &[auth])?;
+    let resp = task_state.execute(device, &cmd, Some(&auth))?;
     let [handle] = resp.unmarshal::<TpmCreatePrimaryResponse>()?.handles;
     task_state.track(device, handle)?;
     Ok(handle)

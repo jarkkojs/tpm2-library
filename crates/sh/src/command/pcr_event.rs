@@ -55,7 +55,7 @@ impl Task for PcrEvent {
 
             let auth = task_state.auth_for(self.pcr_index);
 
-            let resp = task_state.execute(device, &command, &[auth])?;
+            let resp = task_state.execute(device, &command, Some(&auth))?;
             let pcr_resp = resp.unmarshal::<TpmPcrEventResponse>()?;
 
             let clauses: Vec<String> = pcr_resp

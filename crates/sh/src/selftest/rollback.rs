@@ -7,7 +7,7 @@ use super::PCR;
 use crate::{
     error::device_err,
     pcr::read_all_pcrs,
-    task::{Auth, build_password_session},
+    task::{Auth, TaskState},
 };
 use anyhow::{Context, Result, anyhow, bail};
 use std::rc::Rc;
@@ -18,14 +18,9 @@ use std::{
 use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
-    data::{TpmHt, TpmRcBase, TpmRh, TpmsAuthCommand},
-    frame::{
-        TpmEvictControlCommand, TpmEvictControlResponse, TpmPcrResetCommand, TpmPcrResetResponse,
-    },
+    data::{TpmHt, TpmRcBase},
+    frame::{TpmPcrResetCommand, TpmPcrResetResponse},
 };
-
-/// The first persistent handle in the platform range.
-const PLATFORM_PERSISTENT: u32 = 0x8180_0000;
 
 fn borrow(device: &Rc<RefCell<TpmDevice>>) -> Result<RefMut<'_, TpmDevice>> {
     device
@@ -168,7 +163,9 @@ impl Journal {
     ) -> Result<()> {
         let mut errors = Vec::new();
         let pcr = self.pcr;
-        self.undo_case(device, auth, expected, &mut errors);
+        let mut task = TaskState::new(Some(device.clone()), None, None, auth.clone())?;
+        self.undo_case(device, &mut task, expected, &mut errors);
+        drop(task);
         Self::verify(device, expected, pcr, &mut errors);
         Self::finish(&errors)
     }
@@ -187,10 +184,11 @@ impl Journal {
     ) -> Result<()> {
         let mut errors = Vec::new();
         let pcr = self.pcr;
-        self.undo_case(device, auth, baseline, &mut errors);
+        let mut task = TaskState::new(Some(device.clone()), None, None, auth.clone())?;
+        self.undo_case(device, &mut task, baseline, &mut errors);
         match borrow(device) {
             Ok(mut device) => self.persistent.retain(|(handle, name)| {
-                match evict(&mut device, auth, *handle, name) {
+                match evict(&mut device, &mut task, *handle, name) {
                     Ok(()) => false,
                     Err(error) => {
                         errors.push(format!("persistent {handle:08x}: {error:#}"));
@@ -200,6 +198,7 @@ impl Journal {
             }),
             Err(error) => errors.push(format!("{error:#}")),
         }
+        drop(task);
         Self::verify(device, baseline, pcr, &mut errors);
         Self::finish(&errors)
     }
@@ -207,7 +206,7 @@ impl Journal {
     fn undo_case(
         &mut self,
         device: &Rc<RefCell<TpmDevice>>,
-        auth: &HashMap<TpmHandle, Auth>,
+        task: &mut TaskState,
         expected: &Snapshot,
         errors: &mut Vec<String>,
     ) {
@@ -246,7 +245,7 @@ impl Journal {
         }
 
         if self.pcr {
-            match reset_pcr(&mut device, auth) {
+            match reset_pcr(&mut device, task) {
                 Ok(()) => self.pcr = false,
                 Err(error) => errors.push(format!("PCR {PCR}: {error:#}")),
             }
@@ -274,21 +273,8 @@ impl Journal {
     }
 }
 
-fn password_session(auth: &HashMap<TpmHandle, Auth>, handle: TpmHandle) -> Result<TpmsAuthCommand> {
-    match auth.get(&handle) {
-        Some(Auth::Password(password)) => build_password_session(password),
-        Some(Auth::Session(_)) => bail!("{:08x}: session authorization", handle.value()),
-        None => build_password_session(&[]),
-    }
-}
-
 /// Evicts a persistent object, if it is still the journaled one.
-fn evict(
-    device: &mut TpmDevice,
-    auth: &HashMap<TpmHandle, Auth>,
-    handle: u32,
-    name: &[u8],
-) -> Result<()> {
+fn evict(device: &mut TpmDevice, task: &mut TaskState, handle: u32, name: &[u8]) -> Result<()> {
     let persistent = TpmUint32::new(handle);
     match device.read_public(persistent) {
         Ok((_, current)) if current.as_ref() == name => {}
@@ -296,29 +282,14 @@ fn evict(
         Err(TpmDeviceError::TpmRc(rc)) if rc.base() == TpmRcBase::Handle => return Ok(()),
         Err(error) => return Err(device_err(error)),
     }
-    let hierarchy = if handle >= PLATFORM_PERSISTENT {
-        TpmRh::Platform
-    } else {
-        TpmRh::Owner
-    };
-    let hierarchy = TpmUint32::new(hierarchy as u32);
-    let cmd = TpmEvictControlCommand {
-        persistent_handle: persistent,
-        handles: [hierarchy, persistent],
-    };
-    device
-        .transmit(&cmd, &[password_session(auth, hierarchy)?])
-        .map_err(device_err)?
-        .unmarshal::<TpmEvictControlResponse>()?;
-    Ok(())
+    task.evict_control(device, persistent, persistent)
 }
 
-fn reset_pcr(device: &mut TpmDevice, auth: &HashMap<TpmHandle, Auth>) -> Result<()> {
+fn reset_pcr(device: &mut TpmDevice, task: &mut TaskState) -> Result<()> {
     let pcr = TpmUint32::new(PCR);
     let cmd = TpmPcrResetCommand { handles: [pcr] };
-    device
-        .transmit(&cmd, &[password_session(auth, pcr)?])
-        .map_err(device_err)?
+    let auth = task.auth_for(pcr);
+    task.execute(device, &cmd, Some(&auth))?
         .unmarshal::<TpmPcrResetResponse>()?;
     Ok(())
 }

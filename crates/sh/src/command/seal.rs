@@ -199,7 +199,7 @@ impl Seal {
         let (create_cmd, policy_commands, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;
 
-        let resp = task_state.execute(device, &create_cmd, &[auth])?;
+        let resp = task_state.execute(device, &create_cmd, Some(&auth))?;
         let resp = resp.unmarshal::<TpmCreateResponse>()?;
 
         let policy = task_state.save_key_policy(device, policy_commands)?;

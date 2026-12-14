@@ -31,7 +31,7 @@ impl Task for ResetLock {
 
             let auth = task_state.auth_for(lock_handle);
 
-            let resp = task_state.execute(device, &command, &[auth])?;
+            let resp = task_state.execute(device, &command, Some(&auth))?;
             resp.unmarshal::<TpmDictionaryAttackLockResetResponse>()?;
             Ok(())
         })

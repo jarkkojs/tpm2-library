@@ -43,7 +43,7 @@ impl Task for Unseal {
                 handles: [item_handle],
             };
 
-            let resp = task_state.execute(device, &unseal_cmd, &[auth])?;
+            let resp = task_state.execute(device, &unseal_cmd, Some(&auth))?;
             let out_data = resp.unmarshal::<TpmUnsealResponse>()?.out_data;
 
             if let Some(path) = &self.output {

@@ -124,7 +124,7 @@ impl Task for Load {
                     &in_sym_seed,
                     &Tpm2bData::default(),
                     &TpmtSymDefObject::default(),
-                    std::slice::from_ref(&auth),
+                    &auth,
                 )?
             };
 
@@ -134,7 +134,7 @@ impl Task for Load {
                 parent_handle,
                 &object_private,
                 &public,
-                &[auth],
+                &auth,
             )?;
 
             let policy_blob = if tpm_key.policy().is_empty() {
@@ -321,7 +321,7 @@ impl Load {
         parent_handle: TpmHandle,
         in_private: &tpm2_protocol::data::Tpm2bPrivate,
         in_public: &Tpm2bPublic,
-        auths: &[Auth],
+        auth: &Auth,
     ) -> Result<(TpmHandle, Tpm2bPublic)> {
         let cmd = TpmLoadCommand {
             in_private: *in_private,
@@ -329,7 +329,7 @@ impl Load {
             handles: [parent_handle],
         };
 
-        let resp = task_state.execute(device, &cmd, auths)?;
+        let resp = task_state.execute(device, &cmd, Some(auth))?;
         let resp = resp.unmarshal::<TpmLoadResponse>()?;
 
         task_state.track(device, resp.handles[0])?;
