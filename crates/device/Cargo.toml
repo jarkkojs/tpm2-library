@@ -16,6 +16,7 @@ openssl.workspace = true
 thiserror.workspace = true
 tpm2-crypto.workspace = true
 tpm2-protocol.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", features = ["fs", "poll"] }

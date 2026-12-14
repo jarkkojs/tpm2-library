@@ -16,6 +16,7 @@
 mod hmac;
 #[cfg(unix)]
 mod posix;
+mod random;
 
 pub use hmac::TpmHmacAuth;
 #[cfg(unix)]
@@ -82,6 +83,14 @@ pub enum TpmDeviceError {
     /// Command handles and the supplied object Names do not match.
     #[error("invalid or missing object Names for {0}")]
     InvalidNames(TpmCc),
+
+    /// `TPM2_GetRandom` returned no bytes or more bytes than requested.
+    #[error("invalid random response: requested {requested} bytes, received {received}")]
+    InvalidRandomSize { requested: usize, received: usize },
+
+    /// The requested hierarchy cannot bind a random response session.
+    #[error("invalid random session hierarchy: {0:?}")]
+    InvalidRandomBinding(TpmRh),
 
     /// Bound or salted HMAC sessions need additional key material.
     #[error("HMAC authorization requires an unbound, unsalted session")]
@@ -324,7 +333,9 @@ impl TpmDevice {
 
         let response = TpmResponse::cast(&self.response).map_err(TpmDeviceError::Unmarshal)?;
         let outcome = TpmResponseView::cast(cc, response).map_err(TpmDeviceError::Unmarshal)?;
-        trace!("{} R: {}", cc, hex::encode(&self.response));
+        if cc != TpmCc::GetRandom {
+            trace!("{} R: {}", cc, hex::encode(&self.response));
+        }
         match outcome {
             TpmResponseOutcome::Dispatched(_) => Ok(response),
             TpmResponseOutcome::Rejected(rc) => Err(TpmDeviceError::TpmRc(rc)),

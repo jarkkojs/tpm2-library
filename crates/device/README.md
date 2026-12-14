@@ -35,4 +35,9 @@ response but does not encrypt parameters. The device updates the session
 nonce only after verifying the response. Call `TpmSession::flush` when you
 finish using a session.
 
+`TpmDevice::get_random` fills a byte slice across short TPM responses. Pass
+`None` for plain reads or a hierarchy and its nonzero authorization value for
+a bound HMAC session. The latter verifies each response before decrypting the
+random bytes with AES-128-CFB and flushes the session before returning.
+
 [API documentation](https://docs.rs/tpm2-device) · `MIT OR Apache-2.0`
