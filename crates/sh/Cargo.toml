@@ -2,7 +2,7 @@
 authors.workspace = true
 description = "TPM 2.0 command-line interface"
 edition.workspace = true
-license = "GPL-3.0-or-later"
+license = "GPL-2.0-or-later"
 name = "tpm2sh"
 readme = "README.md"
 repository.workspace = true

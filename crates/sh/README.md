@@ -34,4 +34,4 @@ the return values on error:
 
 ## Licensing
 
-`tpm2sh` is licensed under the `GPL-3.0-or-later` license.
+`tpm2sh` is licensed under the `GPL-2.0-or-later` license.

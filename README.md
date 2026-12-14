@@ -16,7 +16,7 @@ Crate names on crates.io stay `tpm2-*`. Sources live under `crates/`.
 | `tpm2-device`          | [`crates/device`](crates/device)                   | TPM device interface                              | MIT OR Apache-2.0 |
 | `tpm2-tpmkey`          | [`crates/tpmkey`](crates/tpmkey)                   | TPM 2.0 key ASN.1 reader/writer                   | MIT OR Apache-2.0 |
 | `tpm2-vtpm`            | [`crates/vtpm`](crates/vtpm)                       | Virtual TPM context cache                         | MIT OR Apache-2.0 |
-| `tpm2sh`               | [`crates/sh`](crates/sh)                           | Command-line interface for Linux TPM 2.0 devices  | GPL-3.0-or-later  |
+| `tpm2sh`               | [`crates/sh`](crates/sh)                           | Command-line interface for Linux TPM 2.0 devices  | GPL-2.0-or-later  |
 
 Internal crates depend on each other by path. All crates share one workspace version.
 
@@ -74,4 +74,4 @@ Emails must be in `text/plain`.
 
 ## Licensing
 
-Library crates are `MIT OR Apache-2.0`. `tpm2sh` is `GPL-3.0-or-later`. See the `LICENSE*` files in each crate directory.
+Library crates are `MIT OR Apache-2.0`. `tpm2sh` is `GPL-2.0-or-later`. See the `LICENSE*` files in each crate directory.
