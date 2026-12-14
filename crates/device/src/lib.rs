@@ -26,10 +26,10 @@ use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
     constant::{MAX_DIGEST_SIZE, MAX_HANDLES, TPM_MAX_COMMAND_SIZE},
     data::{
-        Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce, TpmAlgId, TpmCap, TpmCc, TpmEccCurve, TpmHt,
-        TpmPt, TpmRc, TpmRcBase, TpmRh, TpmSe, TpmSt, TpmaSession, TpmsAlgProperty,
-        TpmsAuthCommand, TpmsCapabilityData, TpmsContext, TpmsPcrSelect, TpmsPcrSelection,
-        TpmtPublic, TpmtSymDefObject, TpmuCapabilities,
+        Tpm2bAuth, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce, TpmAlgId, TpmCap, TpmCc,
+        TpmEccCurve, TpmHt, TpmPt, TpmRc, TpmRcBase, TpmRh, TpmSe, TpmSt, TpmaSession,
+        TpmsAlgProperty, TpmsAuthCommand, TpmsAuthResponse, TpmsCapabilityData, TpmsContext,
+        TpmsPcrSelect, TpmsPcrSelection, TpmtPublic, TpmtSymDefObject, TpmuCapabilities,
     },
     frame::{
         TpmAuthCommands, TpmCommandValue as TpmCommand, TpmContextLoadCommand,
@@ -56,6 +56,10 @@ pub enum TpmDeviceError {
     /// The operation was interrupted by the caller.
     #[error("interrupted")]
     Interrupted,
+
+    /// The TPM returned a missing, extra or inconsistent authorization.
+    #[error("invalid response authorization for {0}")]
+    InvalidAuthorization(TpmCc),
 
     /// An invalid command code was used.
     #[error("invalid command code: {0}")]
@@ -326,6 +330,35 @@ impl TpmDevice {
             TpmResponseOutcome::Dispatched(_) => Ok(response),
             TpmResponseOutcome::Rejected(rc) => Err(TpmDeviceError::TpmRc(rc)),
         }
+    }
+
+    /// Transmits a command with one authorization and checks its response.
+    ///
+    /// # Errors
+    /// Returns an error if preparation, transmission or response validation fails.
+    pub fn transmit_authorized<C: TpmFrame>(
+        &mut self,
+        command: &C,
+        authorization: &mut impl TpmAuthorization,
+    ) -> Result<&TpmResponse, TpmDeviceError> {
+        self.transmit_authorized_with(command, authorization, &())
+    }
+
+    /// Authorizes a command using borrowed, command-specific inputs.
+    ///
+    /// # Errors
+    /// Returns an error if preparation, transmission or response verification fails.
+    pub fn transmit_authorized_with<C: TpmFrame, A>(
+        &mut self,
+        command: &C,
+        authorization: &mut impl TpmAuthorization<A>,
+        input: &A,
+    ) -> Result<&TpmResponse, TpmDeviceError> {
+        let session = authorization.prepare(command, input)?;
+        let response = self.transmit(command, std::slice::from_ref(&session))?;
+        let reply = TpmAuthorizationResponse::new(command.cc(), response, &session.nonce)?;
+        authorization.finish(&reply, input)?;
+        Ok(response)
     }
 
     fn prepare_command<C: TpmFrame>(
@@ -804,6 +837,105 @@ impl TpmResponder {
     }
 }
 
+/// A successful command's response and the caller nonce used to authorize it.
+#[non_exhaustive]
+pub struct TpmAuthorizationResponse<'a> {
+    /// Original command code.
+    pub cc: TpmCc,
+    /// Wire parameters without handles, size field or authorization area.
+    pub parameters: &'a [u8],
+    /// Nonce sent with this command.
+    pub nonce_caller: &'a Tpm2bNonce,
+    /// The single response authorization.
+    pub auth: TpmsAuthResponse,
+}
+
+impl<'a> TpmAuthorizationResponse<'a> {
+    fn new(
+        cc: TpmCc,
+        response: &'a TpmResponse,
+        nonce_caller: &'a Tpm2bNonce,
+    ) -> Result<Self, TpmDeviceError> {
+        let (parameters, area) = response
+            .parameters_and_auth(cc)
+            .map_err(TpmDeviceError::Unmarshal)?;
+        if area.is_empty() {
+            return Err(TpmDeviceError::InvalidAuthorization(cc));
+        }
+        let (auth, rest) = TpmsAuthResponse::unmarshal(area).map_err(TpmDeviceError::Unmarshal)?;
+        if !rest.is_empty() {
+            return Err(TpmDeviceError::InvalidAuthorization(cc));
+        }
+        Ok(Self {
+            cc,
+            parameters,
+            nonce_caller,
+            auth,
+        })
+    }
+
+    fn check_session(&self, session: &impl TpmSession) -> Result<(), TpmDeviceError> {
+        if self.auth.nonce.is_empty()
+            || self.auth.nonce.len() != session.nonce_tpm().len()
+            || self.auth.session_attributes != session.attributes()
+        {
+            return Err(TpmDeviceError::InvalidAuthorization(self.cc));
+        }
+        Ok(())
+    }
+}
+
+/// Prepares a command authorization and processes its successful response.
+pub trait TpmAuthorization<A = ()> {
+    /// Builds the authorization for this command.
+    ///
+    /// # Errors
+    /// Returns an error if the authorization cannot be constructed.
+    fn prepare(
+        &mut self,
+        command: &impl TpmFrame,
+        input: &A,
+    ) -> Result<TpmsAuthCommand, TpmDeviceError>;
+
+    /// Checks the response before updating session state.
+    ///
+    /// # Errors
+    /// Returns an error if the authorization does not match the command.
+    fn finish(
+        &mut self,
+        response: &TpmAuthorizationResponse<'_>,
+        input: &A,
+    ) -> Result<(), TpmDeviceError>;
+}
+
+/// A borrowed password for `TPM_RS_PW` authorization.
+pub struct TpmPassword<'a>(pub &'a [u8]);
+
+impl TpmAuthorization for TpmPassword<'_> {
+    fn prepare(&mut self, _: &impl TpmFrame, (): &()) -> Result<TpmsAuthCommand, TpmDeviceError> {
+        Ok(TpmsAuthCommand {
+            session_handle: (TpmRh::Pw as u32).into(),
+            hmac: Tpm2bAuth::try_from(self.0).map_err(TpmDeviceError::Marshal)?,
+            ..Default::default()
+        })
+    }
+
+    fn finish(
+        &mut self,
+        response: &TpmAuthorizationResponse<'_>,
+        (): &(),
+    ) -> Result<(), TpmDeviceError> {
+        let auth = &response.auth;
+        if !auth.nonce.is_empty()
+            || !auth.hmac.is_empty()
+            || auth.session_attributes != TpmaSession::CONTINUE_SESSION
+        {
+            return Err(TpmDeviceError::InvalidAuthorization(response.cc));
+        }
+        Ok(())
+    }
+}
+
 /// Builder for a policy or trial session.
 pub type TpmPolicySessionBuilder = TpmSessionBuilder<TpmPolicySession>;
 
@@ -1040,6 +1172,30 @@ impl TpmSession for TpmPolicySession {
     }
 }
 
+impl TpmAuthorization for TpmPolicySession {
+    fn prepare(&mut self, _: &impl TpmFrame, (): &()) -> Result<TpmsAuthCommand, TpmDeviceError> {
+        Ok(TpmsAuthCommand {
+            session_handle: self.handle(),
+            nonce: TpmSessionState::generate_nonce(self.hash_alg())?,
+            session_attributes: self.attributes(),
+            hmac: Tpm2bAuth::default(),
+        })
+    }
+
+    fn finish(
+        &mut self,
+        response: &TpmAuthorizationResponse<'_>,
+        (): &(),
+    ) -> Result<(), TpmDeviceError> {
+        response.check_session(self)?;
+        if !response.auth.hmac.is_empty() {
+            return Err(TpmDeviceError::InvalidAuthorization(response.cc));
+        }
+        self.0.nonce_tpm = response.auth.nonce;
+        Ok(())
+    }
+}
+
 impl TpmPolicySession {
     /// Creates a builder for a policy or trial session.
     #[must_use]
@@ -1097,7 +1253,14 @@ impl TpmPolicySession {
                     return Err(TpmDeviceError::InvalidCc(command_body.cc()));
                 }
             }
-            device.transmit(&command_body, auth_sessions.as_ref())?;
+            let response = device.transmit(&command_body, &auth_sessions)?;
+            if let [auth] = &auth_sessions[..]
+                && auth.session_handle.value() == TpmRh::Pw as u32
+            {
+                let reply =
+                    TpmAuthorizationResponse::new(command_body.cc(), response, &auth.nonce)?;
+                TpmPassword(auth.hmac.as_ref()).finish(&reply, &())?;
+            }
         }
         Ok(())
     }
