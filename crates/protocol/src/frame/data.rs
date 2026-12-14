@@ -1157,7 +1157,7 @@ tpm_struct! {
     cc: TpmCc::LoadExternal,
     handles: 0,
     parameters: {
-        pub in_private: Tpm2bSensitive,
+        pub in_private: Option<Tpm2bSensitive>,
         pub in_public: Tpm2bPublic,
         pub hierarchy: TpmRh,
     }
