@@ -11,11 +11,12 @@ pub mod error;
 pub mod handle;
 pub mod io;
 pub mod pcr;
+#[cfg(feature = "selftest")]
 mod selftest;
 pub mod task;
 
 use crate::{
-    cli::{Command, Task, TopLevel},
+    cli::{Task, TopLevel},
     command::common::build_auth_map,
     error::device_err,
     task::{TaskState, TaskStateProgress},
@@ -150,7 +151,8 @@ fn execute_cli(cli: &TopLevel, vtpm_dir: Option<&Path>) -> Result<()> {
         .as_ref()
         .ok_or_else(|| anyhow!("invalid input: missing command"))?;
 
-    if let Command::Selftest(selftest) = command {
+    #[cfg(feature = "selftest")]
+    if let cli::Command::Selftest(selftest) = command {
         if vtpm_dir.is_some() {
             return Err(anyhow!(
                 "invalid input: selftest manages its own vTPM cache"

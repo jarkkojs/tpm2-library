@@ -13,6 +13,9 @@ version.workspace = true
 name = "tpm2sh"
 path = "src/main.rs"
 
+[features]
+selftest = ["dep:rand", "dep:tempfile"]
+
 [dependencies]
 anyhow = "1.0"
 argh = { version = "0.1", default-features = false, features = ["help"] }
@@ -24,10 +27,10 @@ libc = "0.2.177"
 log.workspace = true
 openssl.workspace = true
 pem.workspace = true
-rand = { version = "0.10", default-features = false }
+rand = { version = "0.10", default-features = false, optional = true }
 strum.workspace = true
 tabled = { version = "0.22", default-features = false, features = ["std", "derive", "ansi"] }
-tempfile = "3.10"
+tempfile = { version = "3.10", optional = true }
 tpm2-crypto.workspace = true
 tpm2-device.workspace = true
 tpm2-policy-language.workspace = true

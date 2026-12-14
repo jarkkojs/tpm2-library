@@ -43,7 +43,7 @@ command trace and the seed that replays it.
 
 To replay a seed, for example:
 
-    tpm2sh selftest --seed 0x1234 --cases 1
+    cargo run -p tpm2sh --features selftest -- selftest --seed 0x1234 --cases 1
     cargo test -p tpm2-protocol --test message --test return_code -- --seed 0x1234
 
 ## Versioning

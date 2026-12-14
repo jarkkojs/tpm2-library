@@ -116,6 +116,7 @@ pub enum Command {
     ReturnCode(ReturnCode),
     ResetLock(ResetLock),
     Seal(Seal),
+    #[cfg(feature = "selftest")]
     Selftest(crate::selftest::Selftest),
     Unseal(Unseal),
 }
@@ -135,6 +136,7 @@ impl Command {
             Self::ReturnCode(cmd) => cmd,
             Self::ResetLock(cmd) => cmd,
             Self::Seal(cmd) => cmd,
+            #[cfg(feature = "selftest")]
             Self::Selftest(_) => {
                 return Err(anyhow::anyhow!("invalid input: selftest cannot be nested"));
             }

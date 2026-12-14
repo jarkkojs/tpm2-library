@@ -30,11 +30,11 @@ $CARGO test -p tpm2-protocol --locked --test message --test return_code
 
 if [[ -n "${CI_SELFTEST:-}" ]]; then
 	printf '==> tpm2sh selftest on %s\n' "$CI_SELFTEST"
-	$CARGO run --locked -p tpm2sh -- -d "$CI_SELFTEST" selftest
+	$CARGO run --locked -p tpm2sh --features selftest -- -d "$CI_SELFTEST" selftest
 fi
 
 printf '==> cargo clippy\n'
-$CARGO clippy --workspace --all-targets --locked
+$CARGO clippy --workspace --all-targets --locked --features tpm2sh/selftest
 
 printf '==> cargo fmt --check\n'
 $CARGO fmt --check
