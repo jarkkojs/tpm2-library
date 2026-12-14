@@ -16,6 +16,7 @@ use openssl::{error::ErrorStack, rand::rand_bytes};
 use std::{
     cell::RefCell,
     io::{Read, Write},
+    marker::PhantomData,
     rc::Rc,
 };
 
@@ -63,6 +64,10 @@ pub enum TpmDeviceError {
     /// A TPM frame header declares an out-of-range size.
     #[error("invalid frame size: {0}")]
     InvalidFrameSize(usize),
+
+    /// Bound or salted HMAC sessions need additional key material.
+    #[error("HMAC authorization requires an unbound, unsalted session")]
+    UnsupportedHmacSession,
 
     /// An I/O error occurred when accessing the TPM device.
     #[error("I/O")]
@@ -799,106 +804,101 @@ impl TpmResponder {
     }
 }
 
-/// A builder for creating a TPM policy session.
-pub struct TpmPolicySessionBuilder {
+/// Builder for a policy or trial session.
+pub type TpmPolicySessionBuilder = TpmSessionBuilder<TpmPolicySession>;
+
+/// Builder for an HMAC session.
+pub type TpmHmacSessionBuilder = TpmSessionBuilder<TpmHmacSession>;
+
+/// Parameters shared by both kinds of authorization session.
+pub struct TpmSessionBuilder<S> {
     bind: TpmHandle,
     tpm_key: TpmHandle,
     nonce_caller: Option<Tpm2bNonce>,
     encrypted_salt: Option<Tpm2bEncryptedSecret>,
-    session_type: TpmSe,
+    session: PhantomData<fn() -> S>,
     symmetric: TpmtSymDefObject,
     auth_hash: TpmAlgId,
 }
 
-impl Default for TpmPolicySessionBuilder {
+impl<S> Default for TpmSessionBuilder<S> {
     fn default() -> Self {
         Self {
             bind: (TpmRh::Null as u32).into(),
             tpm_key: (TpmRh::Null as u32).into(),
             nonce_caller: None,
             encrypted_salt: None,
-            session_type: TpmSe::Policy,
+            session: PhantomData,
             symmetric: TpmtSymDefObject::default(),
             auth_hash: TpmAlgId::Sha256,
         }
     }
 }
 
-impl TpmPolicySessionBuilder {
+impl<S> TpmSessionBuilder<S> {
+    /// Creates a builder for an unbound, unsalted session using SHA-256.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Sets the entity to bind. Ordinary HMAC authorization requires no binding.
     #[must_use]
     pub fn with_bind(mut self, bind: TpmHandle) -> Self {
         self.bind = bind;
         self
     }
 
+    /// Sets the handle of the TPM key used to decrypt the salt.
     #[must_use]
     pub fn with_tpm_key(mut self, tpm_key: TpmHandle) -> Self {
         self.tpm_key = tpm_key;
         self
     }
 
+    /// Supplies the caller nonce instead of generating one when opening the session.
     #[must_use]
     pub fn with_nonce_caller(mut self, nonce: Tpm2bNonce) -> Self {
         self.nonce_caller = Some(nonce);
         self
     }
 
+    /// Supplies an encrypted salt. HMAC sessions must be unsalted.
     #[must_use]
     pub fn with_encrypted_salt(mut self, salt: Tpm2bEncryptedSecret) -> Self {
         self.encrypted_salt = Some(salt);
         self
     }
 
-    #[must_use]
-    pub fn with_session_type(mut self, session_type: TpmSe) -> Self {
-        self.session_type = session_type;
-        self
-    }
-
+    /// Sets the symmetric parameters sent to `TPM2_StartAuthSession`.
     #[must_use]
     pub fn with_symmetric(mut self, symmetric: TpmtSymDefObject) -> Self {
         self.symmetric = symmetric;
         self
     }
 
+    /// Sets the session hash algorithm.
     #[must_use]
     pub fn with_auth_hash(mut self, auth_hash: TpmAlgId) -> Self {
         self.auth_hash = auth_hash;
         self
     }
 
-    /// Opens the policy session on the provided device.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Openssl`](crate::TpmDeviceError::Openssl) when libcrypto fails.
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch) if
-    /// the TPM response is unexpected.
-    /// Returns [`Unmarshal`](crate::TpmDeviceError::Unmarshal) when unmarshal
-    /// operation on TPM protocol compliant data fails.
-    /// Returns [`Crypto`](crate::TpmDeviceError::Crypto) when the session hash
-    /// algorithm is not supported.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants depending
-    /// on function.
-    pub fn open(self, device: &mut TpmDevice) -> Result<TpmPolicySession, TpmDeviceError> {
+    fn start(
+        self,
+        device: &mut TpmDevice,
+        session_type: TpmSe,
+    ) -> Result<TpmSessionState, TpmDeviceError> {
         let nonce_caller = if let Some(nonce) = self.nonce_caller {
             nonce
         } else {
-            let digest_len = TpmHash::try_from(self.auth_hash)?.size();
-            let mut nonce_bytes = [0u8; MAX_DIGEST_SIZE];
-            rand_bytes(&mut nonce_bytes[..digest_len])?;
-            Tpm2bNonce::try_from(&nonce_bytes[..digest_len]).map_err(TpmDeviceError::Unmarshal)?
+            TpmSessionState::generate_nonce(self.auth_hash)?
         };
 
         let cmd = TpmStartAuthSessionCommand {
             nonce_caller,
             encrypted_salt: self.encrypted_salt.unwrap_or_default(),
-            session_type: self.session_type,
+            session_type,
             symmetric: self.symmetric,
             auth_hash: self.auth_hash,
             handles: [self.tpm_key, self.bind],
@@ -911,7 +911,7 @@ impl TpmPolicySessionBuilder {
         let [handle] = body.handles;
         let nonce_tpm = body.nonce_tpm;
 
-        Ok(TpmPolicySession {
+        Ok(TpmSessionState {
             handle,
             attributes: TpmaSession::CONTINUE_SESSION,
             hash_alg: self.auth_hash,
@@ -920,58 +920,142 @@ impl TpmPolicySessionBuilder {
     }
 }
 
-/// Represents an active TPM policy session.
+impl TpmPolicySessionBuilder {
+    /// Opens a policy session.
+    ///
+    /// # Errors
+    /// Returns an error if nonce generation or `TPM2_StartAuthSession` fails.
+    pub fn open(self, device: &mut TpmDevice) -> Result<TpmPolicySession, TpmDeviceError> {
+        self.start(device, TpmSe::Policy).map(TpmPolicySession)
+    }
+
+    /// Opens a trial session for computing a policy digest without authorization.
+    ///
+    /// # Errors
+    /// Returns an error if nonce generation or `TPM2_StartAuthSession` fails.
+    pub fn open_trial(self, device: &mut TpmDevice) -> Result<TpmPolicySession, TpmDeviceError> {
+        self.start(device, TpmSe::Trial).map(TpmPolicySession)
+    }
+}
+
+impl TpmHmacSessionBuilder {
+    /// Opens an unbound, unsalted HMAC session.
+    ///
+    /// # Errors
+    /// Returns an error for binding or salt inputs, or if session creation fails.
+    pub fn open(self, device: &mut TpmDevice) -> Result<TpmHmacSession, TpmDeviceError> {
+        if self.bind.value() != TpmRh::Null as u32
+            || self.tpm_key.value() != TpmRh::Null as u32
+            || self.encrypted_salt.is_some_and(|salt| !salt.is_empty())
+        {
+            return Err(TpmDeviceError::UnsupportedHmacSession);
+        }
+        self.start(device, TpmSe::Hmac).map(TpmHmacSession)
+    }
+}
+
+/// Shared state of an active authorization session.
 #[derive(Debug, Clone)]
-pub struct TpmPolicySession {
+pub struct TpmSessionState {
     handle: TpmHandle,
     attributes: TpmaSession,
     hash_alg: TpmAlgId,
     nonce_tpm: Tpm2bNonce,
 }
 
+impl TpmSessionState {
+    fn generate_nonce(hash_alg: TpmAlgId) -> Result<Tpm2bNonce, TpmDeviceError> {
+        let size = TpmHash::try_from(hash_alg)?.size();
+        let mut bytes = [0; MAX_DIGEST_SIZE];
+        rand_bytes(&mut bytes[..size])?;
+        Tpm2bNonce::try_from(&bytes[..size]).map_err(TpmDeviceError::Marshal)
+    }
+}
+
+/// Operations shared by policy and HMAC sessions.
+pub trait TpmSession {
+    /// Borrows the session state without transferring ownership of the handle.
+    fn state(&self) -> &TpmSessionState;
+
+    /// Returns the session handle.
+    #[must_use]
+    fn handle(&self) -> TpmHandle {
+        self.state().handle
+    }
+
+    /// Returns the session attributes.
+    #[must_use]
+    fn attributes(&self) -> TpmaSession {
+        self.state().attributes
+    }
+
+    /// Returns the hash algorithm used by the session.
+    #[must_use]
+    fn hash_alg(&self) -> TpmAlgId {
+        self.state().hash_alg
+    }
+
+    /// Returns the nonce generated by the TPM.
+    #[must_use]
+    fn nonce_tpm(&self) -> &Tpm2bNonce {
+        &self.state().nonce_tpm
+    }
+
+    /// Flushes the session context from the TPM.
+    ///
+    /// # Errors
+    /// Returns an error if `TPM2_FlushContext` fails.
+    fn flush(&self, device: &mut TpmDevice) -> Result<(), TpmDeviceError> {
+        device.flush_context(self.handle())
+    }
+}
+
+/// An active HMAC session.
+#[derive(Debug)]
+#[must_use = "flush the session when it is no longer needed"]
+pub struct TpmHmacSession(TpmSessionState);
+
+impl TpmSession for TpmHmacSession {
+    fn state(&self) -> &TpmSessionState {
+        &self.0
+    }
+}
+
+impl TpmHmacSession {
+    /// Creates a builder for an HMAC authorization session.
+    #[must_use]
+    pub fn builder() -> TpmHmacSessionBuilder {
+        TpmHmacSessionBuilder::new()
+    }
+}
+
+/// An active policy or trial session.
+#[derive(Debug, Clone)]
+#[must_use = "flush the session when it is no longer needed"]
+pub struct TpmPolicySession(TpmSessionState);
+
+impl TpmSession for TpmPolicySession {
+    fn state(&self) -> &TpmSessionState {
+        &self.0
+    }
+}
+
 impl TpmPolicySession {
-    /// Creates a new builder for `TpmPolicySession`.
+    /// Creates a builder for a policy or trial session.
     #[must_use]
     pub fn builder() -> TpmPolicySessionBuilder {
         TpmPolicySessionBuilder::new()
     }
 
-    /// Returns the session handle.
-    #[must_use]
-    pub fn handle(&self) -> TpmHandle {
-        self.handle
-    }
-
-    /// Returns the session attributes.
-    #[must_use]
-    pub fn attributes(&self) -> TpmaSession {
-        self.attributes
-    }
-
-    /// Returns the hash algorithm used by the session.
-    #[must_use]
-    pub fn hash_alg(&self) -> TpmAlgId {
-        self.hash_alg
-    }
-
-    /// Returns the nonce generated by the TPM.
-    #[must_use]
-    pub fn nonce_tpm(&self) -> &Tpm2bNonce {
-        &self.nonce_tpm
-    }
-
     /// Applies a list of policy commands to this session.
     ///
-    /// This method iterates through the provided commands, updates the first handle
-    /// of each command (or second for `PolicySecret`) to point to this session,
-    /// and transmits them to the device.
+    /// Sets the session handle before sending each command. The session is
+    /// the second handle for `PolicySecret` and the first for other commands.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidCc`](crate::TpmDeviceError::InvalidCc) when a command is not
-    /// a supported policy command.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Returns [`TpmDeviceError::InvalidCc`] for an unsupported command.
+    /// Propagates errors from [`TpmDevice::transmit`].
     pub fn run(
         &self,
         device: &mut TpmDevice,
@@ -982,7 +1066,7 @@ impl TpmPolicySession {
             // first handle (`sessionHandle`), the second handle for commands
             // with an entity (`authHandle`, `sessionHandle`), or the third
             // handle for commands with two preceding handles.
-            let session_handle = self.handle;
+            let session_handle = self.handle();
             match &mut command_body {
                 TpmCommand::PolicyPcr(cmd) => cmd.handles[0] = session_handle,
                 TpmCommand::PolicyOr(cmd) => cmd.handles[0] = session_handle,
@@ -1016,15 +1100,5 @@ impl TpmPolicySession {
             device.transmit(&command_body, auth_sessions.as_ref())?;
         }
         Ok(())
-    }
-
-    /// Flushes the session context from the TPM.
-    ///
-    /// # Errors
-    ///
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
-    pub fn flush(&self, device: &mut TpmDevice) -> Result<(), TpmDeviceError> {
-        device.flush_context(self.handle)
     }
 }

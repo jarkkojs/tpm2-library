@@ -13,7 +13,7 @@ use crate::{command::common::fetch_device_names, error::device_err, handle::hand
 use anyhow::{Result, anyhow};
 use openssl::rand::rand_bytes;
 use tpm2_crypto::{TpmHash, tpm_make_name};
-use tpm2_device::{TpmDevice, TpmDeviceError, TpmPolicySession};
+use tpm2_device::{TpmDevice, TpmDeviceError, TpmPolicySession, TpmSession};
 use tpm2_protocol::{
     TpmUnmarshal, TpmWriter,
     basic::{TpmHandle, TpmInt32, TpmUint32},
