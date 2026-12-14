@@ -2,6 +2,7 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
+mod policy;
 use crate::{
     cli::Task,
     command::common::{create_storage_primary, parent_hierarchy},
@@ -13,26 +14,19 @@ use crate::{
 use anyhow::{Context, Result, anyhow};
 use argh::FromArgs;
 use std::{ffi::CString, path::PathBuf};
-use tpm2_crypto::TpmHash;
 use tpm2_device::{TpmDevice, with_device};
 use tpm2_protocol::{
     TpmUnmarshal,
     basic::{TpmHandle, TpmUint32},
     data::{
-        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmCc, TpmHt,
-        TpmaObject, TpmtPublic, TpmtSymDefObject,
+        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmHt, TpmaObject,
+        TpmtSymDefObject,
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
-use tpm2_tpmkey::{TpmKeyFile, TpmKeyPolicyCommand, TpmKeyType};
+use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
 
-/// The number of policy commands accepted by the kernel.
-const KERNEL_POLICY_MAX_COMMANDS: usize = 8;
-/// The number of PCR banks accepted by the kernel in `TPM2_PolicyPCR`.
-const KERNEL_POLICY_MAX_PCR_BANKS: u32 = 16;
-/// The `sizeofSelect` accepted by the kernel in `TPM2_PolicyPCR`.
-const KERNEL_POLICY_MAX_PCR_SELECT: usize = 4;
 /// The `blobauth` length decoded from hex by the kernel.
 const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
 /// The longest `blobauth` passed verbatim to the kernel.
@@ -209,7 +203,7 @@ impl Load {
             }
             true
         } else {
-            kernel_policy_check(&public, tpm_key.policy())?
+            policy::KernelPolicy::check(&public, tpm_key.policy())?
         };
 
         let blobauth = match self.password.as_deref() {
@@ -335,96 +329,6 @@ impl Load {
         task_state.track(device, resp.handles[0])?;
         Ok((resp.handles[0], in_public.clone()))
     }
-}
-
-/// Checks an embedded policy against the kernel TPMKey policy contract.
-///
-/// The kernel accepts a bounded sequence of `TPM2_PolicyPCR`,
-/// `TPM2_PolicyAuthValue`, `TPM2_PolicyCommandCode`, `TPM2_PolicyLocality`,
-/// `TPM2_PolicyCounterTimer` and `TPM2_PolicyPassword`, and requires their
-/// SHA-256 digest to match the object's `authPolicy`.
-///
-/// Returns `true` if the policy authorizes with the object's `authValue`.
-fn kernel_policy_check(public: &TpmtPublic, policy: &[TpmKeyPolicyCommand]) -> Result<bool> {
-    if policy.len() > KERNEL_POLICY_MAX_COMMANDS {
-        return Err(anyhow!(
-            "kernel TPMKey policies are limited to {KERNEL_POLICY_MAX_COMMANDS} commands"
-        ));
-    }
-
-    if public.name_alg != TpmAlgId::Sha256 {
-        return Err(anyhow!(
-            "kernel TPMKey policies require a SHA-256 name algorithm"
-        ));
-    }
-
-    let hash = TpmHash::Sha256;
-    let mut digest = vec![0; hash.size()];
-    let mut uses_auth = false;
-
-    for command in policy {
-        let cc = command.cc();
-        let body = command.body().as_slice();
-        let malformed = || anyhow!("malformed {cc:?} in the embedded policy");
-        let (cc, args) = match cc {
-            TpmCc::PolicyPcr
-                if kernel_policy_pcr_digest(body)
-                    .is_some_and(|pcr_digest| pcr_digest.len() == hash.size()) =>
-            {
-                (cc, body.to_vec())
-            }
-            TpmCc::PolicyCommandCode if body.len() == size_of::<u32>() => (cc, body.to_vec()),
-            TpmCc::PolicyLocality if matches!(body, [locality] if *locality != 0) => {
-                (cc, body.to_vec())
-            }
-            TpmCc::PolicyCounterTimer if body.len() >= 2 * size_of::<u16>() => {
-                (cc, hash.digest(&[body])?)
-            }
-            TpmCc::PolicyAuthValue | TpmCc::PolicyPassword if body.is_empty() => {
-                // Both extend the policy digest with TPM_CC_PolicyAuthValue.
-                uses_auth = true;
-                (TpmCc::PolicyAuthValue, Vec::new())
-            }
-            TpmCc::PolicyPcr
-            | TpmCc::PolicyCommandCode
-            | TpmCc::PolicyLocality
-            | TpmCc::PolicyCounterTimer
-            | TpmCc::PolicyAuthValue
-            | TpmCc::PolicyPassword => return Err(malformed()),
-            _ => {
-                return Err(anyhow!("kernel TPMKey policies do not support {cc:?}"));
-            }
-        };
-        digest = hash.digest(&[&digest, &(cc as u32).to_be_bytes(), &args])?;
-    }
-
-    if digest.as_slice() != public.auth_policy.as_ref() {
-        return Err(anyhow!(
-            "embedded policy does not match the authPolicy of the sealed object"
-        ));
-    }
-
-    Ok(uses_auth)
-}
-
-/// Returns the `pcrDigest` of a `TPM2_PolicyPCR` body, encoded as
-/// `TPML_PCR_SELECTION || pcrDigest`, if the selection is within the kernel
-/// limits.
-fn kernel_policy_pcr_digest(body: &[u8]) -> Option<&[u8]> {
-    let (count, mut banks) = body.split_first_chunk::<4>()?;
-    let count = u32::from_be_bytes(*count);
-    if count == 0 || count > KERNEL_POLICY_MAX_PCR_BANKS {
-        return None;
-    }
-    for _ in 0..count {
-        let (_, rest) = banks.split_first_chunk::<2>()?;
-        let (&size, rest) = rest.split_first()?;
-        if usize::from(size) > KERNEL_POLICY_MAX_PCR_SELECT {
-            return None;
-        }
-        banks = rest.get(usize::from(size)..)?;
-    }
-    Some(banks)
 }
 
 /// Encodes an authorization value as the kernel `blobauth` option.

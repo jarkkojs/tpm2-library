@@ -151,6 +151,23 @@ The parent must be a persistent handle or a hierarchy.
 checks the embedded policy commands and digest before passing the key to
 the kernel.
 The kernel must support the policy in the file.
+The policy may contain up to 24 commands.
+The policy digest uses the object's Name algorithm (SHA-1, SHA-256,
+SHA-384, or SHA-512), independently of the selected PCR banks.
+.IP
+Each
+.B PolicyOR
+lists two to eight digests.
+An embedded group starts each branch with
+.B PolicyRestart
+and ends with
+.BR PolicyOR .
+Branches may contain PCR assertions, counter/timer assertions, and nested
+alternatives.
+Place common authorization and locality requirements after the group.
+A single path may also end in
+.B PolicyOR
+if its digest appears in the list.
 .IP
 Use
 .B \-\-password
@@ -345,7 +362,45 @@ The subshell removes the saved context and the key file on exit.
 )
 .EE
 .in
+.SS Use the same trusted key in a normal and a recovery image
+At disk unlock in the trusted recovery image, record a SHA-384 digest of
+the binary values of PCRs 7 and 11 in the SHA-256 bank:
+.P
+.in +4n
+.EX
+bank=/sys/class/tpm/tpm0/pcr\-sha256
+cat "$bank/7" "$bank/11" | xxd \-r \-p | sha384sum > recovery.sum
+.EE
+.in
+.P
+Transfer
+.I recovery.sum
+on trusted media to the normal image.
+At the same point in boot, seal the volume key for either set of measurements:
+.P
+.in +4n
+.EX
+recovery=$(cut \-d \[aq] \[aq] \-f1 recovery.sum)
+policy="pcr(sha256:7,11) or pcr(sha256:7,11:$recovery)"
+tpm2sh seal 40000001 sha384 \-I volume.key \e
+    \-\-policy "$policy" \-O dual.pem
+.EE
+.in
+.P
+Make
+.I dual.pem
+available to both images without changing the measured boot state.
+On a kernel with embedded policy and branch support, use the same command
+at disk unlock in either image:
+.P
+.in +4n
+.EX
+id=$(tpm2sh load 40000001 \-\-kernel volume \-I dual.pem)
+.EE
+.in
 .SH SEE ALSO
 .BR openssl (1),
+.BR sha384sum (1),
+.BR xxd (1),
 .BR add_key (2),
 .BR keyrings (7)

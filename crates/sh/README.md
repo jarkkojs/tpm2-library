@@ -50,6 +50,48 @@ protect the confidentiality of parameters, including the new authorization
 value during `seal` or the data returned by `unseal`.
 Use `unseal -O file` to write the original bytes instead of hexadecimal text.
 
+## Load a trusted key from either of two boot images
+
+The normal and recovery images can use one sealed volume key even if their
+PCR values differ. This example requires a TPM that supports SHA-384 and a
+kernel with embedded TPMKey policy and `PolicyOR` support. Keep a separate
+recovery method until you have tested both images.
+
+Boot the trusted recovery image. At the point where it would unlock the disk,
+record PCRs 7 and 11 from the SHA-256 bank. Hash their concatenated binary
+values, not the text printed by sysfs:
+
+```bash
+set -eo pipefail
+bank=/sys/class/tpm/tpm0/pcr-sha256
+cat "$bank/7" "$bank/11" | xxd -r -p | sha384sum > recovery.sum
+```
+
+Transfer `recovery.sum` on trusted media. In the normal image, at the same
+point in boot, seal the binary volume key in `volume.key`. The first branch
+uses the current PCR values. The second uses the saved digest. Both digests
+use the object's Name algorithm, SHA-384, independently of the PCR bank.
+
+```sh
+set -e
+recovery=$(cut -d ' ' -f1 recovery.sum)
+policy="pcr(sha256:7,11) or pcr(sha256:7,11:$recovery)"
+tpm2sh seal 40000001 sha384 -I volume.key --policy "$policy" -O dual.pem
+```
+
+Install `dual.pem` in both images without changing the measurements used by
+this policy. Do not include `volume.key`. At disk unlock, run the same command
+in each image:
+
+```sh
+id=$(tpm2sh load 40000001 --kernel volume -I dual.pem)
+```
+
+The kernel tries the recovery branch if the normal PCR assertion fails.
+On success, `id` is the serial number of the trusted key named `volume` in
+the user's keyring. Both images can use the same dm-crypt table. If neither
+branch matches, the kernel cannot unseal the key.
+
 ## License
 
 `GPL-2.0-or-later`. See [LICENSE](LICENSE).
