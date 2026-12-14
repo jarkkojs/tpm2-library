@@ -174,10 +174,10 @@ Use
 to supply the sealed object's authorization value as the kernel's
 .B blobauth
 option.
-The kernel accepts
-.B PolicyPassword
-only when built without
-.BR CONFIG_TCG_TPM2_HMAC .
+Use
+.B PolicyAuthValue
+for embedded authorization, not
+.BR PolicyPassword .
 Without
 .BR \-\-kernel ,
 .B load

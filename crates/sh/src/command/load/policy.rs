@@ -160,10 +160,9 @@ impl KernelPolicy {
                 let args = self.hash.digest(&[body])?;
                 Ok(self.hash.digest(&[previous, &code, &args])?)
             }
-            TpmCc::PolicyAuthValue | TpmCc::PolicyPassword => {
+            TpmCc::PolicyAuthValue => {
                 ensure!(body.is_empty(), malformed());
                 self.uses_auth = true;
-                let code = (TpmCc::PolicyAuthValue as u32).to_be_bytes();
                 Ok(self.hash.digest(&[previous, &code])?)
             }
             _ => bail!("kernel TPMKey policies do not support {cc:?}"),
