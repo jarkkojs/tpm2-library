@@ -19,7 +19,7 @@ use tpm2_protocol::{
     TpmUnmarshal,
     basic::{TpmHandle, TpmUint32},
     data::{
-        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmHt, TpmaObject,
+        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmHt, TpmaObject,
         TpmtSymDefObject,
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
@@ -76,12 +76,28 @@ impl Task for Load {
             .require_value()
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
 
+        let signer = policy::check_authority(&tpm_key)?;
         if let Some(name) = &self.kernel {
-            return self.load_kernel_key(&tpm_key, name, writer, TpmUint32::new(parent));
+            return self.load_kernel_key(
+                tpm_key,
+                name,
+                writer,
+                TpmUint32::new(parent),
+                signer.as_ref(),
+            );
         }
 
-        if tpm_key.auth_policy().is_some() {
-            return Err(anyhow!("authPolicy extension is not supported for loading"));
+        // The cache stores a flat sequence. Each signed path ends at its
+        // PolicyAuthorize; only the common suffix follows the last signature.
+        let mut policy_blob: Vec<Box<dyn VtpmPolicyCommand>> = Vec::new();
+        let paths = tpm_key
+            .auth_policy()
+            .iter()
+            .flatten()
+            .flat_map(tpm2_tpmkey::TpmKeyAuthPolicy::policy);
+        let common = tpm_key.policy().iter().skip(usize::from(signer.is_some()));
+        for cmd in paths.chain(common) {
+            policy_blob.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
         }
 
         let public = Self::parse_public(tpm_key.public())?;
@@ -131,25 +147,12 @@ impl Task for Load {
                 &auth,
             )?;
 
-            let policy_blob = if tpm_key.policy().is_empty() {
-                None
-            } else {
-                let mut policy_vec: Vec<Box<dyn VtpmPolicyCommand>> = Vec::new();
-                for cmd in tpm_key.policy() {
-                    if cmd.cc() == TpmCc::PolicyAuthorize {
-                        return Err(anyhow!("PolicyAuthorize is not supported for loading"));
-                    }
-                    policy_vec.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
-                }
-                Some(policy_vec)
-            };
-
             let vhandle = task_state.save_transient(
                 device,
                 object_handle,
                 &public.inner,
                 &parent_public.inner,
-                policy_blob.as_deref(),
+                (!policy_blob.is_empty()).then_some(policy_blob.as_slice()),
             )?;
 
             writeln!(writer, "{vhandle:08x}")?;
@@ -165,10 +168,11 @@ impl Task for Load {
 impl Load {
     fn load_kernel_key(
         &self,
-        tpm_key: &TpmKeyFile,
+        tpm_key: TpmKeyFile,
         name: &str,
         writer: &mut dyn std::io::Write,
         parent_handle: TpmHandle,
+        signer: Option<&tpm2_vtpm::VtpmPolicyAuthorizeCommand>,
     ) -> Result<()> {
         if tpm_key.kind() != TpmKeyType::SealedData {
             return Err(anyhow!("kernel trusted keys require sealed data"));
@@ -185,10 +189,6 @@ impl Load {
             return Err(anyhow!("kernel trusted keys do not support import secrets"));
         }
 
-        if tpm_key.auth_policy().is_some() {
-            return Err(anyhow!("kernel trusted keys do not support authPolicy"));
-        }
-
         if tpm_key.rsa_parent() {
             return Err(anyhow!("kernel trusted keys do not support RSA parents"));
         }
@@ -203,7 +203,7 @@ impl Load {
             }
             true
         } else {
-            policy::KernelPolicy::check(&public, tpm_key.policy())?
+            policy::KernelPolicy::check(&public, &tpm_key, signer)?
         };
 
         let blobauth = match self.password.as_deref() {
@@ -217,17 +217,12 @@ impl Load {
             None => String::new(),
         };
 
-        // Optional fields such as the description are not understood by
-        // older kernels. Keep only the fields the kernel consumes.
-        let trimmed_key = TpmKeyFile::new()
-            .with_kind(tpm_key.kind())
-            .with_empty_auth(tpm_key.empty_auth())
+        // Strip the optional description for older kernels, but preserve
+        // both policy sequences and the original sealed object.
+        let der = tpm_key
             .with_parent(parent_handle)
-            .with_policy(tpm_key.policy())
-            .with_public_bytes(tpm_key.public())?
-            .with_private_bytes(tpm_key.private())?;
-
-        let der = trimmed_key.to_der()?;
+            .with_description(String::new())
+            .to_der()?;
         let mut payload = format!("load {}", hex::encode(der));
         if !blobauth.is_empty() {
             payload.push_str(" blobauth=");

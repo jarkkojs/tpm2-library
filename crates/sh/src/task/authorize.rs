@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Jarkko Sakkinen
+
+use crate::error::device_err;
+use anyhow::{Context, Result, bail, ensure};
+use tpm2_crypto::{TpmHash, tpm_make_name};
+use tpm2_device::{TpmDevice, TpmDeviceError, TpmPolicySession, TpmSession};
+use tpm2_protocol::{
+    TpmUnmarshal,
+    basic::TpmHandle,
+    data::{Tpm2bDigest, Tpm2bNonce, TpmCc, TpmRcBase, TpmRh},
+    frame::{
+        TpmAuthCommands, TpmLoadExternalCommand, TpmLoadExternalResponse,
+        TpmPolicyAuthorizeCommand, TpmPolicyAuthorizeResponse, TpmPolicyGetDigestCommand,
+        TpmPolicyGetDigestResponse, TpmPolicyRestartCommand, TpmPolicyRestartResponse,
+        TpmVerifySignatureCommand, TpmVerifySignatureResponse,
+    },
+};
+use tpm2_vtpm::{VtpmPolicyAuthorizeCommand, VtpmPolicyCommand};
+
+type Step = Box<dyn VtpmPolicyCommand>;
+
+/// Try signed paths in file order and return the common policy suffix.
+pub(super) fn run_signed<'a>(
+    device: &mut TpmDevice,
+    session: &TpmPolicySession,
+    policy: &'a [Step],
+) -> Result<&'a [Step]> {
+    let ends_path = |cmd: &Step| cmd.cc() == TpmCc::PolicyAuthorize;
+    let Some(last) = policy.iter().rposition(ends_path) else {
+        return Ok(policy);
+    };
+    let (paths, common) = policy.split_at(last + 1);
+    for (index, path) in paths.split_inclusive(ends_path).enumerate() {
+        if index != 0 {
+            let restart = TpmPolicyRestartCommand {
+                handles: [session.handle()],
+            };
+            device
+                .transmit(&restart, &[])
+                .map_err(device_err)?
+                .unmarshal::<TpmPolicyRestartResponse>()?;
+        }
+        if try_path(device, session, path)? {
+            return Ok(common);
+        }
+    }
+    bail!("no signed policy matched")
+}
+
+fn try_path(device: &mut TpmDevice, session: &TpmPolicySession, path: &[Step]) -> Result<bool> {
+    let (last, steps) = path.split_last().context("empty signed policy")?;
+    for step in steps {
+        match session.run(device, [(step.to_command()?, TpmAuthCommands::new())]) {
+            Err(TpmDeviceError::TpmRc(rc))
+                if matches!(
+                    (step.cc(), rc.base()),
+                    (TpmCc::PolicyPcr, TpmRcBase::Value)
+                        | (TpmCc::PolicyCounterTimer, TpmRcBase::Policy)
+                ) =>
+            {
+                return Ok(false);
+            }
+            result => result.map_err(device_err)?,
+        }
+    }
+    let body = last.body();
+    let (auth, rest) = VtpmPolicyAuthorizeCommand::unmarshal(&body)?;
+    ensure!(rest.is_empty(), "trailing PolicyAuthorize data");
+    authorize(device, session.handle(), auth)
+}
+
+fn authorize(
+    device: &mut TpmDevice,
+    handle: TpmHandle,
+    auth: VtpmPolicyAuthorizeCommand,
+) -> Result<bool> {
+    let get = TpmPolicyGetDigestCommand { handles: [handle] };
+    let approved_policy = device
+        .transmit(&get, &[])
+        .map_err(device_err)?
+        .unmarshal::<TpmPolicyGetDigestResponse>()?
+        .policy_digest;
+    let hash = TpmHash::try_from(auth.key_sign.name_alg)?;
+    let digest = hash.digest(&[approved_policy.as_ref(), auth.policy_ref.as_ref()])?;
+    let digest = Tpm2bDigest::try_from(digest.as_slice())?;
+    let key_sign = tpm_make_name(&auth.key_sign.inner)?;
+    let load = TpmLoadExternalCommand {
+        handles: [],
+        in_private: None,
+        in_public: auth.key_sign,
+        hierarchy: TpmRh::Owner,
+    };
+    let loaded = device
+        .transmit(&load, &[])
+        .map_err(device_err)?
+        .unmarshal::<TpmLoadExternalResponse>()?;
+    let verify = TpmVerifySignatureCommand {
+        handles: loaded.handles,
+        digest,
+        signature: auth.policy_signature,
+    };
+    let result = device
+        .transmit(&verify, &[])
+        .map(tpm2_protocol::frame::TpmResponse::unmarshal::<TpmVerifySignatureResponse>);
+    device
+        .flush_context(loaded.handles[0])
+        .map_err(device_err)?;
+    ensure!(loaded.name == key_sign, "incorrect signing key Name");
+    let check_ticket = match result {
+        Err(TpmDeviceError::TpmRc(rc)) if rc.base() == TpmRcBase::Signature => return Ok(false),
+        result => result.map_err(device_err)??.validation,
+    };
+    let command = TpmPolicyAuthorizeCommand {
+        handles: [handle],
+        approved_policy,
+        policy_ref: Tpm2bNonce::try_from(auth.policy_ref.as_ref())?,
+        key_sign,
+        check_ticket,
+    };
+    device
+        .transmit(&command, &[])
+        .map_err(device_err)?
+        .unmarshal::<TpmPolicyAuthorizeResponse>()?;
+    Ok(true)
+}

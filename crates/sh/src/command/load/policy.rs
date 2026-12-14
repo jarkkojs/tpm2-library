@@ -4,16 +4,69 @@
 //! Local verification of embedded policies for Linux trusted keys.
 
 use anyhow::{Context, Result, bail, ensure};
-use tpm2_crypto::TpmHash;
+use tpm2_crypto::{TpmHash, tpm_make_name};
 use tpm2_protocol::{
     TpmUnmarshal,
     constant::{MAX_DIGEST_SIZE, TPM_PCR_SELECT_MAX},
-    data::{TpmAlgId, TpmCc, TpmlDigest, TpmtPublic},
+    data::{TpmAlgId, TpmCc, TpmlDigest, TpmtPublic, TpmuSignature},
 };
-use tpm2_tpmkey::TpmKeyPolicyCommand;
+use tpm2_tpmkey::{TpmKeyFile, TpmKeyPolicyCommand};
+use tpm2_vtpm::VtpmPolicyAuthorizeCommand;
 
 const MAX_COMMANDS: usize = 24;
 const MAX_PCR_BANKS: u32 = 16;
+
+fn authorize(cmd: &TpmKeyPolicyCommand) -> Result<VtpmPolicyAuthorizeCommand> {
+    ensure!(
+        cmd.cc() == TpmCc::PolicyAuthorize,
+        "expected PolicyAuthorize"
+    );
+    let (auth, rest) = VtpmPolicyAuthorizeCommand::unmarshal(cmd.body())?;
+    ensure!(rest.is_empty(), "trailing PolicyAuthorize data");
+    Ok(auth)
+}
+
+/// Bind all signed paths to the single authority in the first policy step.
+pub(super) fn check_authority(key: &TpmKeyFile) -> Result<Option<VtpmPolicyAuthorizeCommand>> {
+    let (first, common) = if let Some(paths) = key.auth_policy() {
+        ensure!(!paths.is_empty(), "empty authPolicy");
+        let (first, common) = key.policy().split_first().context("missing policy")?;
+        let signer = authorize(first)?;
+        ensure!(
+            signer.policy_signature.sig_alg == TpmAlgId::Null,
+            "expected unsigned PolicyAuthorize"
+        );
+        for path in paths {
+            let (last, steps) = path.policy().split_last().context("empty signed policy")?;
+            ensure!(
+                steps.iter().all(|c| c.cc() != TpmCc::PolicyAuthorize),
+                "nested PolicyAuthorize"
+            );
+            let approval = authorize(last)?;
+            ensure!(
+                approval.key_sign == signer.key_sign && approval.policy_ref == signer.policy_ref,
+                "PolicyAuthorize signer or policyRef mismatch"
+            );
+            let hash = match approval.policy_signature.signature {
+                TpmuSignature::Rsassa(s) | TpmuSignature::Rsapss(s) => s.hash,
+                TpmuSignature::Ecdsa(s) => s.hash,
+                _ => bail!("unsupported PolicyAuthorize signature"),
+            };
+            ensure!(
+                hash == signer.key_sign.name_alg,
+                "signature hash differs from signer Name algorithm"
+            );
+        }
+        (Some(signer), common)
+    } else {
+        (None, key.policy().as_slice())
+    };
+    ensure!(
+        common.iter().all(|c| c.cc() != TpmCc::PolicyAuthorize),
+        "unexpected PolicyAuthorize"
+    );
+    Ok(first)
+}
 
 /// State shared by all paths through a kernel policy.
 pub(super) struct KernelPolicy {
@@ -29,9 +82,19 @@ impl KernelPolicy {
     ///
     /// Rejects unsupported commands, malformed branches, and policies whose
     /// computed digest differs from the sealed object's `authPolicy`.
-    pub(super) fn check(public: &TpmtPublic, commands: &[TpmKeyPolicyCommand]) -> Result<bool> {
+    pub(super) fn check(
+        public: &TpmtPublic,
+        key: &TpmKeyFile,
+        signer: Option<&VtpmPolicyAuthorizeCommand>,
+    ) -> Result<bool> {
+        let paths = key.auth_policy().as_deref().unwrap_or_default();
         ensure!(
-            commands.len() <= MAX_COMMANDS,
+            key.policy().len()
+                + paths
+                    .iter()
+                    .map(tpm2_tpmkey::TpmKeyAuthPolicy::len)
+                    .sum::<usize>()
+                <= MAX_COMMANDS,
             "kernel TPMKey policies are limited to {MAX_COMMANDS} commands"
         );
         let hash = match public.name_alg {
@@ -46,6 +109,28 @@ impl KernelPolicy {
             uses_auth: false,
         };
         let mut root = None;
+        let mut commands = key.policy().as_slice();
+        if let Some(signer) = signer {
+            for path in paths {
+                let mut digest = policy.zero().to_vec();
+                let (_, steps) = path.policy().split_last().context("empty signed policy")?;
+                for cmd in steps {
+                    ensure!(
+                        matches!(
+                            cmd.cc(),
+                            TpmCc::PolicyPcr | TpmCc::PolicyCounterTimer | TpmCc::PolicyCommandCode
+                        ),
+                        "unsupported signed policy step"
+                    );
+                    digest = policy.step(&digest, cmd.cc(), cmd.body())?;
+                }
+            }
+            let name = tpm_make_name(&signer.key_sign.inner)?;
+            let code = (TpmCc::PolicyAuthorize as u32).to_be_bytes();
+            let digest = hash.digest(&[policy.zero(), &code, name.as_ref()])?;
+            root = Some(hash.digest(&[&digest, signer.policy_ref.as_ref()])?);
+            commands = &commands[1..];
+        }
         let mut branches = Vec::new();
         for command in commands {
             let cc = command.cc();

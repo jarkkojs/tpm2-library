@@ -2,6 +2,7 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
+mod authorize;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -676,6 +677,7 @@ impl<'a> TaskState<'a> {
         session: &TpmPolicySession,
         policy: &[Box<dyn VtpmPolicyCommand>],
     ) -> Result<()> {
+        let policy = authorize::run_signed(device, session, policy)?;
         for cmd in policy {
             if cmd.cc() == TpmCc::PolicySecret {
                 self.run_policy_secret(device, session.handle(), cmd.as_ref())?;

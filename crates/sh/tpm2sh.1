@@ -141,6 +141,18 @@ supplies the input as hexadecimal digits and cannot be combined with
 Read a PEM or DER TPMKey file, load the object, and print its handle.
 For an importable key, this command performs the import first.
 .IP
+For signed policies, start the main policy with
+.B PolicyAuthorize
+using a null signature.
+Each entry in
+.B authPolicy
+must end with a signature from the same key with the same policyRef.
+The TPM checks the signature over the policy digest and policyRef.
+The first matching entry authorizes the remaining main policy commands.
+Use
+.B \-\-vtpm
+for userspace replay across commands.
+.IP
 With
 .BR \-\-kernel ,
 add sealed data to the caller's user keyring as a trusted key named
@@ -151,7 +163,9 @@ The parent must be a persistent handle or a hierarchy.
 checks the embedded policy commands and digest before passing the key to
 the kernel.
 The kernel must support the policy in the file.
-The policy may contain up to 24 commands.
+The limit of 24 commands includes all signed entries.
+Signed entries may contain PCR, counter/timer and command code assertions
+before their final PolicyAuthorize.
 The policy digest uses the object's Name algorithm (SHA-1, SHA-256,
 SHA-384, or SHA-512), independently of the selected PCR banks.
 .IP
