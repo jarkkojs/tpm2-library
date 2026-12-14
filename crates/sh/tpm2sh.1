@@ -1,159 +1,351 @@
 .TH TPM2SH 1 "2026-12-14" "tpm2sh 1.3.1" "User Commands"
 .SH NAME
-tpm2sh \- a command-line tool for accessing TPM 2.0 devices
+tpm2sh \- send commands to a TPM 2.0 device
 .SH SYNOPSIS
 .B tpm2sh
-[\fIOPTIONS\fR] \fICOMMAND\fR [\fICOMMAND-OPTIONS\fR] [\fIARGUMENTS\fR]...
+.RB [ \-d
+.IR device ]
+.RB [ \-\-vtpm
+.IR directory ]
+.RB [ \-A
+.IR auth ]...
+.I command
+.RI [ arg ...]
+.br
+.B tpm2sh
+.RI [ command ]
+.B \-\-help
+.br
+.B tpm2sh \-\-version
 .SH DESCRIPTION
 .B tpm2sh
-is a command-line tool for accessing TPM 2.0 devices.
-.P
-.B tpm2sh
-provides an optional virtual TPM for sharing transient TPM resources
-across multiple commands. It is enabled by giving a cache directory with
-.B --vtpm
-or
-.BR TPM2SH_VTPM .
-Transient objects are then saved to the cache and referred to by virtual
-handles. The cache automatically invalidates and resets on reboot.
-.P
-Without the virtual TPM, transient handles are physical TPM handles.
-Objects created by
-.B create-primary
+executes one command and exits.
+It reads and writes TPM objects in the ASN.1 TPMKey format.
+For example,
+.B create
 and
+.B seal
+write a file, whereas
 .B load
-are left loaded, and their physical handle is printed. With
-.IR /dev/tpmrm0 ,
-the kernel flushes them when the device is closed.
+reads a file and prints the handle of the loaded object.
 .P
+The Linux resource manager flushes transient objects when
 .B tpm2sh
-provides subcommands for creating and loading PEM encoded keys in TPMKey
-ASN.1 format.
-.P
-Several commands, such as
+closes
+.IR /dev/tpmrm0 .
+To use a transient object in a later invocation, specify the same
+.B \-\-vtpm
+directory for both commands.
+The directory holds saved contexts, not an emulated TPM.
+A context may become unusable after a TPM reset.
+Keep the TPMKey file if you need to load the object again.
+.SH OPTIONS
+Global options precede the command.
+.TP
+.BI "\-d, \-\-device " device
+Open
+.I device
+instead of
+.IR /dev/tpmrm0 .
+.TP
+.BI "\-\-vtpm " directory
+Save object contexts in
+.I directory
+and use virtual handles for transient objects.
+.TP
+.BI "\-A, \-\-auth " auth
+Supply an authorization value for an existing handle.
+Use
+.IB handle : hex
+for password authorization or
+.IB handle :hmac: hex
+for an unsalted SHA-256 HMAC session.
+Both forms take the hexadecimal authorization value, not a computed HMAC.
+The HMAC form requires a nonzero value.
+Repeat the option or separate entries with commas.
+The last entry for a handle takes precedence.
+.TP
+.BR \-h , " \-\-help"
+Print usage information and exit.
+After a command, print usage information for that command.
+.TP
+.BR \-V , " \-\-version"
+Print the version and exit.
+.SH COMMANDS
+Write handles as eight hexadecimal digits without a prefix.
+For
+.B seal
+and
+.BR load ,
+.I parent
+may also name the owner (40000001), endorsement (4000000b), or
+platform (4000000c) hierarchy.
+In that case the parent is the TCG H-2 ECC NIST P-256 storage primary
+of that hierarchy.
+Use the same parent to seal and load an object.
+.SS Inspection
+.TP
+.B algorithm
+List the algorithms supported by the TPM.
+.TP
+.B memory \fR[\fB\-\-no\-cache\fR] [\fIhandle\fR]
+List objects or show details of one object.
+With
+.BR \-\-no\-cache ,
+show physical transient handles instead of cached handles.
+.TP
+.BI "return\-code " code
+Decode a decimal or 0x-prefixed hexadecimal TPM return code
+without opening a device.
+.SS Keys and sealed data
+.TP
+.B create\-primary \fR[\fB\-H\fI hierarchy\fR] \fIalgorithm
+Create a primary key and print its handle.
+The argument to
+.BR \-H " or " \-\-hierarchy
+is
+.B owner
+(the default),
+.BR endorsement ,
+.BR platform ,
+or
+.BR null .
+.TP
+.BI "create " "parent algorithm"
+Create a child object under
+.I parent
+and write a PEM-encoded TPMKey file.
+.TP
+.B import \fR[\fB\-\-loadable\fR] \fIparent\fR [\fIalgorithm\fR]
+Read an RSA or EC private key in PEM format and write an importable TPMKey
+file in PEM format.
+If omitted, the algorithm defaults to an unrestricted key of the input
+key's type and size with the scheme
+.BR :null .
+With
+.BR \-\-loadable ,
+import the key now and write a loadable TPMKey file instead.
+.TP
+.B seal \fR[\fB\-\-data\fI hex\fR] \fIparent hash
+Seal the input under
+.I parent
+and write a PEM-encoded TPMKey file.
+.I hash
+is the object's Name algorithm, for example
+.BR sha256 .
+.B \-\-data
+supplies the input as hexadecimal digits and cannot be combined with
+.BR \-I .
+.TP
+.B load \fR[\fB\-\-kernel\fI name\fR [\fB\-\-password\fI hex\fR]] \fIparent
+Read a PEM or DER TPMKey file, load the object, and print its handle.
+For an importable key, this command performs the import first.
+.IP
+With
+.BR \-\-kernel ,
+add sealed data to the caller's user keyring as a trusted key named
+.I name
+and print the key serial number instead of a TPM handle.
+The parent must be a persistent handle or a hierarchy.
+.B tpm2sh
+checks the embedded policy commands and digest before passing the key to
+the kernel.
+The kernel must support the policy in the file.
+.IP
+Use
+.B \-\-password
+to supply the sealed object's authorization value as the kernel's
+.B blobauth
+option.
+The kernel accepts
+.B PolicyPassword
+only when built without
+.BR CONFIG_TCG_TPM2_HMAC .
+Without
+.BR \-\-kernel ,
+.B load
+does not accept
+.BR \-\-password .
+.TP
+.BI "unseal " handle
+Print the unsealed data as hexadecimal digits followed by a newline.
+With
+.BR \-O ,
+write the original bytes instead.
+.SS Object management
+.TP
+.BI "evict " "transient persistent"
+Save a persistent copy of the transient object at the specified handle.
+.TP
+.BI "delete " pattern
+Flush matching sessions and transient objects, evict matching persistent
+objects, and remove matching cache entries.
+A question mark matches one hexadecimal digit.
+A single asterisk matches the remaining digits needed to fill a handle.
+Quote patterns to prevent shell expansion.
+This command can remove persistent objects even with a cache in use.
+.SS Measurements
+.TP
+.BI "pcr\-event " index
+Extend platform configuration register (PCR)
+.I index
+with the input event and print the event digests.
+Specify the index in decimal or hexadecimal with a 0x prefix.
+.SS Other commands
+.TP
+.B reset\-lock
+Reset the dictionary attack lockout counter.
+.SH COMMAND OPTIONS
+Place these options after the command.
+.TP
+.BI "\-I, \-\-input " file
+Read input for
+.BR import ,
+.BR load ,
+.BR pcr\-event ,
+or
+.B seal
+from
+.I file
+instead of standard input.
+Leading and trailing whitespace is removed from valid UTF-8 standard input.
+Use a file to preserve the input byte for byte.
+.TP
+.BI "\-O, \-\-output " file
+Write output from
 .BR create ,
-.BR create-primary ,
+.BR import ,
+.BR seal ,
+or
+.B unseal
+to
+.I file
+instead of standard output.
+.TP
+.BI "\-d, \-\-description " text
+Store a description in the TPMKey file written by
+.BR create ,
+.BR import ,
+or
+.BR seal .
+.P
+The following options apply to
+.BR create ,
+.BR create\-primary ,
 .BR import ,
 and
-.BR seal ,
-accept a
-.BR --policy " option to specify an inline authorization policy expression."
-.P
-RSA and ECC algorithm strings use the form
-.IR type-selector:hash[:scheme] .
-Omitting the scheme suffix describes a restricted storage parent
-(\fBrsa-2048:sha256\fR, \fBecc-nist-p256:sha256\fR).
-A \fB:null\fR suffix describes an unrestricted signing and decrypt key.
-A bound scheme (\fB:rsassa\fR, \fB:ecdsa\fR, \fB:oaep\fR, \fB:ecdh\fR, and so on)
-selects that scheme and the matching usage bits.
-The
-.B algorithm
-command lists the forms supported by the attached TPM.
-
-.SH OPTIONS
+.BR seal .
 .TP
-.B -d, --device=\fI<DEVICE>\fR
-Device file [default: /dev/tpmrm0].
+.BI "\-\-password " hex
+Set the new object's authorization value to the bytes encoded by
+.IR hex .
+This does not authorize the parent; use the global
+.B \-A
+option for that purpose.
 .TP
-.B --vtpm=\fI<CACHE>\fR
-Enable the virtual TPM, and use \fI<CACHE>\fR as its cache directory.
-Overrides
-.BR TPM2SH_VTPM .
+.BI "\-\-policy " expression
+Set the object's authorization policy.
+For example,
+.B pcr(sha256:7)
+requires PCR 7 in the SHA-256 bank to match its value at creation.
+.B secret(80000000)
+requires authorization of the object at handle 80000000.
+Use
+.B and
+to require both conditions and
+.B or
+to allow either one.
+Quote the expression to protect parentheses from the shell.
+If both a password and a policy are set, the password is an alternative
+to the policy, not an additional requirement.
 .TP
-.B -h, --help
-Print help.
-.TP
-.B -V, --version
-Print version.
-
-.SH INPUT/OUTPUT FORMATTING
-.B tpm2sh
-uses the \fBPEM\fR format for all key input and output operations.
-.TP
-.B Stdin/Stdout
-If \fI--input\fR is not specified, input is read from stdin as \fBPEM\fR.
-If \fI--output\fR is not specified, output is written to stdout as \fBPEM\fR.
-.TP
-.B Files
-When reading from or writing to files, data is treated as \fBPEM\fR formatted text.
-
-.SH COMMANDS
-.TP
-.B algorithm
-Lists available algorithms supported by the chip.
-.TP
-.B create
-Creates a secondary key or a sealed data object.
-.TP
-.B create-primary
-Creates a new primary key in a specified hierarchy.
-.TP
-.B delete
-Deletes active and cached objects.
-.TP
-.B evict
-Create persistent object from transient object.
-.TP
-.B help
-Print this message or the help of the given subcommand(s).
-.TP
-.B import
-Import an external PEM private key as a TPMKey. The optional algorithm
-argument selects the public-area form; when omitted, an unrestricted
+.B \-\-lock
+Enable dictionary attack protection for the new object.
+.SH ALGORITHMS
+For RSA and ECC keys, specify the key type, size or curve, Name algorithm,
+and optional scheme.
+For example,
+.B rsa\-2048:sha256
+and
+.B ecc\-nist\-p256:sha256
+specify restricted storage keys.
+Append
 .B :null
-key of the imported type and size is used.
+for an unrestricted signing and decryption key, or specify a scheme such as
+.B :rsassa
+for RSA or
+.B :ecdsa
+for ECC.
+.P
+Keyed hash templates include
+.BR keyedhash\-hmac:sha256 ,
+.BR keyedhash\-xor:sha256 ,
+and
+.BR keyedhash\-null:sha256 .
+.SH EXIT STATUS
 .TP
-.B load
-Loads a PEM or DER TPMKey file under the given parent. A hierarchy parent
-(40000001, 4000000b or 4000000c) loads under the TCG H\-2 ECC NIST P\-256
-storage primary of that hierarchy.
-With \fB\-\-kernel\fR \fIname\fR, a sealed data object is added to the user
-keyring as a kernel trusted key. The embedded policy is passed to the kernel
-after it is checked against the policy commands the kernel supports and the
-object's authPolicy.
-\fB\-\-password\fR \fIhex\fR passes the authorization value as the
-\fBblobauth\fR option.
+.B 0
+Success.
 .TP
-.B memory
-Lists objects inside TPM memory or inspects a single handle.
+.B 1
+The command failed.
 .TP
-.B pcr-event
-Extends a PCR with an event.
+.B 2
+Missing command or command-line parsing error.
 .TP
-.B reset-lock
-Resets the dictionary attack lockout counter.
-.TP
-.B return-code
-Prints a TPM return code in human-readable format.
-.TP
-.B seal
-Seals data to a TPMKey file under the given parent. A hierarchy parent
-(40000001, 4000000b or 4000000c) seals under the TCG H\-2 ECC NIST P\-256
-storage primary of that hierarchy, and is recorded as the TPMKey parent.
-.TP
-.B unseal
-Retrieves data from a sealed data object.
-
+.B 130
+Interrupted by SIGINT.
 .SH ENVIRONMENT
 .TP
-.B TPM2SH_VTPM
-Enable the virtual TPM, and use the given directory as its cache. Has the
-same effect as
-.BR --vtpm ,
-which takes precedence.
-.TP
 .B TPM2SH_AUTH
-A comma-separated list of handle authentication values in the format
-<handle>:<hex>. This allows providing passwords without exposing them in the
-process argument list. Values provided via \-\-auth take precedence.
-
-.SH BUGS
-Please report bugs to the project's mailing list at tpm-protocol@lists.linux.dev.
-.SH LICENSE
-tpm2sh is licensed under the GPL-2.0-or-later.
-.SH AUTHOR
-Jarkko Sakkinen <jarkko@kernel.org>
+Comma-separated authorization entries in the format accepted by
+.BR \-A .
+Command-line entries override entries for the same handle.
+.TP
+.B TPM2SH_VTPM
+Context directory to use if
+.B \-\-vtpm
+is absent.
+.SH FILES
+.TP
+.I /dev/tpmrm0
+Default Linux TPM resource manager device.
+.SH NOTES
+HMAC sessions authenticate commands and responses.
+Other processes may be able to read authorization values in command-line
+arguments or the environment.
+.SH EXAMPLES
+Decode a return code without a TPM:
+.P
+.in +4n
+.EX
+$ tpm2sh return\-code 0x101
+TPM_RC_FAILURE
+.EE
+.in
+.P
+Seal three bytes under the owner hierarchy, load the object, and unseal it
+with an HMAC session.
+The last command prints
+.BR aabbcc .
+The subshell removes the saved context and the key file on exit.
+.P
+.in +4n
+.EX
+(
+    set \-eu
+    dir=$(mktemp \-d)
+    trap \[aq]rm \-rf \-\- "$dir"\[aq] EXIT
+    export TPM2SH_VTPM="$dir/cache"
+    auth=$(openssl rand \-hex 32)
+    tpm2sh seal 40000001 sha256 \-\-data aabbcc \e
+        \-\-password "$auth" \-O "$dir/key"
+    handle=$(tpm2sh load 40000001 \-I "$dir/key")
+    tpm2sh \-A "$handle:hmac:$auth" unseal "$handle"
+)
+.EE
+.in
 .SH SEE ALSO
 .BR openssl (1),
-.BR credentials (7),
+.BR add_key (2),
 .BR keyrings (7)

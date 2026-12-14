@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! Handles the `create` command, which creates secondary keys or sealed objects.
+//! Child object creation and TPMKey output.
 
 use crate::{
     cli::Task,
@@ -31,36 +31,31 @@ use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 
 type PolicyCommands = Vec<(TpmCommand, TpmAuthCommands)>;
 
-/// Creates secondary keys or sealed data objects.
+/// Create a child object and write a TPMKey file.
 #[derive(FromArgs, Debug, Clone)]
-#[argh(
-    subcommand,
-    name = "create",
-    description = "Creates a secondary key or a sealed data object.",
-    help_triggers("-h", "--help", "help")
-)]
+#[argh(subcommand, name = "create", help_triggers("-h", "--help", "help"))]
 pub struct Create {
-    /// parent's TPM handle as an eight characters hex string
+    /// parent handle (eight hexadecimal digits)
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
-    /// object algorithm: e.g., 'ecc-nist-p256:sha256', 'rsa-2048:sha256:rsassa'
+    /// object algorithm, e.g., ecc-nist-p256:sha256 or rsa-2048:sha256:rsassa
     #[argh(positional)]
     pub algorithm: TpmPublicTemplate,
 
-    /// description
+    /// description to store in the TPMKey file
     #[argh(option, short = 'd')]
     pub description: Option<String>,
 
-    /// output file path (defaults to stdout as PEM)
+    /// PEM output file (default: standard output)
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 
-    /// authentication value: '<hex string>'
+    /// authorization value for the new object in hexadecimal
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression: e.g., 'pcr(sha256:7)'
+    /// policy expression, e.g., 'pcr(sha256:7)'
     #[argh(option, long = "policy")]
     pub policy_expression: Option<String>,
 

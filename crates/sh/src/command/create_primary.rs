@@ -26,28 +26,27 @@ use tpm2_protocol::{
     },
 };
 
-/// Creates a new primary key in a specified hierarchy.
+/// Create a primary key and print its handle.
 #[derive(FromArgs, Debug, Clone)]
 #[argh(
     subcommand,
     name = "create-primary",
-    description = "Creates a new primary key in a specified hierarchy.",
     help_triggers("-h", "--help", "help")
 )]
 pub struct CreatePrimary {
-    /// hierarchy for the primary key
+    /// hierarchy: owner (default), endorsement, platform, or null
     #[argh(option, short = 'H', default = "Hierarchy::Owner")]
     pub hierarchy: Hierarchy,
 
-    /// key algorithm: e.g., 'ecc-nist-p256:sha256', 'rsa-2048:sha256:rsassa'
+    /// key algorithm, e.g., ecc-nist-p256:sha256 or rsa-2048:sha256:rsassa
     #[argh(positional)]
     pub algorithm: TpmPublicTemplate,
 
-    /// authentication value: '<hex string>'
+    /// authorization value for the new object in hexadecimal
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression: e.g., 'pcr(sha256:7)'
+    /// policy expression, e.g., 'pcr(sha256:7)'
     #[argh(option, long = "policy")]
     pub policy_expression: Option<String>,
 

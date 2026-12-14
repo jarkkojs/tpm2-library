@@ -23,7 +23,7 @@ fn parse_pcr_index(handle_str: &str) -> Result<TpmHandle, String> {
         .map_err(|_| "malformed value".to_string())
 }
 
-/// Extends a PCR with an event.
+/// Extend a PCR and print the event digests.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "pcr-event", help_triggers("-h", "--help", "help"))]
 pub struct PcrEvent {
@@ -31,7 +31,7 @@ pub struct PcrEvent {
     #[argh(positional, arg_name = "pcr-index", from_str_fn(parse_pcr_index))]
     pub pcr_index: TpmHandle,
 
-    /// input file path (defaults to stdin)
+    /// event file (default: standard input)
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
 }

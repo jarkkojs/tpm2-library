@@ -29,40 +29,40 @@ use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 
 type PolicyCommands = Vec<(TpmCommand, TpmAuthCommands)>;
 
-/// Creates a sealed data object (passive KeyedHash).
+/// Seal data and write a TPMKey file.
 #[derive(FromArgs, Debug, Clone)]
 #[argh(subcommand, name = "seal", help_triggers("-h", "--help", "help"))]
 pub struct Seal {
-    /// parent's TPM handle as an eight characters hex string, or a hierarchy
+    /// parent handle (eight hexadecimal digits) or hierarchy
     /// (40000001, 4000000b, 4000000c) for the TCG H-2 storage primary
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
-    /// hash algorithm
+    /// hash algorithm for the object's Name, e.g., sha256
     #[argh(positional)]
     pub hash_algorithm: TpmHash,
 
-    /// data to seal as a hex string
+    /// data to seal in hexadecimal (instead of reading input)
     #[argh(option)]
     pub data: Option<String>,
 
-    /// input file path (defaults to stdin as PEM)
+    /// data file (default: standard input)
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
 
-    /// description
+    /// description to store in the TPMKey file
     #[argh(option, short = 'd')]
     pub description: Option<String>,
 
-    /// output file path (defaults to stdout as PEM)
+    /// PEM output file (default: standard output)
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 
-    /// authentication value: '<hex string>'
+    /// authorization value for the new object in hexadecimal
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression: e.g., 'pcr(sha256:7)'
+    /// policy expression, e.g., 'pcr(sha256:7)'
     #[argh(option, long = "policy")]
     pub policy_expression: Option<String>,
 

@@ -12,7 +12,7 @@ fn parse_rc(rc_str: &str) -> Result<TpmRc, String> {
     TpmRc::try_from(rc_u32).map_err(|_| "unknown discriminant".to_string())
 }
 
-/// Prints a TPM return code in human-readable format.
+/// Decode a TPM return code.
 #[derive(FromArgs, Debug)]
 #[argh(
     subcommand,
@@ -20,7 +20,7 @@ fn parse_rc(rc_str: &str) -> Result<TpmRc, String> {
     help_triggers("-h", "--help", "help")
 )]
 pub struct ReturnCode {
-    /// return code in hex or decimal
+    /// return code in decimal or 0x-prefixed hexadecimal
     #[argh(positional, from_str_fn(parse_rc))]
     pub rc: TpmRc,
 }

@@ -34,15 +34,15 @@ use tpm2_protocol::{
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 
-/// Import external keys to TPM keys.
+/// Convert a PEM private key to a TPMKey file.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "import", help_triggers("-h", "--help", "help"))]
 pub struct Import {
-    /// parent's TPM handle as an eight characters hex string
+    /// parent handle (eight hexadecimal digits)
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
-    /// object algorithm: e.g., 'rsa-2048:sha256:rsassa' (defaults to unrestricted :null)
+    /// object algorithm, e.g., rsa-2048:sha256:rsassa (default scheme: :null)
     #[argh(positional)]
     pub algorithm: Option<TpmPublicTemplate>,
 
@@ -50,23 +50,23 @@ pub struct Import {
     #[argh(switch)]
     pub loadable: bool,
 
-    /// description
+    /// description to store in the TPMKey file
     #[argh(option, short = 'd')]
     pub description: Option<String>,
 
-    /// input file path (defaults to stdin as PEM)
+    /// PEM input file (default: standard input)
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
 
-    /// output file path (defaults to stdout as PEM)
+    /// PEM output file (default: standard output)
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 
-    /// authentication value: '<hex string>'
+    /// authorization value for the new object in hexadecimal
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression: e.g., 'pcr(sha256:7)'
+    /// policy expression, e.g., 'pcr(sha256:7)'
     #[argh(option, long = "policy")]
     pub policy_expression: Option<String>,
 

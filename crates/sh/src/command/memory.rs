@@ -41,11 +41,11 @@ struct MemoryRow {
     details: String,
 }
 
-/// Lists active TPM objects or inspects a single handle.
+/// List objects or inspect a handle.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "memory", help_triggers("-h", "--help", "help"))]
 pub struct Memory {
-    /// TPM handle as a eight characters hex string
+    /// object handle (eight hexadecimal digits)
     #[argh(positional)]
     pub handle: Option<crate::handle::Handle>,
 

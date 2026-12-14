@@ -52,7 +52,7 @@ const PARENT_LAST: u32 = 0x817F_FFFF;
 /// The template of the storage parent.
 const TEMPLATE: &str = "ecc-nist-p256:sha256";
 
-/// Run a model-based test on the TPM and roll back every change.
+/// Run model-based TPM tests with rollback.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "selftest", help_triggers("-h", "--help", "help"))]
 pub struct Selftest {

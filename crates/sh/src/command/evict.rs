@@ -8,15 +8,15 @@ use argh::FromArgs;
 use tpm2_device::with_device;
 use tpm2_protocol::{basic::TpmUint32, data::TpmHt};
 
-/// Create persistent object from transient object.
+/// Make a transient object persistent.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "evict", help_triggers("-h", "--help", "help"))]
 pub struct Evict {
-    /// transient handle as an eight character hex string
+    /// transient handle (eight hexadecimal digits)
     #[argh(positional)]
     pub input: crate::handle::Handle,
 
-    /// persistent handle as an eight character hex string
+    /// persistent handle (eight hexadecimal digits)
     #[argh(positional)]
     pub output: crate::handle::Handle,
 }

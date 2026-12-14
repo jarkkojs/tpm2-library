@@ -11,15 +11,15 @@ use tpm2_protocol::{
     frame::{TpmUnsealCommand, TpmUnsealResponse},
 };
 
-/// Retrieves data from a sealed data object.
+/// Read data from a sealed object.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "unseal", help_triggers("-h", "--help", "help"))]
 pub struct Unseal {
-    /// TPM handle as a eight characters hex string
+    /// object handle (eight hexadecimal digits)
     #[argh(positional)]
     pub handle: crate::handle::Handle,
 
-    /// output file path (defaults to stdout as hex)
+    /// binary output file (default: hexadecimal on standard output)
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 }

@@ -11,7 +11,7 @@ use tpm2_protocol::{
     frame::{TpmDictionaryAttackLockResetCommand, TpmDictionaryAttackLockResetResponse},
 };
 
-/// Resets the dictionary attack lockout counter.
+/// Reset the dictionary attack lockout counter.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "reset-lock", help_triggers("-h", "--help", "help"))]
 pub struct ResetLock {}

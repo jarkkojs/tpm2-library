@@ -1,6 +1,11 @@
-//! SPDX-License-Identifier: GPL-2.0-or-later
-//! Copyright (c) 2024-2025 Jarkko Sakkinen
-//! Copyright (c) 2025 Opinsys Oy
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2024-2025 Jarkko Sakkinen
+// Copyright (c) 2025 Opinsys Oy
+
+//! Linux command-line interface for TPM 2.0 devices.
+//!
+//! Each invocation runs one command. A context directory lets later
+//! invocations reuse transient objects through virtual handles.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
@@ -61,8 +66,7 @@ impl TaskStateProgress for CliProgress {
     }
 }
 
-/// CTRL-C exits with 130 as exit codes larger than 128 commonly refer to an
-/// external signal indexed by the signal number.
+/// Runs one command and exits with status 130 on interruption.
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 

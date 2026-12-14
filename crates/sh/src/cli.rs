@@ -69,11 +69,11 @@ fn parse_auth_entries(s: &str) -> Result<AuthEntries, String> {
     help_triggers("-h", "--help", "help")
 )]
 pub struct TopLevel {
-    /// device file
+    /// device file (default: /dev/tpmrm0)
     #[argh(option, short = 'd', default = "PathBuf::from(\"/dev/tpmrm0\")")]
     pub device: PathBuf,
 
-    /// enable the virtual TPM with the given cache directory
+    /// save object contexts in this directory between commands
     #[argh(option)]
     pub vtpm: Option<PathBuf>,
 

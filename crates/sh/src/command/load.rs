@@ -38,15 +38,15 @@ const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
 /// The longest `blobauth` passed verbatim to the kernel.
 const KERNEL_BLOBAUTH_MAX_SIZE: usize = 64;
 
-/// Loads a PEM or DER TPMKey file.
+/// Load an object from a PEM or DER TPMKey file.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "load", help_triggers("-h", "--help", "help"))]
 pub struct Load {
-    /// input file path (defaults to stdin as PEM)
+    /// PEM or DER input file (default: standard input)
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
 
-    /// parent's TPM handle as an eight characters hex string, or a hierarchy
+    /// parent handle (eight hexadecimal digits) or hierarchy
     /// (40000001, 4000000b, 4000000c) for the TCG H-2 storage primary
     #[argh(positional)]
     pub parent: crate::handle::Handle,
@@ -55,7 +55,7 @@ pub struct Load {
     #[argh(option)]
     pub kernel: Option<String>,
 
-    /// authentication value for --kernel: '<hex string>'
+    /// authorization value for --kernel in hexadecimal
     #[argh(option)]
     pub password: Option<String>,
 }

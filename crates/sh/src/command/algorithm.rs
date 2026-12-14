@@ -20,7 +20,7 @@ use tpm2_protocol::{
 
 const RSA_KEY_SIZES: [u16; 3] = [2048, 3072, 4096];
 
-/// Lists available algorithms supported by the chip.
+/// List the algorithms supported by the TPM.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "algorithm", help_triggers("-h", "--help", "help"))]
 pub struct Algorithm {}

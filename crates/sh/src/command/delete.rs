@@ -8,11 +8,11 @@ use argh::FromArgs;
 use tpm2_device::with_device;
 use tpm2_protocol::{basic::TpmUint32, data::TpmHt};
 
-/// Deletes active and cached objects.
+/// Delete matching objects, sessions, and cache entries.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "delete", help_triggers("-h", "--help", "help"))]
 pub struct Delete {
-    /// TPM handle as an eight characters hex string or wildcard pattern
+    /// handle (eight hexadecimal digits) or pattern with ? or *
     #[argh(positional)]
     pub handle: crate::handle::Handle,
 }
@@ -31,7 +31,7 @@ impl Task for Delete {
     }
 }
 
-/// Deletes TPM objects matching a pattern across sessions, transient, and persistent handles.
+/// Flushes matching sessions and transient objects and evicts persistent ones.
 fn delete_tpm_handles(
     task_state: &mut TaskState,
     writer: &mut dyn std::io::Write,
@@ -94,7 +94,7 @@ fn delete_tpm_handles(
     })
 }
 
-/// Deletes vTPM objects (keys and sessions) matching the pattern.
+/// Removes matching entries from the context cache.
 fn delete_vtpm_handles(
     task_state: &mut TaskState,
     writer: &mut dyn std::io::Write,

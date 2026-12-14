@@ -13,7 +13,9 @@ use std::{
 use tpm2_protocol::{TpmError, TpmMarshal, TpmWriter, constant::TPM_MAX_COMMAND_SIZE};
 use tpm2_tpmkey::TpmKeyFile;
 
-/// Reads data from a file path or from stdin if the path is not provided.
+/// Reads a file verbatim or reads standard input if no path is given.
+///
+/// Trims surrounding whitespace only when standard input is valid UTF-8.
 ///
 /// # Errors
 ///
@@ -40,14 +42,11 @@ pub fn read_file_input(input: Option<&Path>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Handles the output of a `TpmKey`.
-///
-/// Serializes the key to PEM format. If `output` is provided (file path),
-/// writes to the file. If `output` is `None` (stdout), writes to the writer.
+/// Writes the key in PEM format to `output`, or to `writer` if no path is set.
 ///
 /// # Errors
 ///
-/// Returns an error on failure.
+/// Returns an error if encoding the key or writing the output fails.
 pub fn write_key_data(
     writer: &mut dyn Write,
     tpm_key: &TpmKeyFile,
@@ -62,7 +61,7 @@ pub fn write_key_data(
     Ok(())
 }
 
-/// Serialize a type implementing `TpmMarshal` type into `Vec<u8>`.
+/// Marshals a TPM value into a new byte vector.
 ///
 /// # Errors
 ///
@@ -78,7 +77,7 @@ pub fn write_object<T: TpmMarshal>(obj: &T) -> Result<Vec<u8>, TpmError> {
     Ok(buf)
 }
 
-/// Parses a string as a u32, supporting decimal (default) or hexadecimal ("0x" prefix).
+/// Parses a decimal or `0x`-prefixed hexadecimal `u32`.
 ///
 /// # Errors
 ///
