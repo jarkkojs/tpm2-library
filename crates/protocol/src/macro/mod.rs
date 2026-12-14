@@ -131,25 +131,30 @@ macro_rules! tpm_bitflags {
                 pub const $field: Self = Self($value);
             )*
 
+            /// Returns the raw bit mask.
             #[must_use]
             pub const fn bits(&self) -> $repr {
                 self.0
             }
 
+            /// Constructs a mask from the raw bits, including unnamed bits.
             #[must_use]
             pub const fn from_bits_truncate(bits: $repr) -> Self {
                 Self(bits)
             }
 
+            /// Replaces all bits with the supplied mask.
             pub const fn set_bits(&mut self, bits: $repr) {
                 self.0 = bits;
             }
 
+            /// Returns a mask with no bits set.
             #[must_use]
             pub const fn empty() -> Self {
                 Self(0)
             }
 
+            /// Returns `true` if every bit set in `other` is also set in `self`.
             #[must_use]
             pub const fn contains(&self, other: Self) -> bool {
                 (self.0 & other.0) == other.0

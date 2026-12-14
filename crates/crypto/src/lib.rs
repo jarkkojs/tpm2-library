@@ -2,7 +2,11 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! TPM 2.0 cryptographic for TPM 2.0 interactions.
+//! TPM 2.0 cryptographic operations backed by OpenSSL.
+//!
+//! [`TpmHash`] computes digests, HMACs, and derived keys. [`tpm_make_name`]
+//! computes an object's Name from its public area. [`TpmPublicTemplate`]
+//! describes the public parameters for creating or importing a key.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
@@ -50,21 +54,17 @@ where
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     fn from_der(bytes: &[u8]) -> Result<(Self, Self::Sensitive), TpmCryptoError>;
 
-    /// Converts the public key to a `TpmtPublic` structure. Populates
-    /// `objectAttributes` `nameALg` and `symmetric` fields from the provided
-    /// template.
+    /// Builds the public area using the template's object attributes,
+    /// Name algorithm, and symmetric parameters.
     fn to_public(&self, template: &TpmPublicTemplate) -> tpm2_protocol::data::TpmtPublic;
 
-    /// Creates a seed and an encrypted seed (aka `inSymSeed`) for
-    /// `TPM2_Import`.
+    /// Generates a seed and its encrypted form (`inSymSeed`) for `TPM2_Import`.
     ///
     /// # Errors
     ///
-    /// Returns [`Marshal`](crate::TpmCryptoError::Marshal) when marshal
-    /// operation on TPM protocol compliant data fails.
-    /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
-    /// Returns [`Unmarshal`](crate::TpmCryptoError::Unmarshal) when unmarshal
-    /// operation on TPM protocol compliant data fails.
+    /// Returns [`TpmCryptoError::Marshal`] or [`TpmCryptoError::Unmarshal`]
+    /// if a TPM value cannot be encoded or decoded, or
+    /// [`TpmCryptoError::Openssl`] if a cryptographic operation fails.
     fn to_seed(
         &self,
         name_alg: TpmHash,
@@ -77,17 +77,17 @@ where
     >;
 }
 
-/// Calculates the cryptographics name of a transient or persistent TPM object.
+/// Computes an object's Name from its public area.
+///
+/// The Name consists of the big-endian hash algorithm identifier followed
+/// by the digest of the marshaled public area.
 ///
 /// # Errors
 ///
-/// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the hash
-/// algorithm is not recognized.
-/// Returns [`Marshal`](crate::TpmCryptoError::Marshal) when marshal operation
-/// on TPM protocol compliant data fails.
-/// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
-/// Returns [`Unmarshal`](crate::TpmCryptoError::Unmarshal) when unmarshal
-/// operation on TPM protocol compliant data fails.
+/// Returns [`TpmCryptoError::InvalidHash`] for an unsupported Name algorithm,
+/// [`TpmCryptoError::Marshal`] if the public area cannot be encoded,
+/// [`TpmCryptoError::Openssl`] if hashing fails, or
+/// [`TpmCryptoError::Unmarshal`] if the result does not fit in a Name.
 pub fn tpm_make_name(
     public: &tpm2_protocol::data::TpmtPublic,
 ) -> Result<tpm2_protocol::data::Tpm2bName, TpmCryptoError> {

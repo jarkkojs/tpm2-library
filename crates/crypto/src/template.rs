@@ -36,6 +36,7 @@ impl Default for TpmPublicTemplate {
 }
 
 impl TpmPublicTemplate {
+    /// Creates a keyed hash template with no scheme or Name algorithm.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -58,9 +59,7 @@ impl TpmPublicTemplate {
         }
     }
 
-    /// Sets the public ID and parameters.
-    ///
-    /// This method implicitly sets the object type.
+    /// Sets the public ID and parameters and infers the object type from them.
     ///
     /// # Errors
     ///
@@ -84,24 +83,28 @@ impl TpmPublicTemplate {
         Ok(self)
     }
 
+    /// Sets the hash algorithm used to compute the object's Name.
     #[must_use]
     pub fn with_name_alg(mut self, name_alg: TpmHash) -> Self {
         self.name_alg = name_alg.into();
         self
     }
 
+    /// Sets the object's authorization policy digest.
     #[must_use]
     pub const fn with_auth_policy(mut self, auth_policy: Tpm2bDigest) -> Self {
         self.auth_policy = auth_policy;
         self
     }
 
+    /// Replaces the object's attribute flags.
     #[must_use]
     pub const fn with_object_attributes(mut self, object_attributes: TpmaObject) -> Self {
         self.object_attributes = object_attributes;
         self
     }
 
+    /// Sets the symmetric parameters used to protect child objects.
     #[must_use]
     pub const fn with_symmetric(mut self, symmetric: TpmtSymDefObject) -> Self {
         self.symmetric = symmetric;

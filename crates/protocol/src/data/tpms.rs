@@ -567,9 +567,8 @@ impl TpmUnmarshal for TpmsAttest {
 
 /// Borrowed view over a marshaled [`TpmsAttest`].
 ///
-/// The leading magic word is validated against
-/// [`TPM_GENERATED_VALUE`](crate::constant::TPM_GENERATED_VALUE) during the
-/// cast and is therefore not exposed as a field.
+/// The cast checks the magic word against [`TPM_GENERATED_VALUE`]. The view
+/// omits that field.
 pub struct TpmsAttestView<'a> {
     /// The attestation structure tag selecting the [`attested`](Self::attested) body.
     pub attest_type: TpmSt,

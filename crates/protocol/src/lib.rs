@@ -2,34 +2,20 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! # TPM 2.0 Protocol
+//! TPM 2.0 commands, responses, and wire types.
 //!
-//! A library for marshaling and unmarshaling TCG TPM 2.0 protocol messages.
+//! [`frame::TpmCommand`] and [`frame::TpmResponse`] borrow caller-owned
+//! bytes. A wire view reads big-endian scalar fields by value without copying
+//! the payload. Use [`TpmUnmarshal`] to decode an owned value and [`TpmMarshal`]
+//! to encode one into a caller-supplied buffer with [`TpmWriter`].
 //!
-//! ## Constraints
+//! # Wire format constraints
 //!
-//! * `alloc` is disallowed.
-//! * Dependencies are disallowed.
-//! * Developer dependencies are disallowed.
-//! * Panics are disallowed.
-//!
-//! ## Design Goals
-//!
-//! * The crate must compile with GNU make and rustc without any external
-//!   dependencies.
-//!
-//! ## Zero-Copy Contract
-//!
-//! Read-side protocol APIs operate on caller-owned byte slices and return
-//! borrowed wire views into those slices. Implementations must not copy payload
-//! bytes to inspect frames or nested TPM values. Scalar fields may be read by
-//! value from their big-endian wire representation.
-//!
-//! Validation must prove all exposed borrowed views are bounded by the original
-//! input slice. Any malformed length, tag, selector, or trailing byte condition
-//! must be reported as [`TpmError`] instead of panicking.
-//!
-//! The crate does not use the external `zerocopy` crate.
+//! Borrowed fields must lie within the input slice. Invalid lengths, tags,
+//! selectors, and unexpected trailing bytes must return a [`TpmError`] rather
+//! than cause a panic. The crate uses `core` without `alloc` or external
+//! dependencies. The wire tests must also build with `rustc` and GNU Make
+//! alone, without Cargo or development dependencies.
 
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -39,11 +25,14 @@
 #![recursion_limit = "256"]
 
 pub mod basic;
+/// Constants and size limits from the TPM specification.
 pub mod constant;
+/// TPM data structures, unions, and algorithm identifiers.
 pub mod data;
 mod error;
 #[macro_use]
 pub mod r#macro;
+/// Command and response frames and their typed bodies.
 pub mod frame;
 
 pub use self::error::{TpmError, TpmResult, tpm_offset, tpm_value};
@@ -477,8 +466,7 @@ impl<'a> TpmWriter<'a> {
     }
 }
 
-/// Provides two ways to determine the size of an oBject: a compile-time maximum
-/// and a runtime exact size.
+/// Provides the maximum and actual encoded sizes of a TPM value.
 pub trait TpmSized {
     /// The estimated size of the object in its serialized form evaluated at
     /// compile-time (always larger than the realized length).

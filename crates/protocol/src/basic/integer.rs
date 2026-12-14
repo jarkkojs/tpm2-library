@@ -32,21 +32,25 @@ impl<T, const N: usize> Clone for TpmInt<T, N> {
 }
 
 impl<T, const N: usize> TpmInt<T, N> {
+    /// Constructs an integer from its big-endian wire representation.
     #[must_use]
     pub const fn from_be_bytes(bytes: [u8; N]) -> Self {
         Self(bytes, PhantomData)
     }
 
+    /// Borrows the big-endian bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; N] {
         &self.0
     }
 
+    /// Borrows the big-endian bytes for in-place modification.
     #[must_use]
     pub fn as_bytes_mut(&mut self) -> &mut [u8; N] {
         &mut self.0
     }
 
+    /// Returns the integer's big-endian bytes.
     #[must_use]
     pub const fn to_be_bytes(self) -> [u8; N] {
         self.0
@@ -280,16 +284,19 @@ macro_rules! tpm_int {
         }
 
         impl TpmInt<$raw, $n> {
+            /// Encodes a native integer in big-endian byte order.
             #[must_use]
             pub const fn new(value: $raw) -> Self {
                 Self::from_be_bytes(<$raw>::to_be_bytes(value))
             }
 
+            /// Decodes the wire bytes as a native integer.
             #[must_use]
             pub const fn value(self) -> $raw {
                 <$raw>::from_be_bytes(self.to_be_bytes())
             }
 
+            /// Replaces the wire bytes with the big-endian encoding of `value`.
             pub const fn set(&mut self, value: $raw) {
                 *self = Self::new(value);
             }

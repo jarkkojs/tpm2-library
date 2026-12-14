@@ -2,7 +2,11 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! Manages caching for TPM keys.
+//! Saved TPM 2.0 object contexts indexed by Name and virtual handle.
+//!
+//! [`VtpmCache`] keeps [`VtpmKey`] records in a directory between invocations.
+//! The caller saves and loads contexts on the TPM. Call [`VtpmCache::flush`]
+//! to check for write errors before dropping the cache.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
@@ -80,26 +84,31 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), VtpmError> {
 }
 
 impl VtpmKey {
+    /// Returns the virtual or persistent handle used to index this record.
     #[must_use]
     pub fn handle(&self) -> TpmHandle {
         self.handle
     }
 
+    /// Borrows the object's public area.
     #[must_use]
     pub fn public(&self) -> &TpmtPublic {
         &self.public
     }
 
+    /// Borrows the parent public area recorded with the object.
     #[must_use]
     pub fn parent(&self) -> &TpmtPublic {
         &self.parent
     }
 
+    /// Borrows the saved TPM context.
     #[must_use]
     pub fn context(&self) -> &TpmsContext {
         &self.context
     }
 
+    /// Borrows the object's policy commands in execution order.
     #[must_use]
     pub fn policy(&self) -> &[Box<dyn VtpmPolicyCommand>] {
         &self.policy
@@ -516,30 +525,27 @@ impl<'a> VtpmCache<'a> {
         self.save()
     }
 
-    /// Finalizes the cache by saving all dirty contexts.
+    /// Writes dirty contexts to disk and logs any error.
     ///
-    /// This method is called automatically when the cache is dropped, but can
-    /// be invoked earlier to force a flush at a known point. Calling it
-    /// multiple times is safe.
+    /// Dropping the cache calls this method. Use [`Self::flush`] to handle
+    /// write errors directly.
     pub fn teardown(&mut self) {
         if let Err(e) = self.flush() {
             log::error!("teardown: {e:#}");
         }
     }
 
-    /// Creates a new [`VtpmKey`](crate::VtpmKey) instance for a transient key,
-    /// and saves the given context to the cache together with its associated
-    /// metadata.
+    /// Caches a transient object's context and returns its virtual handle.
+    ///
+    /// The new [`VtpmKey`] is written to disk on the next [`Self::flush`].
     ///
     /// # Errors
     ///
-    /// Returns [`TooManyHandles`](crate::VtpmError::TooManyHandles) when no free VTPM
-    /// handle slot is found.
+    /// Returns [`VtpmError::TooManyHandles`] if no virtual handle is free.
     /// Returns [`TooManyPolicies`](crate::VtpmError::TooManyPolicies) or
     /// [`RecordTooLarge`](crate::VtpmError::RecordTooLarge) when the record
     /// would exceed the limits enforced on load.
-    /// Returns [`Crypto`](crate::VtpmError::Crypto) if name
-    /// calculation fails.
+    /// Returns [`VtpmError::Crypto`] if computing the object's Name fails.
     pub fn save_transient(
         &mut self,
         context: TpmsContext,

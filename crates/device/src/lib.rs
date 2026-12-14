@@ -2,6 +2,14 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
+//! TPM 2.0 command transport and authorization.
+//!
+//! [`TpmDevice`] sends commands over a [`TpmTransport`]. The response borrows
+//! the device's buffer. Unmarshal its body to keep it across commands.
+//! [`TpmResponder`] uses the same transport to receive commands and send replies.
+//!
+//! Use [`TpmPassword`], [`TpmPolicySession`], or [`TpmHmacSession`] to authorize
+//! commands. Release a session with [`TpmSession::flush`].
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 
@@ -130,19 +138,13 @@ impl From<TpmRc> for TpmDeviceError {
     }
 }
 
-/// Executes a closure with a mutable reference to a `TpmDevice`.
-///
-/// This helper function centralizes the boilerplate for safely acquiring a
-/// mutable borrow of a `TpmDevice` from the shared `Rc<RefCell<...>>`.
+/// Calls `function` with an exclusive borrow of the shared [`TpmDevice`].
 ///
 /// # Errors
 ///
-/// Returns [`MissingDevice`](crate::TpmDeviceError::MissingDevice) when no device
-/// is present.
-/// Returns [`AlreadyBorrowed`](crate::TpmDeviceError::AlreadyBorrowed) when the
-/// device is already mutably borrowed.
-/// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants depending
-/// on function.
+/// Returns [`TpmDeviceError::MissingDevice`] if `device` is `None` or
+/// [`TpmDeviceError::AlreadyBorrowed`] if the device is already borrowed.
+/// Propagates errors returned by `function`.
 pub fn with_device<F, T, E>(device: Option<&Rc<RefCell<TpmDevice>>>, function: F) -> Result<T, E>
 where
     F: FnOnce(&mut TpmDevice) -> Result<T, E>,
@@ -301,23 +303,14 @@ impl TpmDevice {
         }
     }
 
-    /// Performs the whole TPM command transmission process.
+    /// Sends a command and borrows its response from the device buffer.
     ///
     /// # Errors
     ///
-    /// Returns [`Interrupted`](crate::TpmDeviceError::Interrupted) when the
-    /// interrupt callback requests cancellation.
-    /// Returns [`Io`](crate::TpmDeviceError::Io) when a write, flush, or read
-    /// operation on the device file fails, or when polling the device file
-    /// descriptor fails.
-    /// Returns [`Marshal`](crate::TpmDeviceError::Marshal) when marshal
-    /// operation on TPM protocol compliant data fails.
-    /// Returns [`Timeout`](crate::TpmDeviceError::Timeout) when the TPM does
-    /// not respond within the configured timeout.
-    /// Returns [`TpmRc`](crate::TpmDeviceError::TpmRc) when the TPM returns an
-    /// error code.
-    /// Returns [`Unmarshal`](crate::TpmDeviceError::Unmarshal) when unmarshal
-    /// operation on TPM protocol compliant data fails.
+    /// Returns [`TpmDeviceError::Marshal`] if the command cannot be encoded,
+    /// [`TpmDeviceError::Unmarshal`] if the response is malformed, or
+    /// [`TpmDeviceError::TpmRc`] if the TPM rejects the command.
+    /// Propagates transport errors, including timeouts and interruptions.
     pub fn transmit<C: TpmFrame>(
         &mut self,
         command: &C,
@@ -393,15 +386,11 @@ impl TpmDevice {
         Ok(())
     }
 
-    /// Fetches a complete list of capabilities from the TPM, handling
-    /// pagination.
+    /// Collects capability entries across all pages returned by the TPM.
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from fetching or decoding a page.
     fn get_capability<T, F, N>(
         &mut self,
         cap: TpmCap,
@@ -444,10 +433,8 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Returns [`TpmDeviceError::MissingCapability`] if the TPM does not
+    /// return algorithm properties. Propagates command and decoding errors.
     pub fn fetch_algorithm_properties(&mut self) -> Result<Vec<TpmsAlgProperty>, TpmDeviceError> {
         self.get_capability(
             TpmCap::Algs,
@@ -465,10 +452,8 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Returns [`TpmDeviceError::MissingCapability`] if the TPM does not
+    /// return a handle list. Propagates command and decoding errors.
     pub fn fetch_handles(&mut self, class: TpmHt) -> Result<Vec<TpmHandle>, TpmDeviceError> {
         let class_prefix = (class as u32) << 24;
 
@@ -494,10 +479,8 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Returns [`TpmDeviceError::MissingCapability`] if the TPM does not
+    /// return a curve list. Propagates command and decoding errors.
     pub fn fetch_ecc_curves(&mut self) -> Result<Vec<TpmEccCurve>, TpmDeviceError> {
         self.get_capability(
             TpmCap::EccCurves,
@@ -515,16 +498,10 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns
-    /// [`MissingPcrBanks`](crate::TpmDeviceError::MissingPcrBanks)
-    /// when no PCR banks are available.
-    /// Return
-    /// [`PcrBankSelectionMismatch`](crate::TpmDeviceError::PcrBankSelectionMismatch)
-    /// when the PCR selection masks differ between active banks.
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Returns [`TpmDeviceError::MissingCapability`] for an unexpected
+    /// capability, [`TpmDeviceError::MissingPcrBanks`] if no bank is active,
+    /// or [`TpmDeviceError::PcrBankSelectionMismatch`] if the active banks
+    /// have different selection masks. Propagates command and decoding errors.
     pub fn fetch_pcr_bank_list(
         &mut self,
     ) -> Result<(Vec<TpmAlgId>, TpmsPcrSelect), TpmDeviceError> {
@@ -572,15 +549,11 @@ impl TpmDevice {
         Ok((algs, select))
     }
 
-    /// Fetches and returns one page of capabilities of a certain type from the
-    /// TPM.
+    /// Reads one page of capability data.
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from [`Self::transmit`] and response decoding.
     fn get_capability_page(
         &mut self,
         cap: TpmCap,
@@ -606,10 +579,8 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Returns [`TpmDeviceError::MissingCapability`] if the TPM does not
+    /// return the property. Propagates command and decoding errors.
     pub fn fetch_tpm_property(&mut self, property: TpmPt) -> Result<u32, TpmDeviceError> {
         let (_, cap_data) = self.get_capability_page(
             TpmCap::TpmProperties,
@@ -632,10 +603,7 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from [`Self::transmit`] and response decoding.
     pub fn read_public(
         &mut self,
         handle: TpmHandle,
@@ -649,14 +617,12 @@ impl TpmDevice {
         Ok((body.out_public.inner, body.name))
     }
 
-    /// Finds a persistent handle by its `Tpm2bName`.
+    /// Returns the first persistent handle with the requested Name, or `None`.
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from [`Self::fetch_handles`] and [`Self::read_public`],
+    /// except for handles that disappear during the search.
     pub fn find_persistent(
         &mut self,
         target_name: &Tpm2bName,
@@ -685,10 +651,7 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from [`Self::transmit`] and response decoding.
     pub fn save_context(&mut self, save_handle: TpmHandle) -> Result<TpmsContext, TpmDeviceError> {
         let cmd = TpmContextSaveCommand {
             handles: [save_handle],
@@ -705,10 +668,7 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`ResponseMismatch`](crate::TpmDeviceError::ResponseMismatch)
-    /// when receiving unepected TPM response.
-    /// Returns other [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from [`Self::transmit`] and response decoding.
     pub fn load_context(&mut self, context: TpmsContext) -> Result<TpmHandle, TpmDeviceError> {
         let cmd = TpmContextLoadCommand {
             context,
@@ -723,13 +683,11 @@ impl TpmDevice {
         Ok(handle)
     }
 
-    /// Flushes a transient object or session from the TPM and removes it from
-    /// the cache.
+    /// Flushes a transient object or session from the TPM.
     ///
     /// # Errors
     ///
-    /// Returns [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from [`Self::transmit`].
     pub fn flush_context(&mut self, handle: TpmHandle) -> Result<(), TpmDeviceError> {
         let cmd = TpmFlushContextCommand {
             flush_handle: handle,
@@ -743,8 +701,8 @@ impl TpmDevice {
     ///
     /// # Errors
     ///
-    /// Returns [`TpmDeviceError`](crate::TpmDeviceError) variants when
-    /// [`TpmDevice::transmit`](crate::TpmDevice::transmit) fails.
+    /// Propagates errors from [`Self::load_context`] and [`Self::flush_context`].
+    /// A missing handle during loading counts as success.
     pub fn flush_session(&mut self, context: TpmsContext) -> Result<(), TpmDeviceError> {
         match self.load_context(context) {
             Ok(handle) => self.flush_context(handle),
@@ -791,14 +749,13 @@ impl TpmResponder {
         }
     }
 
-    /// Receives the next command frame, returning its raw bytes.
+    /// Receives a command and borrows its bytes from the responder buffer.
     ///
     /// # Errors
     ///
     /// Returns [`Io`](crate::TpmDeviceError::Io) with
     /// [`UnexpectedEof`](std::io::ErrorKind::UnexpectedEof) when the peer
-    /// disconnects, or other [`TpmDeviceError`](crate::TpmDeviceError)
-    /// variants when the transport fails.
+    /// disconnects. Propagates other transport errors.
     pub fn recv_command(&mut self) -> Result<&[u8], TpmDeviceError> {
         self.transport.recv(&mut self.command)?;
         Ok(&self.command)
@@ -808,8 +765,7 @@ impl TpmResponder {
     ///
     /// # Errors
     ///
-    /// Returns a [`TpmDeviceError`](crate::TpmDeviceError) when the transport
-    /// fails to send the frame.
+    /// Propagates errors from [`TpmTransport::send`].
     pub fn send_response(&mut self, frame: &[u8]) -> Result<(), TpmDeviceError> {
         self.transport.send(frame)
     }
@@ -822,9 +778,8 @@ impl TpmResponder {
     ///
     /// # Errors
     ///
-    /// Returns a [`TpmDeviceError`](crate::TpmDeviceError) when receiving a
-    /// command or sending a response fails for any reason other than a clean
-    /// disconnect.
+    /// Propagates errors from receiving, handling, or replying to a command,
+    /// except for a disconnect while waiting for the next command.
     pub fn serve<H>(&mut self, mut handler: H) -> Result<(), TpmDeviceError>
     where
         H: FnMut(&[u8]) -> Vec<u8>,

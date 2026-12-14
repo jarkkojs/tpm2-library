@@ -39,6 +39,7 @@ macro_rules! tpm_enum {
         }
 
         impl $name {
+            /// Returns the numeric value assigned by the TPM specification.
             #[must_use]
             pub const fn value(self) -> $repr {
                 self as $repr

@@ -5,8 +5,7 @@
 use crate::{TpmKeyError, asn1::TpmKeyCommandAsn1};
 use tpm2_protocol::data::TpmCc;
 
-/// A TPM policy command blob encoded according to the ASN.1 specification
-/// encoding rules.
+/// A command code and its `TPMKey` policy body, without a TPM frame header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TpmKeyPolicyCommand {
     cc: TpmCc,
@@ -14,23 +13,26 @@ pub struct TpmKeyPolicyCommand {
 }
 
 impl TpmKeyPolicyCommand {
+    /// Takes ownership of the encoded body for command `cc`.
     #[must_use]
     pub const fn new(cc: TpmCc, body: Vec<u8>) -> Self {
         TpmKeyPolicyCommand { cc, body }
     }
 
+    /// Returns the TPM command code.
     #[must_use]
     pub const fn cc(&self) -> TpmCc {
         self.cc
     }
 
+    /// Borrows the encoded policy body.
     #[must_use]
     pub const fn body(&self) -> &Vec<u8> {
         &self.body
     }
 }
 
-/// A TPM key policy.
+/// An optional name and a sequence of `TPMKey` authorization policy commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TpmKeyAuthPolicy {
     name: Option<String>,
@@ -38,11 +40,13 @@ pub struct TpmKeyAuthPolicy {
 }
 
 impl TpmKeyAuthPolicy {
+    /// Takes ownership of the name and policy commands.
     #[must_use]
     pub const fn new(name: Option<String>, policy: Vec<TpmKeyPolicyCommand>) -> Self {
         TpmKeyAuthPolicy { name, policy }
     }
 
+    /// Creates an unnamed policy with no commands.
     #[must_use]
     pub const fn empty() -> Self {
         TpmKeyAuthPolicy {
@@ -51,20 +55,25 @@ impl TpmKeyAuthPolicy {
         }
     }
 
+    /// Borrows the optional policy name.
     #[must_use]
     pub const fn name(&self) -> &Option<String> {
         &self.name
     }
 
+    /// Borrows the policy commands in file order.
     #[must_use]
     pub const fn policy(&self) -> &Vec<TpmKeyPolicyCommand> {
         &self.policy
     }
+
+    /// Returns the number of commands in the policy.
     #[must_use]
     pub fn len(&self) -> usize {
         self.policy.len()
     }
 
+    /// Returns `true` if the policy contains no commands.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.policy.is_empty()

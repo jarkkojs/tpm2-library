@@ -2,36 +2,26 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! A reader and writer for the [TPM 2.0
-//! Key](https://www.hansenpartnership.com/draft-bottomley-tpm2-keys.html) ASN.1
-//! files.
+//! ASN.1 [TPMKey] files in PEM and DER formats.
 //!
-//! ## Policy command bodies
+//! [`TpmKeyFile`] stores a key's public and private areas, parent handle,
+//! and optional policy commands. Use [`TpmKeyFile::from_pem`] or
+//! [`TpmKeyFile::from_der`] to read a file without loading the object on a TPM.
 //!
-//! Only the parameter area for each policy command is stored. This includes
-//! neither TPM framing (tag/length/sessions) nor handle areas.
+//! # Policy command bodies
 //!
-//! ## Policy commands with zero parameters
+//! A [`TpmKeyPolicyCommand`] stores the command code separately from the body.
+//! The body normally contains just the command parameters, without a frame
+//! header, handles, or authorization area. `TPM2_PolicyAuthValue`,
+//! `TPM2_PolicyPassword`, `TPM2_PolicyGetDigest`, `TPM2_PolicyRestart`, and
+//! `TPM2_PolicyPhysicalPresence` have empty bodies.
 //!
-//! The policy commands having no parameters must have their bodies empty.
+//! Two commands use TPMKey-specific field sequences:
 //!
-//! These commands are:
+//! - `TPM2_PolicyAuthorize`: `TPM2B_PUBLIC`, `TPM2B_DIGEST`, `TPMT_SIGNATURE`.
+//! - `TPM2_PolicySecret`: `TPM_HANDLE`, `TPM2B_NAME`, `TPM2B_DIGEST`.
 //!
-//! * `TPM2_PolicyAuthValue`
-//! * `TPM2_PolicyPassword`
-//! * `TPM2_PolicyGetDigest`
-//! * `TPM2_PolicyRestart`
-//! * `TPM2_PolicyPhysicalPresence`
-//!
-//! ## `TPM2_PolicyAuthorize`
-//!
-//! The command body for `TPM2_PolicyAuthorize` has `TPM2B_PUBLIC`,
-//! `TPM2B_DIGEST` and `TPMT_SIGNATURE` serialized in sequence.
-//!
-//! ## `TPM2_PolicySecret`
-//!
-//! The command body for `TPM2_PolicySecret` has `TPM_HANDLE`, `TPM2B_NAME` and
-//! `TPM2B_DIGEST` serialized in sequence.
+//! [TPMKey]: https://www.hansenpartnership.com/draft-bottomley-tpm2-keys.html
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
@@ -146,6 +136,7 @@ impl Default for TpmKeyFile {
 }
 
 impl TpmKeyFile {
+    /// Creates an empty file with the loadable key type and parent handle zero.
     #[must_use]
     pub fn new() -> Self {
         let public = Tpm2bPublic::default();
@@ -164,12 +155,14 @@ impl TpmKeyFile {
         }
     }
 
+    /// Sets the key type used to select the ASN.1 object identifier.
     #[must_use]
     pub fn with_kind(mut self, kind: TpmKeyType) -> Self {
         self.kind = kind;
         self
     }
 
+    /// Marshals the public area and records its object type.
     #[must_use]
     #[allow(clippy::needless_pass_by_value)]
     pub fn with_public(mut self, public: Tpm2bPublic) -> Self {
@@ -178,13 +171,14 @@ impl TpmKeyFile {
         self
     }
 
+    /// Marshals the private area for storage in the file.
     #[must_use]
     pub fn with_private(mut self, private: Tpm2bPrivate) -> Self {
         self.private = tpm_marshal_array(&[&private]).unwrap_or_default();
         self
     }
 
-    /// Set the public key from a `TPM2B_PUBLIC` wire representation.
+    /// Sets the public area from a marshaled `TPM2B_PUBLIC`.
     ///
     /// # Errors
     ///
@@ -197,7 +191,7 @@ impl TpmKeyFile {
         Ok(self)
     }
 
-    /// Set the private key from a `TPM2B_PRIVATE` wire representation.
+    /// Sets the private area from a marshaled `TPM2B_PRIVATE`.
     ///
     /// # Errors
     ///
@@ -210,12 +204,14 @@ impl TpmKeyFile {
         Ok(self)
     }
 
+    /// Records whether the object has an empty authorization value.
     #[must_use]
     pub fn with_empty_auth(mut self, empty_auth: bool) -> Self {
         self.empty_auth = empty_auth;
         self
     }
 
+    /// Replaces the policy with a copy of the supplied commands.
     #[must_use]
     pub fn with_policy(mut self, policy: &[TpmKeyPolicyCommand]) -> Self {
         policy.clone_into(&mut self.policy);
@@ -238,6 +234,7 @@ impl TpmKeyFile {
         self
     }
 
+    /// Sets the `authPolicy` entries or removes the field for an empty list.
     #[must_use]
     pub fn with_auth_policy(mut self, auth_policy: Vec<TpmKeyAuthPolicy>) -> Self {
         self.auth_policy = if auth_policy.is_empty() {
@@ -248,6 +245,7 @@ impl TpmKeyFile {
         self
     }
 
+    /// Sets the description or removes the field for an empty string.
     #[must_use]
     pub fn with_description(mut self, description: String) -> Self {
         self.description = if description.is_empty() {
@@ -258,28 +256,33 @@ impl TpmKeyFile {
         self
     }
 
+    /// Sets the handle of the parent object or hierarchy.
     #[must_use]
     pub fn with_parent(mut self, parent: TpmHandle) -> Self {
         self.parent = parent;
         self
     }
 
+    /// Records whether the parent uses RSA.
     #[must_use]
     pub fn with_rsa_parent(mut self, rsa_parent: bool) -> Self {
         self.rsa_parent = rsa_parent;
         self
     }
 
+    /// Returns the key type represented by the ASN.1 object identifier.
     #[must_use]
     pub fn kind(&self) -> TpmKeyType {
         self.kind
     }
 
+    /// Returns `true` if the file marks the authorization value as empty.
     #[must_use]
     pub fn empty_auth(&self) -> bool {
         self.empty_auth
     }
 
+    /// Borrows the policy commands in file order.
     #[must_use]
     pub fn policy(&self) -> &Vec<TpmKeyPolicyCommand> {
         &self.policy
@@ -292,42 +295,49 @@ impl TpmKeyFile {
         &self.secret
     }
 
+    /// Borrows the optional `authPolicy` entries.
     #[must_use]
     pub fn auth_policy(&self) -> &Option<Vec<TpmKeyAuthPolicy>> {
         &self.auth_policy
     }
 
+    /// Borrows the optional key description.
     #[must_use]
     pub fn description(&self) -> &Option<String> {
         &self.description
     }
 
+    /// Returns `true` if the file specifies an RSA parent.
     #[must_use]
     pub fn rsa_parent(&self) -> bool {
         self.rsa_parent
     }
 
+    /// Returns the handle of the parent object or hierarchy.
     #[must_use]
     pub fn parent(&self) -> TpmHandle {
         self.parent
     }
 
+    /// Borrows the marshaled `TPM2B_PUBLIC`, including its size prefix.
     #[must_use]
     pub fn public(&self) -> &[u8] {
         &self.public
     }
 
+    /// Borrows the marshaled `TPM2B_PRIVATE`, including its size prefix.
     #[must_use]
     pub fn private(&self) -> &[u8] {
         &self.private
     }
 
+    /// Returns the object type from the public area, not the Name algorithm.
     #[must_use]
     pub const fn public_alg(&self) -> TpmAlgId {
         self.public_alg
     }
 
-    /// Serialize this key into PEM bytes.
+    /// Encodes the key as a PEM string.
     ///
     /// # Errors
     ///
@@ -346,7 +356,7 @@ impl TpmKeyFile {
         Ok(pem::encode_config(&pem, cfg))
     }
 
-    /// Parse a key from PEM bytes.
+    /// Decodes a PEM-encoded `TPMKey` file.
     ///
     /// # Errors
     ///
@@ -377,7 +387,7 @@ impl TpmKeyFile {
         }
     }
 
-    /// Serialize this key into DER bytes.
+    /// Encodes the key as DER bytes.
     ///
     /// # Errors
     ///
@@ -413,7 +423,7 @@ impl TpmKeyFile {
         rasn::der::encode(&asn1).map_err(TpmKeyError::Asn1Encode)
     }
 
-    /// Parse a key from DER bytes.
+    /// Decodes a DER-encoded `TPMKey` file.
     ///
     /// # Errors
     ///

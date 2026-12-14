@@ -2,21 +2,13 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! A parser and compiler for TPM 2.0 policy language expressions.
+//! TPM 2.0 policy expressions and their compiled commands and digests.
 //!
-//! This crate parses a policy language string into a [`TpmPolicyExpression`]
-//! abstract syntax tree. Parsing and compilation use caller-provided
-//! [`TpmPolicyContext`] data for TPM object names and PCR banks.
-//!
-//! The main entry points are:
-//!
-//! - [`TpmPolicyExpression::parse()`] to parse a policy expression.
-//! - [`TpmPolicyExpression::compile()`] to compile a parsed expression into a
-//!   [`TpmCompiledPolicy`].
-//! - [`TpmPolicyExpression::from_commands()`] to reconstruct an expression from
-//!   TPM policy commands.
-//!
-//! Fallible operations return [`TpmPolicyError`].
+//! Supply object Names and PCR values in a [`TpmPolicyContext`]. Parse an
+//! expression with [`TpmPolicyExpression::parse`], then call
+//! [`TpmPolicyExpression::compile`] to compute a [`TpmCompiledPolicy`]
+//! without opening a device. Use [`TpmPolicyExpression::from_commands`]
+//! to reconstruct an expression from a sequence of policy commands.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
@@ -88,7 +80,7 @@ impl TpmPolicyContext {
         })
     }
 
-    /// Returns the name associated with a handle, if any.
+    /// Borrows the Name associated with a handle, if present.
     #[must_use]
     pub fn name(&self, handle: TpmHandle) -> Option<&Tpm2bName> {
         self.names.get(&handle)
@@ -133,8 +125,8 @@ impl TpmPolicyContextBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`PcrCountMismatch`](crate::TpmPolicyError::PcrCountMismatch) when
-    /// PCR banks don't have exact same amount of PCRs.
+    /// Returns [`TpmPolicyError::PcrCountMismatch`] if the PCR banks have
+    /// different numbers of registers.
     pub fn build(self) -> Result<TpmPolicyContext, TpmPolicyError> {
         TpmPolicyContext::new(self.names, self.pcrs)
     }
