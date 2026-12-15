@@ -322,6 +322,12 @@ fn parse_primary<'a>(
             Ok(expr)
         }
         Token::Ident(name) => match *name {
+            "authvalue" => {
+                if tokens.next() != Some(&Token::LParen) || tokens.next() != Some(&Token::RParen) {
+                    return Err(TpmPolicyError::InvalidExpression);
+                }
+                Ok(TpmPolicyExpression::AuthValue)
+            }
             "pcr" => Ok(parse_pcr_call(tokens, context)?),
             "secret" => Ok(parse_secret_call(tokens, context)?),
             _ => parse_literal(name),
@@ -483,6 +489,13 @@ impl TpmPolicySession {
             hash_alg,
             digest_size,
         })
+    }
+
+    fn policy_auth_value(&mut self) -> Result<(), TpmPolicyError> {
+        let code = (TpmCc::PolicyAuthValue as u32).to_be_bytes();
+        let digest = self.hash_alg.digest(&[self.digest.as_ref(), &code])?;
+        self.digest = Tpm2bDigest::try_from(digest.as_slice())?;
+        Ok(())
     }
 
     /// Applies a `TPM2_PolicyPCR` action to the session.

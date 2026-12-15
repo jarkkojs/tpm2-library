@@ -12,8 +12,8 @@ use tpm2_protocol::{
         Tpm2bDigest, Tpm2bName, Tpm2bNonce, TpmAlgId, TpmHt, TpmRh, TpmlDigest, TpmlPcrSelection,
     },
     frame::{
-        TpmAuthCommands, TpmCommandValue as TpmCommand, TpmFrame, TpmPolicyOrCommand,
-        TpmPolicyPcrCommand, TpmPolicyRestartCommand, TpmPolicySecretCommand,
+        TpmAuthCommands, TpmCommandValue as TpmCommand, TpmFrame, TpmPolicyAuthValueCommand,
+        TpmPolicyOrCommand, TpmPolicyPcrCommand, TpmPolicyRestartCommand, TpmPolicySecretCommand,
     },
 };
 
@@ -47,6 +47,7 @@ impl TpmCompiledPolicy {
 /// A parsed TPM policy expression.
 #[derive(Debug, Eq, Clone, PartialEq)]
 pub enum TpmPolicyExpression {
+    AuthValue,
     Pcr {
         selections: TpmlPcrSelection,
         digest: Option<Tpm2bDigest>,
@@ -63,6 +64,7 @@ pub enum TpmPolicyExpression {
 impl fmt::Display for TpmPolicyExpression {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            TpmPolicyExpression::AuthValue => f.write_str("authvalue()"),
             TpmPolicyExpression::Pcr { selections, digest } => {
                 let selection_strings: Vec<String> = selections
                     .iter()
@@ -151,6 +153,7 @@ impl TpmPolicyExpression {
             let current_branch = stack.last_mut().ok_or(TpmPolicyError::MissingBranches)?;
 
             match command_body {
+                TpmCommand::PolicyAuthValue(_) => current_branch.push(Self::AuthValue),
                 TpmCommand::PolicyRestart(_) => {
                     stack.push(vec![]);
                 }
@@ -292,6 +295,14 @@ impl TpmPolicyExpression {
         context: &'a TpmPolicyContext,
     ) -> Result<Tpm2bDigest, TpmPolicyError> {
         match self {
+            TpmPolicyExpression::AuthValue => {
+                let cmd = TpmPolicyAuthValueCommand {
+                    handles: [0.into()],
+                };
+                command_list.push((TpmCommand::PolicyAuthValue(cmd), TpmAuthCommands::new()));
+                software_session.policy_auth_value()?;
+                Ok(software_session.get_digest())
+            }
             TpmPolicyExpression::And(branches) => {
                 for branch in branches {
                     branch.compile_walk(command_list, software_session, context)?;

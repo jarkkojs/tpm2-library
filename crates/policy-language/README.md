@@ -26,6 +26,10 @@ fn example(ctx: &TpmPolicyContext) -> Result<(), Box<dyn std::error::Error>> {
 It does not include the object's authorization value. Combine expressions
 with `and` and `or`. Use parentheses to group alternatives.
 
+`pcr(sha256:7,11,15) and authvalue()` requires both the measured state
+and proof of the sealed object's authorization value. Only the command
+code enters the policy digest, not the authorization value.
+
 The digest goes in the new object's public area. To use the object later,
 run the commands in a policy session on the TPM.
 
