@@ -24,7 +24,7 @@ use tpm2_protocol::{
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
-use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
+use tpm2_tpmkey::{TpmKeyError, TpmKeyFile, TpmKeyType};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
 use zeroize::Zeroizing;
 
@@ -70,8 +70,10 @@ impl Task for Load {
         _is_tty: bool,
     ) -> Result<()> {
         let input_bytes = read_file_input(self.input.as_deref())?;
-        let tpm_key =
-            TpmKeyFile::from_pem(&input_bytes).or_else(|_| TpmKeyFile::from_der(&input_bytes))?;
+        let tpm_key = match TpmKeyFile::from_pem(&input_bytes) {
+            Err(TpmKeyError::Pem(_)) => TpmKeyFile::from_der(&input_bytes)?,
+            result => result?,
+        };
         let parent = self
             .parent
             .require_value()
