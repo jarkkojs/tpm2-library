@@ -22,6 +22,10 @@ repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
 	|| die "not inside a Git repository"
 cd "$repo_root"
 
+printf '==> README line length\n'
+awk 'length > 80 { print FILENAME ":" FNR ": line exceeds 80 columns"; bad = 1 }
+	END { exit bad }' README.md crates/*/README.md
+
 printf '==> cargo build\n'
 $CARGO build --workspace --locked
 
