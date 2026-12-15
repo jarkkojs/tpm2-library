@@ -52,6 +52,16 @@ pub struct TpmPolicyContextBuilder {
 }
 
 impl TpmPolicyContext {
+    /// Parses selections for a target with `pcr_count` PCRs per bank.
+    /// No bank values are assumed: each PCR assertion must supply a digest
+    /// before compilation.
+    #[must_use]
+    pub fn offline(pcr_count: usize) -> Self {
+        Self {
+            pcr_count,
+            ..Self::default()
+        }
+    }
     /// Creates a new context builder.
     #[must_use]
     pub fn builder() -> TpmPolicyContextBuilder {
@@ -153,7 +163,7 @@ fn parse_tpml_pcr_selection_str(
             .parse::<TpmHash>()
             .map_err(|_| TpmPolicyError::InvalidPcrDigestAlgorithm)?;
 
-        if !context.pcrs.contains_key(&alg.into()) {
+        if !context.pcrs.is_empty() && !context.pcrs.contains_key(&alg.into()) {
             return Err(TpmPolicyError::MissingPcrBank(alg));
         }
 

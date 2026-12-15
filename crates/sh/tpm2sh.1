@@ -247,6 +247,25 @@ Extend platform configuration register (PCR)
 .I index
 with the input event and print the event digests.
 Specify the index in decimal or hexadecimal with a 0x prefix.
+.TP
+.B policy \fIhash expression\fR [\fB\-\-data\fI hex\fR] [\fB\-\-sign\fI key\fR [\fB\-\-policy\-ref\fI text\fR]]
+Compute a policy digest without opening a TPM, assuming 24 PCRs per bank.
+For each pcr() without an explicit digest, supply the predicted PCR values
+as concatenated hexadecimal bytes with \-\-data.
+Use expression order, then bank order and ascending PCR index within a bank.
+.IP
+With \-\-sign, sign the binary policy digest followed by the literal UTF-8
+bytes of the policyRef (empty by default, at most 64 bytes).
+Use the selected hash and a PEM private key as with openssl dgst.
+The output is the signature, not a TPMKey file.
+.IP
+Print the digest or signature in hexadecimal followed by a newline, even
+when redirected. Use \-O to write binary output to a new file instead.
+.EX
+    tpm2sh policy sha256 'pcr(sha256:11)' \-\-data "$pcr11"
+    tpm2sh policy sha256 'pcr(sha256:11)' \-\-data "$pcr11" \e
+        \-\-policy\-ref puavo\-vault \-\-sign release.pem \-O B.sig
+.EE
 .SS Other commands
 .TP
 .B random \fR[\fB\-\-bind\fI hierarchy\fR] \fIcount
@@ -296,6 +315,7 @@ Use a file to preserve the input byte for byte.
 Write output from
 .BR create ,
 .BR import ,
+.BR policy ,
 .BR random ,
 .BR seal ,
 or
