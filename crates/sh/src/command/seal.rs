@@ -222,7 +222,7 @@ impl Seal {
         let resp = task_state.execute(device, &create_cmd, Some(&auth))?;
         let resp = resp.unmarshal::<TpmCreateResponse>()?;
 
-        let policy = task_state.save_key_policy(device, policy_commands)?;
+        let (policy, paths) = task_state.save_key_policy(device, policy_commands)?;
 
         let tpm_key = TpmKeyFile::new()
             .with_kind(TpmKeyType::SealedData)
@@ -231,6 +231,7 @@ impl Seal {
             .with_private(resp.out_private)
             .with_parent(key_parent)
             .with_policy(&policy)
+            .with_auth_policy(paths)
             .with_description(self.description.clone().unwrap_or_default());
 
         write_key_data(writer, &tpm_key, self.output.as_deref())

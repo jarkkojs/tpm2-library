@@ -13,11 +13,12 @@ use tpm2_protocol::{
     },
     frame::{
         TpmAuthCommands, TpmCommandValue as TpmCommand, TpmFrame, TpmPolicyAuthValueCommand,
-        TpmPolicyOrCommand, TpmPolicyPcrCommand, TpmPolicyRestartCommand, TpmPolicySecretCommand,
+        TpmPolicyOrCommand, TpmPolicyPcrCommand, TpmPolicySecretCommand,
     },
 };
 
 /// Compiled TPM policy command stream and resulting policy digest.
+/// Each alternative ends in the same `PolicyOR`, followed by the common suffix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TpmCompiledPolicy {
     commands: Vec<(TpmCommand, TpmAuthCommands)>,
@@ -147,16 +148,13 @@ impl TpmPolicyExpression {
     pub fn from_commands<'a>(
         command_list: impl IntoIterator<Item = &'a TpmCommand>,
     ) -> Result<TpmPolicyExpression, TpmPolicyError> {
-        let mut stack: Vec<Vec<TpmPolicyExpression>> = vec![vec![]];
+        let mut current_branch = Vec::new();
+        let mut branches = Vec::new();
+        let mut digests = None;
 
         for command_body in command_list {
-            let current_branch = stack.last_mut().ok_or(TpmPolicyError::MissingBranches)?;
-
             match command_body {
                 TpmCommand::PolicyAuthValue(_) => current_branch.push(Self::AuthValue),
-                TpmCommand::PolicyRestart(_) => {
-                    stack.push(vec![]);
-                }
                 TpmCommand::PolicyPcr(cmd) => {
                     let selections = cmd.pcrs;
                     let digest = Some(cmd.pcr_digest);
@@ -179,42 +177,23 @@ impl TpmPolicyExpression {
                     current_branch.push(expr);
                 }
                 TpmCommand::PolicyOr(cmd) => {
-                    let num_branches = cmd.p_hash_list.iter().len();
-                    if stack.len() < num_branches {
-                        return Err(TpmPolicyError::MissingBranches);
+                    let list = digests.get_or_insert(&cmd.p_hash_list);
+                    if *list != &cmd.p_hash_list || current_branch.is_empty() {
+                        return Err(TpmPolicyError::UnexpectedBranches);
                     }
-
-                    let mut branches = Vec::with_capacity(num_branches);
-                    for _ in 0..num_branches {
-                        if let Some(branch_vec) = stack.pop() {
-                            branches.push(build_and_branch(branch_vec));
-                        } else {
-                            return Err(TpmPolicyError::MissingBranches);
-                        }
-                    }
-
-                    branches.reverse();
-                    let expr = TpmPolicyExpression::Or(branches);
-
-                    if let Some(branch_to_push_to) = stack.last_mut() {
-                        branch_to_push_to.push(expr);
-                    } else {
-                        return Err(TpmPolicyError::MissingBranches);
-                    }
+                    branches.push(build_and_branch(std::mem::take(&mut current_branch)));
                 }
                 _ => return Err(TpmPolicyError::InvalidCc(command_body.cc())),
             }
         }
 
-        if stack.len() != 1 {
-            return Err(TpmPolicyError::UnexpectedBranches);
+        if let Some(list) = digests {
+            if branches.len() != list.len() || !(2..=8).contains(&branches.len()) {
+                return Err(TpmPolicyError::MissingBranches);
+            }
+            current_branch.insert(0, Self::Or(branches));
         }
-
-        if let Some(final_branch) = stack.pop() {
-            Ok(build_and_branch(final_branch))
-        } else {
-            Err(TpmPolicyError::MissingBranches)
-        }
+        Ok(build_and_branch(current_branch))
     }
 
     /// Compiles the expression into typed commands and a policy digest.
@@ -248,8 +227,8 @@ impl TpmPolicyExpression {
     /// Rewrites the expression so that an OR never follows other terms in an
     /// AND chain.
     ///
-    /// `TPM2_PolicyRestart` and `TPM2_PolicyOR` reset the policy digest, which
-    /// would silently discard every assertion compiled before the OR. A chain
+    /// `TPM2_PolicyOR` resets the digest. Preserve earlier assertions by
+    /// putting them in each alternative. A chain
     /// `p and (b1 or b2) and s` is therefore distributed into
     /// `((p and b1) or (p and b2)) and s`.
     fn normalize(&self) -> TpmPolicyExpression {
@@ -450,18 +429,26 @@ impl TpmPolicyExpression {
             return Err(TpmPolicyError::InvalidExpression);
         };
 
+        if branches.len() < 2 {
+            return Err(TpmPolicyError::MissingBranches);
+        }
+        if branches.len() > 8 {
+            return Err(TpmPolicyError::TooManyBranches);
+        }
         let mut digest_list = TpmlDigest::new();
+        let mut paths = Vec::with_capacity(branches.len());
         for branch in branches {
-            let restart_cmd = TpmPolicyRestartCommand {
-                handles: [0.into()],
-            };
-            command_list.push((
-                TpmCommand::PolicyRestart(restart_cmd),
-                TpmAuthCommands::new(),
-            ));
+            let mut path = Vec::new();
             software_session.policy_restart()?;
-
-            let digest = branch.compile_walk(command_list, software_session, context)?;
+            let digest = branch.compile_walk(&mut path, software_session, context)?;
+            if path.is_empty()
+                || !path
+                    .iter()
+                    .all(|(cmd, _)| matches!(cmd, TpmCommand::PolicyPcr(_)))
+            {
+                return Err(TpmPolicyError::InvalidExpression);
+            }
+            paths.push(path);
 
             digest_list
                 .try_push(digest)
@@ -472,7 +459,10 @@ impl TpmPolicyExpression {
             p_hash_list: digest_list,
             handles: [0.into()],
         };
-        command_list.push((TpmCommand::PolicyOr(or_cmd), TpmAuthCommands::new()));
+        for path in paths {
+            command_list.extend(path);
+            command_list.push((TpmCommand::PolicyOr(or_cmd), TpmAuthCommands::new()));
+        }
         software_session.policy_or(&or_cmd)?;
 
         Ok(software_session.get_digest())

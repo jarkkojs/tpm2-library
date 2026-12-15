@@ -13,7 +13,7 @@
 //! A [`TpmKeyPolicyCommand`] stores the command code separately from the body.
 //! The body normally contains just the command parameters, without a frame
 //! header, handles, or authorization area. `TPM2_PolicyAuthValue`,
-//! `TPM2_PolicyPassword`, `TPM2_PolicyGetDigest`, `TPM2_PolicyRestart`, and
+//! `TPM2_PolicyPassword`, `TPM2_PolicyGetDigest`, and
 //! `TPM2_PolicyPhysicalPresence` have empty bodies.
 //!
 //! Two commands use TPMKey-specific field sequences:

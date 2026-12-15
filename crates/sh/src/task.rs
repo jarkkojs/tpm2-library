@@ -33,7 +33,7 @@ use tpm2_protocol::{
         TpmPolicySecretResponse, TpmResponse,
     },
 };
-use tpm2_tpmkey::TpmKeyPolicyCommand;
+use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyPolicyCommand};
 use tpm2_vtpm::{VtpmCache, VtpmPolicyCommand, VtpmPolicySecretCommand, vtpm_policy_command_from};
 
 /// Interface for reporting progress of long-running TPM operations.
@@ -272,13 +272,23 @@ impl<'a> TaskState<'a> {
         &self,
         device: &mut TpmDevice,
         commands: Vec<(TpmCommand, TpmAuthCommands)>,
-    ) -> Result<Vec<TpmKeyPolicyCommand>> {
-        let vtpm_policy = self.save_vtpm_policy(device, commands)?;
-        let mut key_policy = Vec::with_capacity(vtpm_policy.len());
-        for cmd in vtpm_policy {
-            key_policy.push(TpmKeyPolicyCommand::new(cmd.cc(), cmd.body()));
+    ) -> Result<(Vec<TpmKeyPolicyCommand>, Vec<TpmKeyAuthPolicy>)> {
+        let mut paths = Vec::new();
+        let mut policy = Vec::new();
+        let mut prefix = None;
+        for cmd in self.save_vtpm_policy(device, commands)? {
+            let step = TpmKeyPolicyCommand::new(cmd.cc(), cmd.body());
+            if step.cc() == TpmCc::PolicyOr {
+                paths.push(TpmKeyAuthPolicy::new(None, std::mem::take(&mut policy)));
+                prefix = Some(step);
+            } else {
+                policy.push(step);
+            }
         }
-        Ok(key_policy)
+        if let Some(prefix) = prefix {
+            policy.insert(0, prefix);
+        }
+        Ok((policy, paths))
     }
 
     /// Runs the `TPM2_Import` command to load a duplicate blob into the TPM.
@@ -677,7 +687,7 @@ impl<'a> TaskState<'a> {
         session: &TpmPolicySession,
         policy: &[Box<dyn VtpmPolicyCommand>],
     ) -> Result<()> {
-        let policy = authorize::run_signed(device, session, policy)?;
+        let policy = authorize::run_paths(device, session, policy)?;
         for cmd in policy {
             if cmd.cc() == TpmCc::PolicySecret {
                 self.run_policy_secret(device, session.handle(), cmd.as_ref())?;

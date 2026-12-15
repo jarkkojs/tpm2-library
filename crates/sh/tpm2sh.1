@@ -163,25 +163,21 @@ The parent must be a persistent handle or a hierarchy.
 checks the embedded policy commands and digest before passing the key to
 the kernel.
 The kernel must support the policy in the file.
-The limit of 24 commands includes all signed entries.
+The limit of 24 commands includes all authPolicy entries.
 Signed entries may contain PCR, counter/timer and command code assertions
 before their final PolicyAuthorize.
 The policy digest uses the object's Name algorithm (SHA-1, SHA-256,
 SHA-384, or SHA-512), independently of the selected PCR banks.
 .IP
-Each
+For fixed alternatives, the main policy starts with
 .B PolicyOR
-lists two to eight digests.
-An embedded group starts each branch with
-.B PolicyRestart
-and ends with
+and lists two to eight digests.
+Each digest must match the corresponding
+.B authPolicy
+entry, which contains PCR or counter/timer assertions.
+Place common authorization and locality requirements after
 .BR PolicyOR .
-Branches may contain PCR assertions, counter/timer assertions, and nested
-alternatives.
-Place common authorization and locality requirements after the group.
-A single path may also end in
-.B PolicyOR
-if its digest appears in the list.
+Files with inline PolicyRestart branches must be regenerated.
 .IP
 Use
 .B \-\-password

@@ -121,7 +121,6 @@ pub(crate) fn tpm_is_policy_cc(cc: TpmCc) -> bool {
             | TpmCc::PolicyOr
             | TpmCc::PolicyTicket
             | TpmCc::PolicyPcr
-            | TpmCc::PolicyRestart
             | TpmCc::PolicyPhysicalPresence
             | TpmCc::PolicyDuplicationSelect
             | TpmCc::PolicyGetDigest

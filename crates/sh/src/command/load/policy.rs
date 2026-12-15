@@ -26,46 +26,44 @@ fn authorize(cmd: &TpmKeyPolicyCommand) -> Result<VtpmPolicyAuthorizeCommand> {
     Ok(auth)
 }
 
-/// Bind all signed paths to the single authority in the first policy step.
+/// Check the prefix and bind signed paths to a single authority.
 pub(super) fn check_authority(key: &TpmKeyFile) -> Result<Option<VtpmPolicyAuthorizeCommand>> {
-    let (first, common) = if let Some(paths) = key.auth_policy() {
-        ensure!(!paths.is_empty(), "empty authPolicy");
-        let (first, common) = key.policy().split_first().context("missing policy")?;
-        let signer = authorize(first)?;
-        ensure!(
-            signer.policy_signature.sig_alg == TpmAlgId::Null,
-            "expected unsigned PolicyAuthorize"
-        );
-        for path in paths {
-            let (last, steps) = path.policy().split_last().context("empty signed policy")?;
-            ensure!(
-                steps.iter().all(|c| c.cc() != TpmCc::PolicyAuthorize),
-                "nested PolicyAuthorize"
-            );
-            let approval = authorize(last)?;
-            ensure!(
-                approval.key_sign == signer.key_sign && approval.policy_ref == signer.policy_ref,
-                "PolicyAuthorize signer or policyRef mismatch"
-            );
-            let hash = match approval.policy_signature.signature {
-                TpmuSignature::Rsassa(s) | TpmuSignature::Rsapss(s) => s.hash,
-                TpmuSignature::Ecdsa(s) => s.hash,
-                _ => bail!("unsupported PolicyAuthorize signature"),
-            };
-            ensure!(
-                hash == signer.key_sign.name_alg,
-                "signature hash differs from signer Name algorithm"
-            );
-        }
-        (Some(signer), common)
-    } else {
-        (None, key.policy().as_slice())
+    let assertion =
+        |cmd: &TpmKeyPolicyCommand| !matches!(cmd.cc(), TpmCc::PolicyAuthorize | TpmCc::PolicyOr);
+    let Some(paths) = key.auth_policy() else {
+        ensure!(key.policy().iter().all(assertion), "missing authPolicy");
+        return Ok(None);
     };
+    ensure!(!paths.is_empty(), "empty authPolicy");
+    let (first, common) = key.policy().split_first().context("missing policy")?;
+    ensure!(common.iter().all(assertion), "unexpected policy prefix");
+    if first.cc() == TpmCc::PolicyOr {
+        return Ok(None);
+    }
+    let signer = authorize(first)?;
     ensure!(
-        common.iter().all(|c| c.cc() != TpmCc::PolicyAuthorize),
-        "unexpected PolicyAuthorize"
+        signer.policy_signature.sig_alg == TpmAlgId::Null,
+        "expected unsigned PolicyAuthorize"
     );
-    Ok(first)
+    for path in paths {
+        let (last, steps) = path.policy().split_last().context("empty signed policy")?;
+        ensure!(steps.iter().all(assertion), "nested policy prefix");
+        let approval = authorize(last)?;
+        ensure!(
+            approval.key_sign == signer.key_sign && approval.policy_ref == signer.policy_ref,
+            "PolicyAuthorize signer or policyRef mismatch"
+        );
+        let hash = match approval.policy_signature.signature {
+            TpmuSignature::Rsassa(s) | TpmuSignature::Rsapss(s) => s.hash,
+            TpmuSignature::Ecdsa(s) => s.hash,
+            _ => bail!("unsupported PolicyAuthorize signature"),
+        };
+        ensure!(
+            hash == signer.key_sign.name_alg,
+            "signature hash differs from signer Name algorithm"
+        );
+    }
+    Ok(Some(signer))
 }
 
 /// State shared by all paths through a kernel policy.
@@ -76,6 +74,14 @@ pub(super) struct KernelPolicy {
 }
 
 impl KernelPolicy {
+    pub(super) fn new(alg: TpmAlgId) -> Result<Self> {
+        Ok(Self {
+            hash: TpmHash::try_from(alg)?,
+            locality: 0,
+            uses_auth: false,
+        })
+    }
+
     /// Checks the embedded commands and returns whether they require `blobauth`.
     ///
     /// # Errors
@@ -97,18 +103,16 @@ impl KernelPolicy {
                 <= MAX_COMMANDS,
             "kernel TPMKey policies are limited to {MAX_COMMANDS} commands"
         );
-        let hash = match public.name_alg {
-            TpmAlgId::Sha1 | TpmAlgId::Sha256 | TpmAlgId::Sha384 | TpmAlgId::Sha512 => {
-                TpmHash::try_from(public.name_alg)?
-            }
-            alg => bail!("unsupported kernel policy name algorithm: {alg:?}"),
-        };
-        let mut policy = Self {
-            hash,
-            locality: 0,
-            uses_auth: false,
-        };
-        let mut root = None;
+        ensure!(
+            matches!(
+                public.name_alg,
+                TpmAlgId::Sha1 | TpmAlgId::Sha256 | TpmAlgId::Sha384 | TpmAlgId::Sha512
+            ),
+            "unsupported kernel policy name algorithm: {:?}",
+            public.name_alg
+        );
+        let mut policy = Self::new(public.name_alg)?;
+        let mut root = policy.zero().to_vec();
         let mut commands = key.policy().as_slice();
         if let Some(signer) = signer {
             for path in paths {
@@ -127,35 +131,19 @@ impl KernelPolicy {
             }
             let name = tpm_make_name(&signer.key_sign.inner)?;
             let code = (TpmCc::PolicyAuthorize as u32).to_be_bytes();
-            let digest = hash.digest(&[policy.zero(), &code, name.as_ref()])?;
-            root = Some(hash.digest(&[&digest, signer.policy_ref.as_ref()])?);
+            let digest = policy.hash.digest(&[policy.zero(), &code, name.as_ref()])?;
+            root = policy.hash.digest(&[&digest, signer.policy_ref.as_ref()])?;
             commands = &commands[1..];
+        } else if !paths.is_empty() {
+            let (prefix, common) = commands.split_first().context("missing PolicyOR")?;
+            root = policy.policy_or(prefix.body(), paths)?;
+            commands = common;
         }
-        let mut branches = Vec::new();
         for command in commands {
-            let cc = command.cc();
-            let body = command.body().as_slice();
-            match cc {
-                TpmCc::PolicyRestart => {
-                    ensure!(body.is_empty(), "malformed PolicyRestart");
-                    branches.push(None);
-                }
-                TpmCc::PolicyOr => policy.merge(&mut root, &mut branches, body)?,
-                _ => {
-                    ensure!(
-                        branches.is_empty()
-                            || matches!(cc, TpmCc::PolicyPcr | TpmCc::PolicyCounterTimer),
-                        "kernel TPMKey branches do not support {cc:?}"
-                    );
-                    let current = branches.last_mut().unwrap_or(&mut root);
-                    let previous = current.as_deref().unwrap_or_else(|| policy.zero());
-                    *current = Some(policy.step(previous, cc, body)?);
-                }
-            }
+            root = policy.step(&root, command.cc(), command.body())?;
         }
-        ensure!(branches.is_empty(), "unclosed PolicyRestart branch");
         ensure!(
-            root.as_deref() == Some(public.auth_policy.as_ref()),
+            root == public.auth_policy.as_ref(),
             "embedded policy does not match the authPolicy of the sealed object"
         );
         Ok(policy.uses_auth)
@@ -165,15 +153,11 @@ impl KernelPolicy {
         &[0; MAX_DIGEST_SIZE][..self.hash.size()]
     }
 
-    /// Checks either a single path against a digest list or a complete group
-    /// of restart-delimited branches in list order. Nested groups reduce to
-    /// one digest in their enclosing branch.
-    fn merge(
-        &self,
-        root: &mut Option<Vec<u8>>,
-        branches: &mut Vec<Option<Vec<u8>>>,
+    pub(super) fn policy_or(
+        &mut self,
         body: &[u8],
-    ) -> Result<()> {
+        paths: &[tpm2_tpmkey::TpmKeyAuthPolicy],
+    ) -> Result<Vec<u8>> {
         let (list, rest) = TpmlDigest::unmarshal(body).context("malformed PolicyOR")?;
         ensure!(
             rest.is_empty()
@@ -181,34 +165,26 @@ impl KernelPolicy {
                 && list.iter().all(|d| d.as_ref().len() == self.hash.size()),
             "malformed PolicyOR digest list"
         );
-        if branches.is_empty() {
+        ensure!(paths.len() == list.len(), "PolicyOR branch count mismatch");
+        for (path, expected) in paths.iter().zip(list.iter()) {
+            ensure!(!path.is_empty(), "empty PolicyOR branch");
+            let mut digest = self.zero().to_vec();
+            for cmd in path.policy() {
+                ensure!(
+                    matches!(cmd.cc(), TpmCc::PolicyPcr | TpmCc::PolicyCounterTimer),
+                    "unsupported PolicyOR branch assertion"
+                );
+                digest = self.step(&digest, cmd.cc(), cmd.body())?;
+            }
             ensure!(
-                list.iter().any(|d| Some(d.as_ref()) == root.as_deref()),
-                "current policy digest is not in PolicyOR"
-            );
-        } else {
-            let start = branches
-                .len()
-                .checked_sub(list.len())
-                .context("missing PolicyOR branches")?;
-            ensure!(
-                branches[start..]
-                    .iter()
-                    .zip(list.iter())
-                    .all(|(branch, d)| branch.as_deref() == Some(d.as_ref())),
+                digest == expected.as_ref(),
                 "PolicyOR branch digest mismatch"
-            );
-            branches.truncate(start);
-            ensure!(
-                branches.last().unwrap_or(root).is_none(),
-                "PolicyOR branches would discard earlier assertions"
             );
         }
         let code = (TpmCc::PolicyOr as u32).to_be_bytes();
         let mut chunks = vec![self.zero(), &code];
         chunks.extend(list.iter().map(AsRef::as_ref));
-        *branches.last_mut().unwrap_or(root) = Some(self.hash.digest(&chunks)?);
-        Ok(())
+        Ok(self.hash.digest(&chunks)?)
     }
 
     fn step(&mut self, previous: &[u8], cc: TpmCc, body: &[u8]) -> Result<Vec<u8>> {

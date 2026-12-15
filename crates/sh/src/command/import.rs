@@ -379,7 +379,7 @@ impl Import {
         policy_commands: Vec<(TpmCommand, TpmAuthCommands)>,
     ) -> Result<TpmKeyFile> {
         let symmetric_alg = TpmtSymDefObject::default();
-        let policy = task_state.save_key_policy(device, policy_commands)?;
+        let (policy, paths) = task_state.save_key_policy(device, policy_commands)?;
 
         let mut file = if self.loadable {
             let out_private = task_state.import_key(
@@ -399,7 +399,6 @@ impl Import {
                 .with_public(public)
                 .with_private(out_private)
                 .with_parent(parent_handle)
-                .with_policy(&policy)
         } else {
             TpmKeyFile::new()
                 .with_kind(TpmKeyType::Importable)
@@ -408,8 +407,9 @@ impl Import {
                 .with_private(*duplicate)
                 .with_secret(in_sym_seed)
                 .with_parent(parent_handle)
-                .with_policy(&policy)
-        };
+        }
+        .with_policy(&policy)
+        .with_auth_policy(paths);
 
         if let Some(n) = &self.description {
             file = file.with_description(n.clone());

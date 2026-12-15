@@ -96,8 +96,9 @@ PCR 16 is `00000010`.
 
 The normal and recovery images can use one sealed volume key even if their
 PCR values differ. This example requires a TPM that supports SHA-384 and a
-kernel with embedded TPMKey policy and `PolicyOR` support. Keep a separate
-recovery method until you have tested both images.
+kernel that reads `PolicyOR` branches from `TPMKey.authPolicy`. Regenerate
+files that use inline `PolicyRestart` branches. Keep a separate recovery
+method until you have tested both images.
 
 Boot the trusted recovery image. At the point where it would unlock the disk,
 record PCRs 7 and 11 from the SHA-256 bank. Hash their concatenated binary

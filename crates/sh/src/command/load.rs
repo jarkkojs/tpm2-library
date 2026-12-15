@@ -90,20 +90,25 @@ impl Task for Load {
             );
         }
 
-        // The cache stores a flat sequence. Each signed path ends at its
-        // PolicyAuthorize; only the common suffix follows the last signature.
+        let public = Self::parse_public(tpm_key.public())?;
         let mut policy_blob: Vec<Box<dyn VtpmPolicyCommand>> = Vec::new();
-        let paths = tpm_key
-            .auth_policy()
-            .iter()
-            .flatten()
-            .flat_map(tpm2_tpmkey::TpmKeyAuthPolicy::policy);
-        let common = tpm_key.policy().iter().skip(usize::from(signer.is_some()));
-        for cmd in paths.chain(common) {
+        let mut common = tpm_key.policy().iter();
+        if let Some(paths) = tpm_key.auth_policy() {
+            let prefix = common.next().context("missing policy prefix")?;
+            let policy_or = signer.is_none().then_some(prefix);
+            if let Some(cmd) = policy_or {
+                policy::KernelPolicy::new(public.inner.name_alg)?.policy_or(cmd.body(), paths)?;
+            }
+            for path in paths {
+                for cmd in path.policy().iter().chain(policy_or) {
+                    policy_blob.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
+                }
+            }
+        }
+        for cmd in common {
             policy_blob.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
         }
 
-        let public = Self::parse_public(tpm_key.public())?;
         let private = Self::parse_private(tpm_key.private())?;
 
         with_device(task_state.device.clone().as_ref(), |device| -> Result<()> {

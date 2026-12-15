@@ -20,13 +20,13 @@ use tpm2_vtpm::{VtpmPolicyAuthorizeCommand, VtpmPolicyCommand};
 
 type Step = Box<dyn VtpmPolicyCommand>;
 
-/// Try signed paths in file order and return the common policy suffix.
-pub(super) fn run_signed<'a>(
+/// Try paths in file order and return the common policy suffix.
+pub(super) fn run_paths<'a>(
     device: &mut TpmDevice,
     session: &TpmPolicySession,
     policy: &'a [Step],
 ) -> Result<&'a [Step]> {
-    let ends_path = |cmd: &Step| cmd.cc() == TpmCc::PolicyAuthorize;
+    let ends_path = |cmd: &Step| matches!(cmd.cc(), TpmCc::PolicyAuthorize | TpmCc::PolicyOr);
     let Some(last) = policy.iter().rposition(ends_path) else {
         return Ok(policy);
     };
@@ -45,11 +45,11 @@ pub(super) fn run_signed<'a>(
             return Ok(common);
         }
     }
-    bail!("no signed policy matched")
+    bail!("no policy path matched")
 }
 
 fn try_path(device: &mut TpmDevice, session: &TpmPolicySession, path: &[Step]) -> Result<bool> {
-    let (last, steps) = path.split_last().context("empty signed policy")?;
+    let (last, steps) = path.split_last().context("empty policy path")?;
     for step in steps {
         match session.run(device, [(step.to_command()?, TpmAuthCommands::new())]) {
             Err(TpmDeviceError::TpmRc(rc))
@@ -63,6 +63,12 @@ fn try_path(device: &mut TpmDevice, session: &TpmPolicySession, path: &[Step]) -
             }
             result => result.map_err(device_err)?,
         }
+    }
+    if last.cc() == TpmCc::PolicyOr {
+        session
+            .run(device, [(last.to_command()?, TpmAuthCommands::new())])
+            .map_err(device_err)?;
+        return Ok(true);
     }
     let body = last.body();
     let (auth, rest) = VtpmPolicyAuthorizeCommand::unmarshal(&body)?;

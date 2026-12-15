@@ -17,8 +17,7 @@ use tpm2_protocol::{
         TpmPolicyCommandCodeCommand, TpmPolicyCounterTimerCommand, TpmPolicyCpHashCommand,
         TpmPolicyGetDigestCommand, TpmPolicyNameHashCommand, TpmPolicyNvWrittenCommand,
         TpmPolicyOrCommand, TpmPolicyPasswordCommand, TpmPolicyPcrCommand,
-        TpmPolicyPhysicalPresenceCommand, TpmPolicyRestartCommand, TpmPolicySecretCommand,
-        TpmPolicyTemplateCommand,
+        TpmPolicyPhysicalPresenceCommand, TpmPolicySecretCommand, TpmPolicyTemplateCommand,
     },
 };
 
@@ -96,7 +95,6 @@ pub fn vtpm_policy_command_from_parts(
         TpmCc::PolicyAuthValue
         | TpmCc::PolicyPassword
         | TpmCc::PolicyGetDigest
-        | TpmCc::PolicyRestart
         | TpmCc::PolicyPhysicalPresence => {
             if !body.is_empty() {
                 return Err(VtpmError::InvalidPolicy(cc));
@@ -238,7 +236,6 @@ pub fn vtpm_policy_command_from(
         TpmCommandView::PolicyAuthValue(_)
         | TpmCommandView::PolicyPassword(_)
         | TpmCommandView::PolicyGetDigest(_)
-        | TpmCommandView::PolicyRestart(_)
         | TpmCommandView::PolicyPhysicalPresence(_) => Ok(Box::new(VtpmPolicyDefaultCommand {
             cc: view.cc(),
             body: Vec::new(),
@@ -397,12 +394,6 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
                     handles: [ZERO_HANDLE],
                 };
                 Ok(TpmCommandValue::PolicyPassword(inner))
-            }
-            TpmCc::PolicyRestart => {
-                let inner = TpmPolicyRestartCommand {
-                    handles: [ZERO_HANDLE],
-                };
-                Ok(TpmCommandValue::PolicyRestart(inner))
             }
             TpmCc::PolicyPhysicalPresence => {
                 let inner = TpmPolicyPhysicalPresenceCommand {

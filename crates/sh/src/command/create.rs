@@ -144,7 +144,7 @@ impl Create {
         let resp = task_state.execute(device, &create_cmd, Some(&auth))?;
         let resp = resp.unmarshal::<TpmCreateResponse>()?;
 
-        let policy = task_state.save_key_policy(device, policy_commands)?;
+        let (policy, paths) = task_state.save_key_policy(device, policy_commands)?;
 
         let tpm_key = TpmKeyFile::new()
             .with_kind(TpmKeyType::Loadable)
@@ -153,7 +153,8 @@ impl Create {
             .with_private(resp.out_private)
             .with_parent(parent_phys_handle)
             .with_description(self.description.clone().unwrap_or_default())
-            .with_policy(&policy);
+            .with_policy(&policy)
+            .with_auth_policy(paths);
 
         write_key_data(writer, &tpm_key, self.output.as_deref())
     }
