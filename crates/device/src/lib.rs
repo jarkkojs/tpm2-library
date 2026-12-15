@@ -51,6 +51,7 @@ use tpm2_protocol::{
         tpm_marshal_command,
     },
 };
+use zeroize::Zeroize;
 
 /// Errors that can occur when talking to a TPM device.
 #[derive(Debug, thiserror::Error)]
@@ -325,10 +326,14 @@ impl TpmDevice {
         command: &C,
         sessions: &[TpmsAuthCommand],
     ) -> Result<&TpmResponse, TpmDeviceError> {
-        self.prepare_command(command, sessions)?;
         let cc = command.cc();
-
-        self.transport.send(&self.command)?;
+        let sent = self
+            .prepare_command(command, sessions)
+            .and_then(|()| self.transport.send(&self.command));
+        if cc == TpmCc::Create {
+            self.command.zeroize();
+        }
+        sent?;
         self.transport.recv(&mut self.response)?;
 
         let response = TpmResponse::cast(&self.response).map_err(TpmDeviceError::Unmarshal)?;
@@ -393,7 +398,9 @@ impl TpmDevice {
         };
         self.command.truncate(len);
 
-        trace!("{} C: {}", cc, hex::encode(&self.command));
+        if cc != TpmCc::Create {
+            trace!("{} C: {}", cc, hex::encode(&self.command));
+        }
         Ok(())
     }
 
