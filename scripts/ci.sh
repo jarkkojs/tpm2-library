@@ -5,6 +5,8 @@
 set -euo pipefail
 
 CARGO="${CARGO:-cargo}"
+CONTAINER="${CONTAINER:-container}"
+IMAGE="${IMAGE:-tpm2-library-linux-test:local}"
 
 die() {
 	printf '%s\n' "$1" >&2
@@ -15,12 +17,34 @@ require_command() {
 	command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-require_command "$CARGO"
+# tpm2sh is Linux-only, so run the checks in a Linux container on macOS.
+run_in_container() {
+	require_command "$CONTAINER"
+	printf '==> %s build %s\n' "$CONTAINER" "$IMAGE"
+	"$CONTAINER" build -t "$IMAGE" -f scripts/Containerfile.linux-test scripts
+	mkdir -p target/container/registry
+	printf '==> %s run %s scripts/ci.sh\n' "$CONTAINER" "$IMAGE"
+	exec "$CONTAINER" run --rm \
+		-v "$repo_root:/src" \
+		-v "$repo_root/target/container/registry:/usr/local/cargo/registry" \
+		-w /src \
+		-e CARGO_TARGET_DIR=/src/target/container \
+		"$IMAGE" ./scripts/ci.sh
+}
+
 require_command git
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" \
 	|| die "not inside a Git repository"
 cd "$repo_root"
+
+case "$(uname -s)" in
+	Linux) ;;
+	Darwin) run_in_container ;;
+	*) die "unsupported host: $(uname -s)" ;;
+esac
+
+require_command "$CARGO"
 
 printf '==> README line length\n'
 awk 'length > 80 { print FILENAME ":" FNR ": line exceeds 80 columns"; bad = 1 }

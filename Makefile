@@ -5,6 +5,7 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 MANDIR ?= $(PREFIX)/share/man
 CARGO ?= cargo
+CONTAINER ?= $(if $(filter Darwin,$(shell uname -s)),container,docker)
 INSTALL ?= install
 
 .PHONY: all check ci clippy update install uninstall clean
@@ -17,7 +18,7 @@ check:
 	$(CARGO) clippy --workspace --all-targets
 
 ci:
-	CARGO="$(CARGO)" ./scripts/ci.sh
+	CARGO="$(CARGO)" CONTAINER="$(CONTAINER)" ./scripts/ci.sh
 
 clippy:
 	$(CARGO) clippy --workspace --all-targets

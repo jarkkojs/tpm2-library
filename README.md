@@ -58,6 +58,8 @@ under `GPL-2.0-or-later`. Each crate contains its license files.
 protocol wire tests, checks the code with Clippy and checks formatting. It
 requires no TPM. `CI_MSRV=1 make ci` also builds and runs the protocol tests
 with the minimum Rust version specified in `Cargo.toml`. This uses `rustup`.
+On macOS, where `tpm2sh` does not build, `make ci` runs the same checks in a
+Linux container with `container`. Set `CONTAINER` to use another runtime.
 
 ```sh
 make ci
