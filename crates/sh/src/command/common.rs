@@ -15,7 +15,6 @@ use std::{
     fmt,
     fs::File,
     io::{IsTerminal, Read},
-    os::fd::FromRawFd,
     str::FromStr,
 };
 use tpm2_crypto::{TpmPublicTemplate, tpm_make_name};
@@ -39,7 +38,7 @@ use zeroize::Zeroizing;
 #[derive(Clone)]
 pub struct SealedPassword {
     pub bytes: Zeroizing<Vec<u8>>,
-    pub from_fd: bool,
+    pub from_file: bool,
 }
 
 impl fmt::Debug for SealedPassword {
@@ -52,20 +51,13 @@ impl FromStr for SealedPassword {
     type Err = anyhow::Error;
 
     fn from_str(input: &str) -> Result<Self> {
-        let Some(number) = input.strip_prefix("fd:") else {
+        let Some(path) = input.strip_prefix("file:") else {
             return Ok(Self {
                 bytes: Zeroizing::new(hex::decode(input).context("invalid hex password")?),
-                from_fd: false,
+                from_file: false,
             });
         };
-        let fd: i32 = number.parse().context("invalid password descriptor")?;
-        ensure!(fd >= 3, "use a separate password descriptor (3 or higher)");
-        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
-        if copy < 0 {
-            return Err(std::io::Error::last_os_error()).context("password descriptor");
-        }
-        // SAFETY: F_DUPFD_CLOEXEC returned a new descriptor owned by this file.
-        let file = unsafe { File::from_raw_fd(copy) };
+        let file = File::open(path).with_context(|| format!("opening password file {path}"))?;
         ensure!(
             !file.is_terminal(),
             "refusing to read a password from a terminal"
@@ -86,7 +78,7 @@ impl FromStr for SealedPassword {
         );
         Ok(Self {
             bytes,
-            from_fd: true,
+            from_file: true,
         })
     }
 }

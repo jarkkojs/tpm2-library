@@ -57,7 +57,7 @@ pub struct Seal {
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 
-    /// authorization value in hexadecimal or fd:N for a password descriptor
+    /// authorization value in hexadecimal or file:PATH
     #[argh(option)]
     pub password: Option<SealedPassword>,
 
@@ -144,12 +144,12 @@ impl Seal {
             );
         } else if self.policy_expression.is_some() {
             ensure!(
-                !password.is_some_and(|p| p.from_fd),
-                "a password descriptor with --policy requires authvalue()"
+                !password.is_some_and(|p| p.from_file),
+                "a password file with --policy requires authvalue()"
             );
         }
         ensure!(
-            !password.is_some_and(|p| p.from_fd) || bytes.len() <= self.hash_algorithm.size(),
+            !password.is_some_and(|p| p.from_file) || bytes.len() <= self.hash_algorithm.size(),
             "password exceeds the object's Name digest size"
         );
         let user_auth = Tpm2bAuth::try_from(bytes)?;

@@ -50,7 +50,7 @@ pub struct Load {
     #[argh(option)]
     pub kernel: Option<String>,
 
-    /// authorization value for --kernel in hexadecimal or fd:N
+    /// authorization value for --kernel in hexadecimal or file:PATH
     #[argh(option)]
     pub password: Option<SealedPassword>,
 }
@@ -209,7 +209,7 @@ impl Load {
 
         let blobauth = Zeroizing::new(match &self.password {
             Some(password) => {
-                if password.from_fd
+                if password.from_file
                     && !tpm_key.policy().is_empty()
                     && (!uses_auth
                         || public

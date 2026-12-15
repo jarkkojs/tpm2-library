@@ -126,7 +126,7 @@ With
 .BR \-\-loadable ,
 import the key now and write a loadable TPMKey file instead.
 .TP
-.B seal \fR[\fB\-\-data\fI hex\fR] [\fB\-\-password\fI hex|fd:N\fR] \fIparent hash
+.B seal \fR[\fB\-\-data\fI hex\fR] [\fB\-\-password\fI hex|file:PATH\fR] \fIparent hash
 Seal the input under
 .I parent
 and write a PEM-encoded TPMKey file.
@@ -137,7 +137,7 @@ is the object's Name algorithm, for example
 supplies the input as hexadecimal digits and cannot be combined with
 .BR \-I .
 .TP
-.B load \fR[\fB\-\-kernel\fI name\fR [\fB\-\-password\fI hex|fd:N\fR]] \fIparent
+.B load \fR[\fB\-\-kernel\fI name\fR [\fB\-\-password\fI hex|file:PATH\fR]] \fIparent
 Read a PEM or DER TPMKey file, load the object, and print its handle.
 For an importable key, this command performs the import first.
 .IP
@@ -360,20 +360,17 @@ to allow either one.
 Quote the expression to protect parentheses from the shell.
 By default, a hexadecimal password is an alternative to the policy.
 For seal, use authvalue() to require both. When combining a password
-from a descriptor with a policy, authvalue() is mandatory.
+from a file with a policy, authvalue() is mandatory.
 .TP
 .B \-\-lock
 Enable dictionary attack protection for the new object.
 .SS Requiring a PIN and boot measurements
-For seal and load with \-\-kernel, \-\-password fd:N reads a printable
-password without spaces from an inherited descriptor numbered 3 or higher.
-The descriptor supplies the authorization bytes directly, without hex
-decoding. Close the writer after the last byte. One final newline is
-ignored. Terminals and empty input are rejected.
+For seal and load with \-\-kernel, \-\-password file:PATH reads the password
+from PATH as printable ASCII without spaces, not as hexadecimal.
+One final newline is ignored. Terminals and empty input are rejected.
 The password must fit the object's Name digest (32 bytes for SHA-256).
 The kernel reserves the 40-character form for hexadecimal input.
-Supply a fresh descriptor for each invocation, for example from an
-initramfs password agent. Keep the PIN out of arguments and the environment.
+Restrict access to the password file. Only its path appears in the command line.
 .P
 End the policy with authvalue() to require the object's authorization value
 in addition to all preceding checks. Place it after any parenthesized
@@ -382,9 +379,9 @@ Use \-\-lock to apply the TPM's dictionary attack protection.
 .EX
     tpm2sh seal 40000001 sha256 \e
         \-\-policy 'pcr(sha256:7,11,15) and authvalue()' \e
-        \-\-password fd:3 \-\-lock \-I vault.key \-O vault.pem
+        \-\-password file:/run/vault.pin \-\-lock \-I vault.key \-O vault.pem
     tpm2sh load 40000001 \-\-kernel puavo\-vault \e
-        \-\-password fd:3 \-I vault.pem
+        \-\-password file:/run/vault.pin \-I vault.pem
 .EE
 .SH ALGORITHMS
 For RSA and ECC keys, specify the key type, size or curve, Name algorithm,
