@@ -107,7 +107,7 @@ Use [tpm-protocol@lists.linux.dev][list] for discussion. Send plain text.
 To [subscribe][subscribe] or [unsubscribe][unsubscribe], send an empty message
 to the corresponding address. Submit patches on GitHub, not on the list.
 
-[prs]: https://github.com/jarkkojs/tpm2-library/pulls
+[prs]: https://github.com/puavo-org/tpm2-library/pulls
 [list]: mailto:tpm-protocol@lists.linux.dev
 [subscribe]: mailto:tpm-protocol+subscribe@lists.linux.dev
 [unsubscribe]: mailto:tpm-protocol+unsubscribe@lists.linux.dev

@@ -5,7 +5,7 @@
 set -euo pipefail
 
 GH=${GH:-gh}
-GH_REPO=${GH_REPO:-jarkkojs/tpm2-library}
+GH_REPO=${GH_REPO:-puavo-org/tpm2-library}
 export GH_HOST=github.com
 CARGO=${CARGO:-cargo}
 
