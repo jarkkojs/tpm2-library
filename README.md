@@ -122,3 +122,27 @@ version and manual page, runs CI, commits the changes and signs a Git tag.
 It does not publish the crates. Publish `tpm2-protocol` first, followed by
 `tpm2-crypto` and `tpm2-tpmkey`, then `tpm2-device`, `tpm2-policy-language`
 and `tpm2-vtpm`, and finally `tpm2sh`.
+
+After pushing the commit and the tag, check out the tag and build the `tpm2sh`
+artifacts:
+
+```sh
+make package
+make publish
+```
+
+`make package` builds `tpm2sh` from a `git archive` of `HEAD` in a container
+(`docker` on Linux, `container` on macOS) and writes self-contained
+`linux-arm64` and `linux-x64` AppImages to `target/artifacts` with SHA-256 and
+commit sidecars. Building the `linux-arm64` image on an x86-64 host requires
+QEMU user-mode emulation. `make publish` requires `gh` and `jq`. It verifies
+the sidecars and the signed tag, uploads the artifacts to a draft GitHub
+release and then publishes it. Set `GH_REPO=OWNER/REPO` to publish to a fork.
+
+The `darwin-arm64` and `win32-x64` targets are not built by default, because
+`tpm2sh` does not yet run on macOS or Windows. To select them, set
+`PLATFORMS` for both `make package` and `make publish`:
+
+```sh
+make package PLATFORMS="darwin-arm64 win32-x64"
+```
