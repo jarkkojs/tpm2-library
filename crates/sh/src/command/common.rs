@@ -3,13 +3,21 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
 use crate::{
+    command::load::{KERNEL_BLOBAUTH_HEX_SIZE, KERNEL_BLOBAUTH_MAX_SIZE},
     error::device_err,
     handle::Handle,
     pcr::read_all_pcrs,
     task::{Auth, TaskState},
 };
-use anyhow::{Context, Result, anyhow};
-use std::{collections::HashMap, str::FromStr};
+use anyhow::{Context, Result, anyhow, ensure};
+use std::{
+    collections::HashMap,
+    fmt,
+    fs::File,
+    io::{IsTerminal, Read},
+    os::fd::FromRawFd,
+    str::FromStr,
+};
 use tpm2_crypto::{TpmPublicTemplate, tpm_make_name};
 use tpm2_device::TpmDevice;
 use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
@@ -26,6 +34,62 @@ use tpm2_protocol::{
         TpmCreatePrimaryResponse,
     },
 };
+use zeroize::Zeroizing;
+
+#[derive(Clone)]
+pub struct SealedPassword {
+    pub bytes: Zeroizing<Vec<u8>>,
+    pub from_fd: bool,
+}
+
+impl fmt::Debug for SealedPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl FromStr for SealedPassword {
+    type Err = anyhow::Error;
+
+    fn from_str(input: &str) -> Result<Self> {
+        let Some(number) = input.strip_prefix("fd:") else {
+            return Ok(Self {
+                bytes: Zeroizing::new(hex::decode(input).context("invalid hex password")?),
+                from_fd: false,
+            });
+        };
+        let fd: i32 = number.parse().context("invalid password descriptor")?;
+        ensure!(fd >= 3, "use a separate password descriptor (3 or higher)");
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+        if copy < 0 {
+            return Err(std::io::Error::last_os_error()).context("password descriptor");
+        }
+        // SAFETY: F_DUPFD_CLOEXEC returned a new descriptor owned by this file.
+        let file = unsafe { File::from_raw_fd(copy) };
+        ensure!(
+            !file.is_terminal(),
+            "refusing to read a password from a terminal"
+        );
+        let mut bytes = Zeroizing::new(Vec::with_capacity(KERNEL_BLOBAUTH_MAX_SIZE + 2));
+        file.take((KERNEL_BLOBAUTH_MAX_SIZE + 2) as u64)
+            .read_to_end(&mut bytes)?;
+        if bytes.last() == Some(&b'\n') {
+            bytes.pop();
+        }
+        ensure!(
+            !bytes.is_empty()
+                && bytes.len() <= KERNEL_BLOBAUTH_MAX_SIZE
+                && bytes.len() != 2 * KERNEL_BLOBAUTH_HEX_SIZE
+                && bytes.iter().all(u8::is_ascii_graphic),
+            "expected 1 to {KERNEL_BLOBAUTH_MAX_SIZE} printable ASCII characters without spaces, except length {}",
+            2 * KERNEL_BLOBAUTH_HEX_SIZE
+        );
+        Ok(Self {
+            bytes,
+            from_fd: true,
+        })
+    }
+}
 
 fn parse_handle_target(s: &str) -> Result<TpmHandle, String> {
     match s {
@@ -182,6 +246,22 @@ pub fn parse_import_attributes(
 /// Returns an error when policy parsing, name resolution, or PCR reading fails.
 #[allow(clippy::type_complexity)]
 pub fn build_policy_command_list(
+    policy_expression: Option<&str>,
+    task_state: &mut TaskState,
+    device: &mut TpmDevice,
+    name_alg: TpmAlgId,
+) -> Result<(Tpm2bDigest, Vec<(TpmCommand, TpmAuthCommands)>)> {
+    let (digest, commands) = compile_policy(policy_expression, task_state, device, name_alg)?;
+    ensure!(
+        !commands
+            .iter()
+            .any(|(cmd, _)| matches!(cmd, TpmCommand::PolicyAuthValue(_))),
+        "authvalue() is supported only by seal"
+    );
+    Ok((digest, commands))
+}
+
+pub(super) fn compile_policy(
     policy_expression: Option<&str>,
     task_state: &mut TaskState,
     device: &mut TpmDevice,

@@ -5,7 +5,7 @@
 mod policy;
 use crate::{
     cli::Task,
-    command::common::{create_storage_primary, parent_hierarchy},
+    command::common::{SealedPassword, create_storage_primary, parent_hierarchy},
     error::device_err,
     handle::handle_type,
     io::read_file_input,
@@ -26,11 +26,12 @@ use tpm2_protocol::{
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
+use zeroize::Zeroizing;
 
 /// The `blobauth` length decoded from hex by the kernel.
-const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
+pub(super) const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
 /// The longest `blobauth` passed verbatim to the kernel.
-const KERNEL_BLOBAUTH_MAX_SIZE: usize = 64;
+pub(super) const KERNEL_BLOBAUTH_MAX_SIZE: usize = 64;
 
 /// Load an object from a PEM or DER TPMKey file.
 #[derive(FromArgs, Debug)]
@@ -49,9 +50,9 @@ pub struct Load {
     #[argh(option)]
     pub kernel: Option<String>,
 
-    /// authorization value for --kernel in hexadecimal
+    /// authorization value for --kernel in hexadecimal or fd:N
     #[argh(option)]
-    pub password: Option<String>,
+    pub password: Option<SealedPassword>,
 }
 
 impl Task for Load {
@@ -206,16 +207,26 @@ impl Load {
             policy::KernelPolicy::check(&public, &tpm_key, signer)?
         };
 
-        let blobauth = match self.password.as_deref() {
-            Some(password) => kernel_blobauth(
-                &hex::decode(password)
-                    .map_err(|_| anyhow!("password is not a valid hex string"))?,
-            )?,
+        let blobauth = Zeroizing::new(match &self.password {
+            Some(password) => {
+                if password.from_fd
+                    && !tpm_key.policy().is_empty()
+                    && (!uses_auth
+                        || public
+                            .object_attributes
+                            .contains(TpmaObject::USER_WITH_AUTH))
+                {
+                    return Err(anyhow!(
+                        "expected a policy requiring authvalue() without password-only access"
+                    ));
+                }
+                kernel_blobauth(&password.bytes)?
+            }
             None if uses_auth && !tpm_key.empty_auth() => {
                 return Err(anyhow!("sealed object requires --password"));
             }
             None => String::new(),
-        };
+        });
 
         // Strip the optional description for older kernels, but preserve
         // both policy sequences and the original sealed object.
@@ -223,7 +234,7 @@ impl Load {
             .with_parent(parent_handle)
             .with_description(String::new())
             .to_der()?;
-        let mut payload = format!("load {}", hex::encode(der));
+        let mut payload = Zeroizing::new(format!("load {}", hex::encode(der)));
         if !blobauth.is_empty() {
             payload.push_str(" blobauth=");
             payload.push_str(&blobauth);
@@ -233,16 +244,13 @@ impl Load {
             .map_err(|_| anyhow!("invalid input: type contains null byte"))?;
         let desc_c =
             CString::new(name).map_err(|_| anyhow!("invalid input: name contains null byte"))?;
-        let payload_c = CString::new(payload)
-            .map_err(|_| anyhow!("invalid input: payload contains null byte"))?;
-
         let ret = unsafe {
             libc::syscall(
                 libc::SYS_add_key,
                 type_c.as_ptr(),
                 desc_c.as_ptr(),
-                payload_c.as_ptr().cast::<libc::c_void>(),
-                payload_c.as_bytes().len(),
+                payload.as_ptr().cast::<libc::c_void>(),
+                payload.len(),
                 libc::KEY_SPEC_USER_KEYRING,
             )
         };

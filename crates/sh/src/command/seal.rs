@@ -5,13 +5,12 @@
 use crate::{
     cli::Task,
     command::common::{
-        build_policy_command_list, create_storage_primary, default_symmetric, parent_hierarchy,
-        parse_password,
+        SealedPassword, compile_policy, create_storage_primary, default_symmetric, parent_hierarchy,
     },
     io::{read_file_input, write_key_data},
     task::{Auth, TaskState},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_crypto::{TpmHash, TpmPublicTemplate};
@@ -19,9 +18,9 @@ use tpm2_device::{TpmDevice, with_device};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
     data::{
-        Tpm2bData, Tpm2bDigest, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmAlgId,
-        TpmaObject, TpmlPcrSelection, TpmsKeyedhashParms, TpmsSensitiveCreate, TpmtKeyedhashScheme,
-        TpmuKeyedhashScheme, TpmuPublicId, TpmuPublicParms,
+        Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData,
+        TpmAlgId, TpmaObject, TpmlPcrSelection, TpmsKeyedhashParms, TpmsSensitiveCreate,
+        TpmtKeyedhashScheme, TpmuKeyedhashScheme, TpmuPublicId, TpmuPublicParms,
     },
     frame::{TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreateCommand, TpmCreateResponse},
 };
@@ -58,9 +57,9 @@ pub struct Seal {
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 
-    /// authorization value for the new object in hexadecimal
+    /// authorization value in hexadecimal or fd:N for a password descriptor
     #[argh(option)]
-    pub password: Option<String>,
+    pub password: Option<SealedPassword>,
 
     /// policy expression, e.g., 'pcr(sha256:7)'
     #[argh(option, long = "policy")]
@@ -122,28 +121,49 @@ impl Seal {
         device: &mut TpmDevice,
         parent_handle: TpmHandle,
     ) -> Result<(TpmCreateCommand, PolicyCommands, bool)> {
-        let user_auth = parse_password(self.password.as_deref())?;
-        let sensitive_data = self.resolve_data()?;
-
-        let mut object_attributes = TpmaObject::FIXED_TPM | TpmaObject::FIXED_PARENT;
-        if !self.lock {
-            object_attributes |= TpmaObject::NO_DA;
-        }
-        if self.password.is_some() || self.policy_expression.is_none() {
-            object_attributes |= TpmaObject::USER_WITH_AUTH;
-        }
-        if self.policy_expression.is_some() {
-            object_attributes |= TpmaObject::ADMIN_WITH_POLICY;
-        }
-
         let name_alg = TpmAlgId::from(self.hash_algorithm);
-
-        let (auth_policy_digest, policy_commands) = build_policy_command_list(
+        let (auth_policy_digest, policy_commands) = compile_policy(
             self.policy_expression.as_deref(),
             task_state,
             device,
             name_alg,
         )?;
+        let auth_value = policy_commands
+            .iter()
+            .position(|(cmd, _)| matches!(cmd, TpmCommand::PolicyAuthValue(_)));
+        let password = self.password.as_ref();
+        let bytes = password.map_or(&[][..], |p| p.bytes.as_slice());
+        if let Some(index) = auth_value {
+            ensure!(
+                index + 1 == policy_commands.len(),
+                "place authvalue() last, outside any or group"
+            );
+            ensure!(
+                bytes.iter().any(|&b| b != 0),
+                "authvalue() requires a nonempty --password"
+            );
+        } else if self.policy_expression.is_some() {
+            ensure!(
+                !password.is_some_and(|p| p.from_fd),
+                "a password descriptor with --policy requires authvalue()"
+            );
+        }
+        ensure!(
+            !password.is_some_and(|p| p.from_fd) || bytes.len() <= self.hash_algorithm.size(),
+            "password exceeds the object's Name digest size"
+        );
+        let user_auth = Tpm2bAuth::try_from(bytes)?;
+        let sensitive_data = self.resolve_data()?;
+        let mut object_attributes = TpmaObject::FIXED_TPM | TpmaObject::FIXED_PARENT;
+        if !self.lock {
+            object_attributes |= TpmaObject::NO_DA;
+        }
+        if self.policy_expression.is_none() || (password.is_some() && auth_value.is_none()) {
+            object_attributes |= TpmaObject::USER_WITH_AUTH;
+        }
+        if self.policy_expression.is_some() {
+            object_attributes |= TpmaObject::ADMIN_WITH_POLICY;
+        }
 
         let symmetric = default_symmetric();
 
