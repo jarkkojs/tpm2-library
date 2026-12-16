@@ -830,6 +830,7 @@ dependencies = [
  "thiserror",
  "tpm2-crypto",
  "tpm2-protocol",
+ "windows-sys",
  "zeroize",
 ]
 
