@@ -17,10 +17,14 @@ mod hmac;
 #[cfg(unix)]
 mod posix;
 mod random;
+#[cfg(windows)]
+mod tbs;
 
 pub use hmac::TpmHmacAuth;
 #[cfg(unix)]
 pub use posix::{TpmPosixDevice, TpmPosixDeviceBuilder};
+#[cfg(windows)]
+pub use tbs::TpmTbsDevice;
 
 use log::{debug, trace};
 use openssl::{error::ErrorStack, rand::rand_bytes};
