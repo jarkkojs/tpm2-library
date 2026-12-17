@@ -25,7 +25,7 @@ use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
     TpmMarshal, TpmSized, TpmWriter,
     basic::TpmHandle,
-    constant::TPM_PCR_SELECT_MAX,
+    constant::{MAX_DIGEST_SIZE, TPM_PCR_SELECT_MAX},
     data::{
         Tpm2bDigest, Tpm2bName, Tpm2bNonce, TpmAlgId, TpmCc, TpmHt, TpmlPcrSelection,
         TpmsPcrSelect, TpmsPcrSelection,
@@ -161,15 +161,12 @@ fn parse_tpml_pcr_selection_str(
             return Err(TpmPolicyError::MissingPcrBank(alg));
         }
 
-        let indices: Vec<u32> = indices_str
-            .split(',')
-            .map(str::parse)
-            .collect::<Result<_, _>>()
-            .map_err(|_| TpmPolicyError::InvalidPcrSelection)?;
-
-        let mut pcr_select_bytes = vec![0u8; pcr_select_size];
-        for &pcr_index in &indices {
-            let pcr_index = pcr_index as usize;
+        let mut pcr_select_bytes = [0; TPM_PCR_SELECT_MAX as usize];
+        for index in indices_str.split(',') {
+            let pcr_index = index
+                .parse::<u32>()
+                .map_err(|_| TpmPolicyError::InvalidPcrSelection)?
+                as usize;
             if pcr_index >= context.pcr_count {
                 return Err(TpmPolicyError::PcrIndexTooLarge);
             }
@@ -178,7 +175,7 @@ fn parse_tpml_pcr_selection_str(
 
         list.try_push(TpmsPcrSelection {
             hash: alg.into(),
-            pcr_select: TpmsPcrSelect::try_from(pcr_select_bytes.as_slice())
+            pcr_select: TpmsPcrSelect::try_from(&pcr_select_bytes[..pcr_select_size])
                 .map_err(|_| TpmPolicyError::PcrDigestTooLarge)?,
         })
         .map_err(|_| TpmPolicyError::PcrSelectionTooLarge)?;
@@ -474,119 +471,73 @@ fn parse_secret_call<'a>(
     })
 }
 
+const MAX_OR_BRANCHES: usize = 8;
+
 /// A session that simulates TPM policy digest calculations in software.
 struct TpmPolicySession {
     digest: Tpm2bDigest,
     hash_alg: TpmHash,
-    digest_size: usize,
 }
 
 impl TpmPolicySession {
-    /// Creates a new software policy session.
     fn new(hash_alg: TpmAlgId) -> Result<Self, TpmPolicyError> {
         let hash_alg = TpmHash::try_from(hash_alg)?;
-        let digest_size = hash_alg.size();
-        let digest = Tpm2bDigest::try_from(vec![0; digest_size].as_slice())
-            .map_err(TpmPolicyError::Marshal)?;
-        Ok(Self {
-            digest,
-            hash_alg,
-            digest_size,
-        })
+        let digest = Tpm2bDigest::try_from(&[0; MAX_DIGEST_SIZE][..hash_alg.size()])?;
+        Ok(Self { digest, hash_alg })
     }
 
     fn policy_auth_value(&mut self) -> Result<(), TpmPolicyError> {
-        let code = (TpmCc::PolicyAuthValue as u32).to_be_bytes();
-        let digest = self.hash_alg.digest(&[self.digest.as_ref(), &code])?;
-        self.digest = Tpm2bDigest::try_from(digest.as_slice())?;
+        let cc = (TpmCc::PolicyAuthValue as u32).to_be_bytes();
+        self.digest = self.hash_alg.digest_tpm2b(&[self.digest.as_ref(), &cc])?;
         Ok(())
     }
 
-    /// Applies a `TPM2_PolicyPCR` action to the session.
     fn policy_pcr(&mut self, cmd: &TpmPolicyPcrCommand) -> Result<(), TpmPolicyError> {
-        let mut pcrs_bytes = vec![0u8; TpmlPcrSelection::SIZE];
-        let pcrs_bytes_len = {
-            let mut writer = TpmWriter::new(&mut pcrs_bytes);
-            cmd.pcrs
-                .marshal(&mut writer)
-                .map_err(TpmPolicyError::Marshal)?;
-            writer.len()
-        };
-        pcrs_bytes.truncate(pcrs_bytes_len);
-
-        let cc_bytes = (TpmCc::PolicyPcr as u32).to_be_bytes();
-        let chunks: Vec<&[u8]> = vec![
+        let mut bytes = [0; TpmlPcrSelection::SIZE];
+        let mut writer = TpmWriter::new(&mut bytes);
+        cmd.pcrs.marshal(&mut writer)?;
+        let cc = (TpmCc::PolicyPcr as u32).to_be_bytes();
+        self.digest = self.hash_alg.digest_tpm2b(&[
             self.digest.as_ref(),
-            &cc_bytes,
-            &pcrs_bytes,
+            &cc,
+            writer.as_bytes(),
             cmd.pcr_digest.as_ref(),
-        ];
-
-        let new_digest_bytes = self
-            .hash_alg
-            .digest(&chunks)
-            .map_err(TpmPolicyError::Crypto)?;
-        self.digest =
-            Tpm2bDigest::try_from(new_digest_bytes.as_slice()).map_err(TpmPolicyError::Marshal)?;
+        ])?;
         Ok(())
     }
 
-    /// Applies a `TPM2_PolicyOR` action to the session.
     fn policy_or(&mut self, cmd: &TpmPolicyOrCommand) -> Result<(), TpmPolicyError> {
-        let mut digests_as_bytes = Vec::with_capacity(cmd.p_hash_list.len() * self.digest_size);
-        for digest in cmd.p_hash_list.iter() {
-            digests_as_bytes.extend_from_slice(digest.as_ref());
+        // PolicyOR starts from zero and hashes the digests without size prefixes.
+        let cc = (TpmCc::PolicyOr as u32).to_be_bytes();
+        let mut chunks: [&[u8]; 2 + MAX_OR_BRANCHES] = [&[]; 2 + MAX_OR_BRANCHES];
+        chunks[0] = &[0; MAX_DIGEST_SIZE][..self.hash_alg.size()];
+        chunks[1] = &cc;
+        for (slot, digest) in chunks[2..].iter_mut().zip(cmd.p_hash_list.iter()) {
+            *slot = digest.as_ref();
         }
-
-        let zero_digest = Tpm2bDigest::try_from(vec![0; self.digest_size].as_slice())
-            .map_err(TpmPolicyError::Marshal)?;
-        self.digest = zero_digest;
-
-        let cc_bytes = (TpmCc::PolicyOr as u32).to_be_bytes();
-        let chunks: Vec<&[u8]> = vec![self.digest.as_ref(), &cc_bytes, digests_as_bytes.as_slice()];
-
-        let new_digest_bytes = self
+        self.digest = self
             .hash_alg
-            .digest(&chunks)
-            .map_err(TpmPolicyError::Crypto)?;
-        self.digest =
-            Tpm2bDigest::try_from(new_digest_bytes.as_slice()).map_err(TpmPolicyError::Marshal)?;
+            .digest_tpm2b(&chunks[..2 + cmd.p_hash_list.iter().len()])?;
         Ok(())
     }
 
-    /// Applies a `TPM2_PolicySecret` action to the session.
     fn policy_secret(
         &mut self,
         auth_handle_name: &Tpm2bName,
         policy_ref: &Tpm2bNonce,
     ) -> Result<(), TpmPolicyError> {
-        let cc_bytes = (TpmCc::PolicySecret as u32).to_be_bytes();
-
-        let first_chunks: Vec<&[u8]> =
-            vec![self.digest.as_ref(), &cc_bytes, auth_handle_name.as_ref()];
-
-        let first_digest_bytes = self
+        let cc = (TpmCc::PolicySecret as u32).to_be_bytes();
+        let first =
+            self.hash_alg
+                .digest_tpm2b(&[self.digest.as_ref(), &cc, auth_handle_name.as_ref()])?;
+        self.digest = self
             .hash_alg
-            .digest(&first_chunks)
-            .map_err(TpmPolicyError::Crypto)?;
-        let first_digest = Tpm2bDigest::try_from(first_digest_bytes.as_slice())
-            .map_err(TpmPolicyError::Marshal)?;
-
-        let second_chunks: Vec<&[u8]> = vec![first_digest.as_ref(), policy_ref.as_ref()];
-
-        let new_digest_bytes = self
-            .hash_alg
-            .digest(&second_chunks)
-            .map_err(TpmPolicyError::Crypto)?;
-        self.digest =
-            Tpm2bDigest::try_from(new_digest_bytes.as_slice()).map_err(TpmPolicyError::Marshal)?;
+            .digest_tpm2b(&[first.as_ref(), policy_ref.as_ref()])?;
         Ok(())
     }
 
-    /// Applies a `TPM2_PolicyRestart` action to the session.
     fn policy_restart(&mut self) -> Result<(), TpmPolicyError> {
-        self.digest = Tpm2bDigest::try_from(vec![0; self.digest_size].as_slice())
-            .map_err(TpmPolicyError::Marshal)?;
+        self.digest = Tpm2bDigest::try_from(&[0; MAX_DIGEST_SIZE][..self.hash_alg.size()])?;
         Ok(())
     }
 

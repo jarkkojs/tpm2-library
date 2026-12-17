@@ -2,7 +2,9 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use crate::{TpmPolicyContext, TpmPolicyError, TpmPolicySession, build_and_branch};
+use crate::{
+    MAX_OR_BRANCHES, TpmPolicyContext, TpmPolicyError, TpmPolicySession, build_and_branch,
+};
 use std::borrow::Cow;
 use std::fmt;
 use tpm2_crypto::TpmHash;
@@ -194,7 +196,7 @@ impl TpmPolicyExpression {
         }
 
         if let Some(list) = digests {
-            if branches.len() != list.len() || !(2..=8).contains(&branches.len()) {
+            if branches.len() != list.len() || !(2..=MAX_OR_BRANCHES).contains(&branches.len()) {
                 return Err(TpmPolicyError::MissingBranches);
             }
             current_branch.insert(0, Self::Or(branches));
@@ -327,28 +329,17 @@ impl TpmPolicyExpression {
                     .get(&selection.hash)
                     .ok_or(TpmPolicyError::MissingPcrDigest)?;
 
-                for (byte_index, &byte) in selection.pcr_select.iter().enumerate() {
-                    for bit_index in 0..8 {
-                        if (byte & (1 << bit_index)) != 0 {
-                            #[allow(clippy::cast_possible_truncation)]
-                            let pcr_index = (byte_index * 8 + bit_index) as u32;
-                            let pcr_value = bank_pcrs
-                                .get(&pcr_index)
-                                .ok_or(TpmPolicyError::MissingPcrDigest)?;
-                            pcr_data.extend_from_slice(pcr_value.as_ref());
-                        }
-                    }
+                for index in selection.pcr_select.indices() {
+                    let value = bank_pcrs
+                        .get(&index)
+                        .ok_or(TpmPolicyError::MissingPcrDigest)?;
+                    pcr_data.push(value.as_ref());
                 }
             }
-
-            let calculated_digest = software_session
-                .hash_alg
-                .digest(&[&pcr_data])
-                .map_err(TpmPolicyError::Crypto)?;
-            Tpm2bDigest::try_from(calculated_digest.as_slice()).map_err(TpmPolicyError::Marshal)?
+            software_session.hash_alg.digest_tpm2b(&pcr_data)?
         };
 
-        if pcr_digest.as_ref().len() != software_session.digest_size {
+        if pcr_digest.as_ref().len() != software_session.hash_alg.size() {
             return Err(TpmPolicyError::InvalidPcrDigest);
         }
 
@@ -438,7 +429,7 @@ impl TpmPolicyExpression {
         if branches.len() < 2 {
             return Err(TpmPolicyError::MissingBranches);
         }
-        if branches.len() > 8 {
+        if branches.len() > MAX_OR_BRANCHES {
             return Err(TpmPolicyError::TooManyBranches);
         }
         let mut digest_list = TpmlDigest::new();
