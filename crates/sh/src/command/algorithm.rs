@@ -39,8 +39,7 @@ impl Algorithm {
             },
             handles: [],
         };
-        let sessions = vec![];
-        device.transmit(&cmd, &sessions).map(|_| ())
+        device.transmit(&cmd, &[]).map(|_| ())
     }
 
     /// Checks if the TPM supports a given set of KeyedHash parameters.
@@ -71,11 +70,7 @@ impl Algorithm {
             },
             handles: [],
         };
-        let sessions = vec![];
-        device
-            .transmit(&cmd, &sessions)
-            .map(|_| ())
-            .map_err(device_err)
+        device.transmit(&cmd, &[]).map(|_| ()).map_err(device_err)
     }
 
     /// Identifies which RSA key sizes from the standard set are supported.
@@ -218,7 +213,7 @@ impl Task for Algorithm {
     ) -> Result<()> {
         with_device(task_state.device.clone().as_ref(), |device| {
             let mut results: Vec<String> = Vec::new();
-            results.extend(Algorithm::fetch_key_algorithms(device)?);
+            results.extend(Self::fetch_key_algorithms(device)?);
             results.sort();
             for alg in results {
                 writeln!(writer, "{alg}")?;
