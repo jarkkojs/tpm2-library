@@ -8,9 +8,7 @@ use crate::{
 };
 use anyhow::{Result, bail, ensure};
 use argh::FromArgs;
-use std::{
-    fs::OpenOptions, io::Write, num::NonZeroU16, os::unix::fs::OpenOptionsExt, path::PathBuf,
-};
+use std::{io::Write, num::NonZeroU16, path::PathBuf};
 use tpm2_device::with_device;
 use tpm2_protocol::data::TpmRh;
 use zeroize::Zeroizing;
@@ -59,12 +57,7 @@ impl Task for Random {
         })
         .map_err(device_err)?;
         if let Some(path) = &self.output {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)?;
-            file.write_all(&bytes)?;
+            crate::io::create_private(path)?.write_all(&bytes)?;
         } else {
             let hex = Zeroizing::new(hex::encode(&*bytes));
             writeln!(writer, "{}", hex.as_str())?;

@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 // Copyright (c) 2025 Opinsys Oy
 
-//! Linux command-line interface for TPM 2.0 devices.
+//! Linux and Windows command-line interface for TPM 2.0 devices.
 //!
 //! Each invocation runs one command. A context directory lets later
 //! invocations reuse transient objects through virtual handles.
@@ -16,7 +16,7 @@ pub mod error;
 pub mod handle;
 pub mod io;
 pub mod pcr;
-#[cfg(feature = "selftest")]
+#[cfg(all(target_os = "linux", feature = "selftest"))]
 mod selftest;
 pub mod task;
 
@@ -42,7 +42,7 @@ use std::{
 
 use argh::{EarlyExit, FromArgs};
 use indicatif::ProgressBar;
-use tpm2_device::{TpmDevice, TpmPosixDevice};
+use tpm2_device::TpmDevice;
 use tpm2_protocol::data::TpmHt;
 use tpm2_vtpm::VtpmCache;
 
@@ -155,7 +155,7 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
         .as_ref()
         .ok_or_else(|| anyhow!("invalid input: missing command"))?;
 
-    #[cfg(feature = "selftest")]
+    #[cfg(all(target_os = "linux", feature = "selftest"))]
     if let cli::Command::Selftest(selftest) = command {
         if vtpm_dir.is_some() {
             return Err(anyhow!(
@@ -169,13 +169,15 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
         let shared_device = if command.is_local() {
             None
         } else {
-            let device = TpmDevice::new(Box::new(
-                TpmPosixDevice::builder()
-                    .with_path(&cli.device)
-                    .with_interrupted(|| TEARDOWN.load(Ordering::Relaxed))
-                    .build()
-                    .map_err(device_err)?,
-            ));
+            #[cfg(unix)]
+            let transport = tpm2_device::TpmPosixDevice::builder()
+                .with_path(&cli.device)
+                .with_interrupted(|| TEARDOWN.load(Ordering::Relaxed))
+                .build()
+                .map_err(device_err)?;
+            #[cfg(windows)]
+            let transport = tpm2_device::TpmTbsDevice::open().map_err(device_err)?;
+            let device = TpmDevice::new(Box::new(transport));
             Some(Rc::new(RefCell::new(device)))
         };
         let mut stdout = std::io::stdout();

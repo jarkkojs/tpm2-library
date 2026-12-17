@@ -44,12 +44,20 @@ pub trait Task {
 
 /// TPM 2.0 command-line interface.
 #[derive(FromArgs, Debug)]
+#[cfg_attr(
+    unix,
+    argh(usage = "[-d <device>] [--vtpm <cache>] [-A <auth>]... [-V] <command> [<args>]")
+)]
+#[cfg_attr(
+    windows,
+    argh(usage = "[--vtpm <cache>] [-A <auth>]... [-V] <command> [<args>]")
+)]
 #[argh(
     description = "TPM 2.0 command-line interface",
-    usage = "[-d <device>] [--vtpm <cache>] [-A <auth>]... [-V] <command> [<args>]",
     help_triggers("-h", "--help", "help")
 )]
 pub struct TopLevel {
+    #[cfg(unix)]
     /// device file (default: /dev/tpmrm0)
     #[argh(option, short = 'd', default = "PathBuf::from(\"/dev/tpmrm0\")")]
     pub device: PathBuf,
@@ -88,7 +96,7 @@ pub enum Command {
     ReturnCode(ReturnCode),
     ResetLock(ResetLock),
     Seal(Seal),
-    #[cfg(feature = "selftest")]
+    #[cfg(all(target_os = "linux", feature = "selftest"))]
     Selftest(crate::selftest::Selftest),
     Unseal(Unseal),
 }
@@ -110,7 +118,7 @@ impl Command {
             Self::ReturnCode(cmd) => cmd,
             Self::ResetLock(cmd) => cmd,
             Self::Seal(cmd) => cmd,
-            #[cfg(feature = "selftest")]
+            #[cfg(all(target_os = "linux", feature = "selftest"))]
             Self::Selftest(_) => {
                 return Err(anyhow::anyhow!("invalid input: selftest cannot be nested"));
             }

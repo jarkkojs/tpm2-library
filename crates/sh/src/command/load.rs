@@ -5,7 +5,7 @@
 pub(super) mod policy;
 use crate::{
     cli::Task,
-    command::common::{SealedPassword, create_storage_primary, parent_hierarchy},
+    command::common::{create_storage_primary, parent_hierarchy},
     error::device_err,
     handle::handle_type,
     io::read_file_input,
@@ -13,20 +13,18 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow};
 use argh::FromArgs;
-use std::{ffi::CString, path::PathBuf};
+use std::path::PathBuf;
 use tpm2_device::{TpmDevice, with_device};
 use tpm2_protocol::{
     TpmUnmarshal,
     basic::{TpmHandle, TpmUint32},
     data::{
-        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmHt, TpmaObject,
-        TpmtSymDefObject,
+        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmHt, TpmtSymDefObject,
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
-use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand, TpmKeyType};
+use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
-use zeroize::Zeroizing;
 
 pub(super) fn replay_policy(
     commands: &[TpmKeyPolicyCommand],
@@ -69,16 +67,19 @@ pub struct Load {
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
+    #[cfg(target_os = "linux")]
     /// load to the kernel keyring as a trusted key with the given name
     #[argh(option)]
     pub kernel: Option<String>,
 
+    #[cfg(target_os = "linux")]
     /// authorization value for --kernel in hexadecimal or file:PATH
     #[argh(option)]
-    pub password: Option<SealedPassword>,
+    pub password: Option<super::common::SealedPassword>,
 }
 
 impl Task for Load {
+    #[cfg(target_os = "linux")]
     fn validate(&self) -> Result<()> {
         if self.password.is_some() && self.kernel.is_none() {
             return Err(anyhow!("invalid input: --password requires --kernel"));
@@ -99,6 +100,7 @@ impl Task for Load {
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
 
         let signer = policy::check_authority(&tpm_key)?;
+        #[cfg(target_os = "linux")]
         if let Some(name) = &self.kernel {
             return self.load_kernel_key(
                 tpm_key,
@@ -191,12 +193,14 @@ impl Task for Load {
         })
     }
 
+    #[cfg(target_os = "linux")]
     fn is_local(&self) -> bool {
         self.kernel.is_some()
     }
 }
 
 impl Load {
+    #[cfg(target_os = "linux")]
     fn load_kernel_key(
         &self,
         tpm_key: TpmKeyFile,
@@ -205,6 +209,10 @@ impl Load {
         parent_handle: TpmHandle,
         signer: Option<&tpm2_vtpm::VtpmPolicyAuthorizeCommand>,
     ) -> Result<()> {
+        use std::ffi::CString;
+        use tpm2_protocol::data::TpmaObject;
+        use tpm2_tpmkey::TpmKeyType;
+        use zeroize::Zeroizing;
         if tpm_key.kind() != TpmKeyType::SealedData {
             return Err(anyhow!("kernel trusted keys require sealed data"));
         }
@@ -359,6 +367,7 @@ impl Load {
 ///
 /// The kernel decodes 40 hex digits to 20 bytes, and otherwise copies up to 64
 /// bytes of a whitespace-separated option verbatim.
+#[cfg(target_os = "linux")]
 fn kernel_blobauth(auth: &[u8]) -> Result<String> {
     // The TPM removes trailing zeros from an authValue.
     let len = auth

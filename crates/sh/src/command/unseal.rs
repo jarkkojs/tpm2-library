@@ -49,7 +49,13 @@ impl Task for Unseal {
             let out_data = resp.unmarshal::<TpmUnsealResponse>()?.out_data;
 
             if let Some(path) = &self.output {
+                #[cfg(unix)]
                 std::fs::write(path, out_data.as_ref())?;
+                #[cfg(windows)]
+                std::io::Write::write_all(
+                    &mut crate::io::create_private(path)?,
+                    out_data.as_ref(),
+                )?;
             } else {
                 writeln!(writer, "{}", hex::encode(out_data.as_ref()))?;
             }

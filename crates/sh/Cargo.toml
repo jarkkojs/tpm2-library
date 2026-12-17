@@ -23,14 +23,11 @@ ctrlc = "3.4"
 env_logger = { version = "0.11", default-features = false }
 hex.workspace = true
 indicatif = { version = "0.18", default-features = false }
-libc = "0.2.177"
 log.workspace = true
 openssl.workspace = true
 pem.workspace = true
-rand = { version = "0.10", default-features = false, optional = true }
 strum.workspace = true
 tabled = { version = "0.22", default-features = false, features = ["std", "derive", "ansi"] }
-tempfile = { version = "3.10", optional = true }
 tpm2-crypto.workspace = true
 tpm2-device.workspace = true
 tpm2-policy-language.workspace = true
@@ -38,3 +35,16 @@ tpm2-protocol.workspace = true
 tpm2-tpmkey.workspace = true
 tpm2-vtpm.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.177"
+rand = { version = "0.10", default-features = false, optional = true }
+tempfile = { version = "3.10", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_SystemServices",
+] }
