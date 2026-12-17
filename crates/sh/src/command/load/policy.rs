@@ -16,6 +16,21 @@ use tpm2_vtpm::VtpmPolicyAuthorizeCommand;
 const MAX_COMMANDS: usize = 24;
 const MAX_PCR_BANKS: u32 = 16;
 
+pub(in crate::command) fn check_limits(alg: TpmAlgId, count: usize) -> Result<()> {
+    ensure!(
+        count <= MAX_COMMANDS,
+        "kernel TPMKey policies are limited to {MAX_COMMANDS} commands"
+    );
+    ensure!(
+        matches!(
+            alg,
+            TpmAlgId::Sha1 | TpmAlgId::Sha256 | TpmAlgId::Sha384 | TpmAlgId::Sha512
+        ),
+        "unsupported kernel policy name algorithm: {alg:?}"
+    );
+    Ok(())
+}
+
 fn authorize(cmd: &TpmKeyPolicyCommand) -> Result<VtpmPolicyAuthorizeCommand> {
     ensure!(
         cmd.cc() == TpmCc::PolicyAuthorize,
@@ -27,7 +42,9 @@ fn authorize(cmd: &TpmKeyPolicyCommand) -> Result<VtpmPolicyAuthorizeCommand> {
 }
 
 /// Check the prefix and bind signed paths to a single authority.
-pub(super) fn check_authority(key: &TpmKeyFile) -> Result<Option<VtpmPolicyAuthorizeCommand>> {
+pub(in crate::command) fn check_authority(
+    key: &TpmKeyFile,
+) -> Result<Option<VtpmPolicyAuthorizeCommand>> {
     let assertion =
         |cmd: &TpmKeyPolicyCommand| !matches!(cmd.cc(), TpmCc::PolicyAuthorize | TpmCc::PolicyOr);
     let Some(paths) = key.auth_policy() else {
@@ -66,8 +83,21 @@ pub(super) fn check_authority(key: &TpmKeyFile) -> Result<Option<VtpmPolicyAutho
     Ok(Some(signer))
 }
 
+pub(in crate::command) fn signed_digest(
+    alg: TpmAlgId,
+    signer: &VtpmPolicyAuthorizeCommand,
+    common: &[TpmKeyPolicyCommand],
+) -> Result<Tpm2bDigest> {
+    let mut policy = KernelPolicy::new(alg)?;
+    let mut root = policy.authorized_digest(signer)?;
+    for command in common {
+        root = policy.step(&root, command.cc(), command.body())?;
+    }
+    Ok(root)
+}
+
 /// State shared by all paths through a kernel policy.
-pub(super) struct KernelPolicy {
+pub(in crate::command) struct KernelPolicy {
     hash: TpmHash,
     locality: u8,
     uses_auth: bool,
@@ -88,29 +118,18 @@ impl KernelPolicy {
     ///
     /// Rejects unsupported commands, malformed branches, and policies whose
     /// computed digest differs from the sealed object's `authPolicy`.
-    pub(super) fn check(
+    pub(in crate::command) fn check(
         public: &TpmtPublic,
         key: &TpmKeyFile,
         signer: Option<&VtpmPolicyAuthorizeCommand>,
     ) -> Result<bool> {
         let paths = key.auth_policy().as_deref().unwrap_or_default();
-        ensure!(
-            key.policy().len()
-                + paths
-                    .iter()
-                    .map(tpm2_tpmkey::TpmKeyAuthPolicy::len)
-                    .sum::<usize>()
-                <= MAX_COMMANDS,
-            "kernel TPMKey policies are limited to {MAX_COMMANDS} commands"
-        );
-        ensure!(
-            matches!(
-                public.name_alg,
-                TpmAlgId::Sha1 | TpmAlgId::Sha256 | TpmAlgId::Sha384 | TpmAlgId::Sha512
-            ),
-            "unsupported kernel policy name algorithm: {:?}",
-            public.name_alg
-        );
+        let count = key.policy().len()
+            + paths
+                .iter()
+                .map(tpm2_tpmkey::TpmKeyAuthPolicy::len)
+                .sum::<usize>();
+        check_limits(public.name_alg, count)?;
         let mut policy = Self::new(public.name_alg)?;
         let mut root = Tpm2bDigest::try_from(policy.zero())?;
         let mut commands = key.policy().as_slice();

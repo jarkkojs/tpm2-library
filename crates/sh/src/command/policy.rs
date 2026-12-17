@@ -1,106 +1,309 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::{cli::Task, task::TaskState};
-use anyhow::{Context, Result, ensure};
-use argh::FromArgs;
-use openssl::{pkey::PKey, sign::Signer};
-use std::{fs, io::Write, path::PathBuf};
-use tpm2_crypto::TpmHash;
+use super::{
+    common::{compile_expressions, policy_context},
+    load::policy::{check_limits, signed_digest},
+};
+use crate::{
+    io::write_object,
+    task::{TaskState, policy_step},
+};
+use anyhow::{Context, Result, bail, ensure};
+use openssl::{
+    ecdsa::EcdsaSig,
+    pkey::{Id, PKey, Private},
+    sign::Signer,
+};
+use std::{fs, str::FromStr};
+use tpm2_crypto::{
+    TpmEccExternalKey, TpmExternalKey, TpmHash, TpmPublicTemplate, TpmRsaExternalKey,
+};
+use tpm2_device::TpmDevice;
 use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
-use tpm2_protocol::data::{Tpm2bDigest, Tpm2bNonce};
+use tpm2_protocol::{
+    data::{
+        Tpm2bDigest, Tpm2bName, Tpm2bPublic, TpmAlgId, TpmCc, TpmaObject, TpmsSignatureEcc,
+        TpmsSignatureRsa, TpmtEccScheme, TpmtRsaScheme, TpmtSignature, TpmuPublicParms,
+        TpmuSignature,
+    },
+    frame::{TpmAuthCommands, TpmCommandValue},
+};
+use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyPolicyCommand};
+use tpm2_vtpm::VtpmPolicyAuthorizeCommand;
 use zeroize::Zeroizing;
 
-/// Compute or sign a policy digest without a TPM.
-#[derive(FromArgs, Debug)]
-#[argh(subcommand, name = "policy", help_triggers("-h", "--help", "help"))]
-pub struct Policy {
-    /// policy hash algorithm, e.g., sha256
-    #[argh(positional)]
-    hash: TpmHash,
-
-    /// policy expression, e.g., 'pcr(sha256:11)'
-    #[argh(positional)]
-    expression: String,
-
-    /// concatenated PCR values in hexadecimal, in selection order
-    #[argh(option)]
-    data: Option<String>,
-
-    /// PEM private key for signing the digest and policyRef
-    #[argh(option)]
-    sign: Option<PathBuf>,
-
-    /// literal policyRef text for --sign (default: empty)
-    #[argh(option, long = "policy-ref")]
-    reference: Option<String>,
-
-    /// new binary output file (default: hexadecimal on standard output)
-    #[argh(option, short = 'O')]
-    output: Option<PathBuf>,
+pub(super) struct ObjectPolicy {
+    pub digest: Tpm2bDigest,
+    pub common: Vec<TpmKeyPolicyCommand>,
+    pub paths: Vec<TpmKeyAuthPolicy>,
 }
 
-// Bind the values before compilation distributes AND terms over OR branches.
-fn bind_pcrs(expr: &mut TpmPolicyExpression, hash: TpmHash, data: &mut &[u8]) -> Result<()> {
+#[derive(Clone, Debug)]
+pub(super) enum PolicyArg {
+    Plain(String),
+    Signed(Box<SignedBranch>),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SignedBranch {
+    authority: Authority,
+    expression: String,
+}
+
+impl FromStr for PolicyArg {
+    type Err = anyhow::Error;
+
+    fn from_str(input: &str) -> Result<Self> {
+        let Some((hash, rest)) = input
+            .split_once(':')
+            .filter(|(head, _)| !head.contains('('))
+        else {
+            return Ok(Self::Plain(input.to_owned()));
+        };
+        let hash = hash.parse::<TpmHash>().context("invalid signer hash")?;
+        ensure!(
+            matches!(
+                hash,
+                TpmHash::Sha1 | TpmHash::Sha256 | TpmHash::Sha384 | TpmHash::Sha512
+            ),
+            "unsupported signer hash"
+        );
+        // A Windows drive prefix is part of the key path, not a separator.
+        let start = match rest.as_bytes() {
+            [drive, b':', b'\\' | b'/', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => 2,
+            _ => 0,
+        };
+        let separator = rest[start..]
+            .find(':')
+            .context("expected hash:key:expression")?
+            + start;
+        let (path, expression) = (&rest[..separator], &rest[separator + 1..]);
+        ensure!(!path.is_empty(), "missing signing key");
+        // Validate now, then bind PCR selections to the device's bank width.
+        let context =
+            TpmPolicyContext::offline(usize::from(tpm2_protocol::constant::TPM_PCR_SELECT_MAX) * 8);
+        let expr = TpmPolicyExpression::parse(expression, &context)?;
+        check_branch(&expr, &mut None)?;
+        Ok(Self::Signed(Box::new(SignedBranch {
+            authority: Authority::new(path, hash)?,
+            expression: expression.to_owned(),
+        })))
+    }
+}
+
+fn check_branch(expr: &TpmPolicyExpression, restriction: &mut Option<TpmCc>) -> Result<()> {
     match expr {
-        TpmPolicyExpression::And(terms) | TpmPolicyExpression::Or(terms) => {
+        TpmPolicyExpression::Pcr { .. } => (),
+        TpmPolicyExpression::CommandCode(code) => {
+            ensure!(
+                restriction.replace(*code).is_none(),
+                "only one cc() per signed branch"
+            );
+        }
+        TpmPolicyExpression::And(terms) => {
             for term in terms {
-                bind_pcrs(term, hash, data)?;
+                check_branch(term, restriction)?;
             }
         }
-        TpmPolicyExpression::Pcr { selections, digest } if digest.is_none() => {
-            let mut size = 0;
-            for bank in selections.iter() {
-                let count: u32 = bank.pcr_select.iter().map(|b| b.count_ones()).sum();
-                size += count as usize * TpmHash::try_from(bank.hash)?.size();
-            }
-            let values = data
-                .split_off(..size)
-                .context("missing PCR values: supply --data in selection order")?;
-            *digest = Some(Tpm2bDigest::try_from(hash.digest(&[values])?.as_slice())?);
-        }
-        _ => {}
+        _ => bail!("signed policies accept only pcr() and cc() joined by and"),
     }
     Ok(())
 }
 
-impl Task for Policy {
-    fn is_local(&self) -> bool {
-        true
+pub(super) fn validate(args: &[PolicyArg]) -> Result<()> {
+    let mut signer = None;
+    let mut plain = false;
+    for arg in args {
+        match arg {
+            PolicyArg::Plain(_) => plain = true,
+            PolicyArg::Signed(branch) => {
+                ensure!(!plain, "signed --policy arguments must precede plain ones");
+                let expected = signer.get_or_insert(&branch.authority.prefix);
+                ensure!(
+                    *expected == &branch.authority.prefix,
+                    "all signed policies must use the same key and hash"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+impl ObjectPolicy {
+    pub fn compile(
+        args: &[PolicyArg],
+        state: &mut TaskState,
+        device: &mut TpmDevice,
+        alg: TpmAlgId,
+    ) -> Result<Self> {
+        let mut suffix = Vec::new();
+        for arg in args {
+            if let PolicyArg::Plain(expr) = arg {
+                suffix.push(expr.as_str());
+            }
+        }
+        let branches = &args[..args.len() - suffix.len()];
+        let Some(PolicyArg::Signed(first)) = branches.first() else {
+            let (digest, commands) = super::common::compile_policy(&suffix, state, device, alg)?;
+            if let Some(index) = commands
+                .iter()
+                .position(|(cmd, _)| matches!(cmd, TpmCommandValue::PolicyAuthValue(_)))
+            {
+                ensure!(
+                    index + 1 == commands.len(),
+                    "place authvalue() last, outside any or group"
+                );
+            }
+            let (common, paths) = state.save_key_policy(device, commands)?;
+            return Ok(Self {
+                digest,
+                common,
+                paths,
+            });
+        };
+        let context = policy_context(state, device)?;
+        let mut common = Vec::new();
+        if !suffix.is_empty() {
+            let compiled = compile_expressions(&suffix, alg, &context)?;
+            for (cmd, auths) in compiled.commands() {
+                ensure!(
+                    matches!(
+                        cmd,
+                        TpmCommandValue::PolicyPcr(_)
+                            | TpmCommandValue::PolicyCommandCode(_)
+                            | TpmCommandValue::PolicyAuthValue(_)
+                    ),
+                    "invalid signed policy suffix"
+                );
+                common.push(key_command(cmd, auths)?);
+            }
+        }
+        let authority = &first.authority;
+        let digest = signed_digest(alg, &authority.prefix, &common)?;
+        common.insert(0, Authority::command(&authority.prefix)?);
+        let paths = authority.sign_paths(branches, alg, &context, common.len())?;
+        Ok(Self {
+            digest,
+            common,
+            paths,
+        })
     }
 
-    fn run(&self, _: &mut TaskState, writer: &mut dyn Write, _: bool) -> Result<()> {
-        ensure!(
-            self.sign.is_some() || self.reference.is_none(),
-            "--policy-ref requires --sign"
-        );
-        let context = TpmPolicyContext::offline(24);
-        let mut expr = TpmPolicyExpression::parse(&self.expression, &context)?;
-        let data =
-            hex::decode(self.data.as_deref().unwrap_or_default()).context("invalid --data")?;
-        let mut remaining = data.as_slice();
-        bind_pcrs(&mut expr, self.hash, &mut remaining)?;
-        ensure!(remaining.is_empty(), "unused PCR values in --data");
-        let digest = expr.compile(self.hash.into(), &context)?.digest();
-        let signature;
-        let bytes = if let Some(path) = &self.sign {
-            let reference = self.reference.as_deref().unwrap_or_default().as_bytes();
-            let reference = Tpm2bNonce::try_from(reference).context("policyRef too long")?;
-            let pem = Zeroizing::new(fs::read(path).context("reading signing key")?);
-            let key = PKey::private_key_from_pem(&pem).context("invalid PEM private key")?;
-            let mut signer = Signer::new(self.hash.into(), &key)?;
-            signer.update(digest.as_ref())?;
-            signer.update(reference.as_ref())?;
-            signature = signer.sign_to_vec()?;
-            signature.as_slice()
-        } else {
-            digest.as_ref()
+    pub fn auth_value(&self) -> Option<usize> {
+        self.common
+            .iter()
+            .position(|cmd| cmd.cc() == TpmCc::PolicyAuthValue)
+    }
+}
+
+impl Authority {
+    fn new(path: &str, hash: TpmHash) -> Result<Self> {
+        let pem = Zeroizing::new(fs::read(path).context("reading signing key")?);
+        let key = PKey::private_key_from_pem(&pem).context("invalid PEM private key")?;
+        let template = TpmPublicTemplate::new()
+            .with_name_alg(hash)
+            .with_object_attributes(TpmaObject::SIGN_ENCRYPT);
+        let mut public = match key.id() {
+            Id::RSA => TpmRsaExternalKey::try_from(&key)?.to_public(&template),
+            Id::EC => TpmEccExternalKey::try_from(&key)?.to_public(&template),
+            _ => bail!("expected an RSA or EC signing key"),
         };
-        if let Some(path) = &self.output {
-            fs::File::create_new(path)?.write_all(bytes)?;
-        } else {
-            writeln!(writer, "{}", hex::encode(bytes))?;
+        match &mut public.parameters {
+            TpmuPublicParms::Rsa(p) => p.scheme = TpmtRsaScheme::default(),
+            TpmuPublicParms::Ecc(p) => p.scheme = TpmtEccScheme::default(),
+            _ => bail!("invalid signer public area"),
         }
-        Ok(())
+        let prefix = VtpmPolicyAuthorizeCommand {
+            key_sign: Tpm2bPublic { inner: public },
+            policy_ref: Tpm2bDigest::default(),
+            policy_signature: TpmtSignature {
+                sig_alg: TpmAlgId::Null,
+                signature: TpmuSignature::Null,
+            },
+        };
+        Ok(Authority { key, hash, prefix })
+    }
+}
+
+fn key_command(cmd: &TpmCommandValue, auths: &TpmAuthCommands) -> Result<TpmKeyPolicyCommand> {
+    let step = policy_step(cmd, auths, &Tpm2bName::default())?;
+    Ok(TpmKeyPolicyCommand::new(step.cc(), step.body()))
+}
+
+#[derive(Debug, Clone)]
+struct Authority {
+    key: PKey<Private>,
+    hash: TpmHash,
+    prefix: VtpmPolicyAuthorizeCommand,
+}
+
+impl Authority {
+    fn sign_paths(
+        &self,
+        branches: &[PolicyArg],
+        alg: TpmAlgId,
+        context: &TpmPolicyContext,
+        mut count: usize,
+    ) -> Result<Vec<TpmKeyAuthPolicy>> {
+        let mut policies = Vec::new();
+        for branch in branches {
+            let PolicyArg::Signed(branch) = branch else {
+                bail!("expected a signed --policy")
+            };
+            let compiled =
+                TpmPolicyExpression::parse(&branch.expression, context)?.compile(alg, context)?;
+            count += compiled.commands().len() + 1;
+            check_limits(alg, count)?;
+            policies.push(compiled);
+        }
+        let mut paths = Vec::with_capacity(policies.len());
+        for compiled in policies {
+            let mut steps = Vec::new();
+            for (cmd, auths) in compiled.commands() {
+                steps.push(key_command(cmd, auths)?);
+            }
+            let mut approval = self.prefix.clone();
+            approval.policy_signature = self.sign(compiled.digest())?;
+            steps.push(Self::command(&approval)?);
+            paths.push(TpmKeyAuthPolicy::new(None, steps));
+        }
+        Ok(paths)
+    }
+
+    fn command(auth: &VtpmPolicyAuthorizeCommand) -> Result<TpmKeyPolicyCommand> {
+        Ok(TpmKeyPolicyCommand::new(
+            TpmCc::PolicyAuthorize,
+            write_object(auth)?,
+        ))
+    }
+
+    fn sign(&self, digest: Tpm2bDigest) -> Result<TpmtSignature> {
+        let mut signer = Signer::new(self.hash.into(), &self.key)?;
+        signer.update(digest.as_ref())?;
+        signer.update(self.prefix.policy_ref.as_ref())?;
+        let bytes = signer.sign_to_vec()?;
+        let hash = self.hash.into();
+        match self.key.id() {
+            Id::RSA => Ok(TpmtSignature {
+                sig_alg: TpmAlgId::Rsassa,
+                signature: TpmuSignature::Rsassa(TpmsSignatureRsa {
+                    hash,
+                    sig: bytes.as_slice().try_into()?,
+                }),
+            }),
+            Id::EC => {
+                let sig = EcdsaSig::from_der(&bytes)?;
+                Ok(TpmtSignature {
+                    sig_alg: TpmAlgId::Ecdsa,
+                    signature: TpmuSignature::Ecdsa(TpmsSignatureEcc {
+                        hash,
+                        signature_r: sig.r().to_vec().as_slice().try_into()?,
+                        signature_s: sig.s().to_vec().as_slice().try_into()?,
+                    }),
+                })
+            }
+            _ => bail!("unsupported signing key"),
+        }
     }
 }

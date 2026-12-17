@@ -6,10 +6,8 @@
 
 use crate::{
     cli::Task,
-    command::common::{
-        build_policy_command_list, parse_creation_attributes, parse_password,
-        resolve_public_template,
-    },
+    command::common::{parse_creation_attributes, parse_password, resolve_public_template},
+    command::policy::{self, ObjectPolicy, PolicyArg},
     io::write_key_data,
     task::TaskState,
 };
@@ -25,11 +23,9 @@ use tpm2_protocol::{
         Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmCc, TpmlPcrSelection,
         TpmsSensitiveCreate,
     },
-    frame::{TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreateCommand, TpmCreateResponse},
+    frame::{TpmCreateCommand, TpmCreateResponse},
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
-
-type PolicyCommands = Vec<(TpmCommand, TpmAuthCommands)>;
 
 /// Create a child object and write a TPMKey file.
 #[derive(FromArgs, Debug, Clone)]
@@ -55,9 +51,9 @@ pub struct Create {
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression (repeat to combine with and)
+    /// repeat expression (and) or hash:key.pem:expression (signed alternative)
     #[argh(option)]
-    policy: Vec<String>,
+    policy: Vec<PolicyArg>,
 
     /// enable dictionary attack protection
     #[argh(switch)]
@@ -65,6 +61,10 @@ pub struct Create {
 }
 
 impl Task for Create {
+    fn validate(&self) -> Result<()> {
+        policy::validate(&self.policy)
+    }
+
     fn run(
         &self,
         task_state: &mut TaskState,
@@ -93,7 +93,7 @@ impl Create {
         task_state: &mut TaskState,
         device: &mut TpmDevice,
         parent_handle: TpmHandle,
-    ) -> Result<(TpmCreateCommand, PolicyCommands, bool)> {
+    ) -> Result<(TpmCreateCommand, ObjectPolicy, bool)> {
         let user_auth = parse_password(self.password.as_deref())?;
         let object_attributes = parse_creation_attributes(
             self.password.as_deref(),
@@ -102,11 +102,14 @@ impl Create {
             &self.algorithm,
         )?;
 
-        let (auth_policy_digest, policy_commands) =
-            build_policy_command_list(&self.policy, task_state, device, self.algorithm.name_alg())?;
-
+        let policy =
+            ObjectPolicy::compile(&self.policy, task_state, device, self.algorithm.name_alg())?;
+        anyhow::ensure!(
+            policy.auth_value().is_none(),
+            "authvalue() is supported only by seal"
+        );
         let public_area =
-            resolve_public_template(&self.algorithm, object_attributes, auth_policy_digest)?;
+            resolve_public_template(&self.algorithm, object_attributes, policy.digest)?;
 
         let create_cmd = TpmCreateCommand {
             in_sensitive: Tpm2bSensitiveCreate {
@@ -121,7 +124,7 @@ impl Create {
             handles: [parent_handle],
         };
 
-        Ok((create_cmd, policy_commands, user_auth.is_empty()))
+        Ok((create_cmd, policy, user_auth.is_empty()))
     }
 
     fn create_object(
@@ -134,13 +137,11 @@ impl Create {
         let (parent_phys_handle, _, auth) =
             task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Create)?;
 
-        let (create_cmd, policy_commands, empty_auth) =
+        let (create_cmd, policy, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;
 
         let resp = task_state.execute(device, &create_cmd, Some(&auth))?;
         let resp = resp.unmarshal::<TpmCreateResponse>()?;
-
-        let (policy, paths) = task_state.save_key_policy(device, policy_commands)?;
 
         let tpm_key = TpmKeyFile::new()
             .with_kind(TpmKeyType::Loadable)
@@ -149,8 +150,8 @@ impl Create {
             .with_private(resp.out_private)
             .with_parent(parent_phys_handle)
             .with_description(self.description.clone().unwrap_or_default())
-            .with_policy(&policy)
-            .with_auth_policy(paths);
+            .with_policy(&policy.common)
+            .with_auth_policy(policy.paths);
 
         write_key_data(writer, &tpm_key, self.output.as_deref())
     }

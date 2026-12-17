@@ -4,8 +4,9 @@
 
 use crate::{
     cli::Task,
-    command::common::{
-        SealedPassword, compile_policy, create_storage_primary, default_symmetric, parent_hierarchy,
+    command::{
+        common::{SealedPassword, create_storage_primary, default_symmetric, parent_hierarchy},
+        policy::{self, ObjectPolicy, PolicyArg},
     },
     io::{read_file_input, write_key_data},
     task::{Auth, TaskState},
@@ -22,11 +23,9 @@ use tpm2_protocol::{
         TpmAlgId, TpmCc, TpmaObject, TpmlPcrSelection, TpmsKeyedhashParms, TpmsSensitiveCreate,
         TpmtKeyedhashScheme, TpmuKeyedhashScheme, TpmuPublicId, TpmuPublicParms,
     },
-    frame::{TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreateCommand, TpmCreateResponse},
+    frame::{TpmCreateCommand, TpmCreateResponse},
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
-
-type PolicyCommands = Vec<(TpmCommand, TpmAuthCommands)>;
 
 /// Seal data and write a TPMKey file.
 #[derive(FromArgs, Debug, Clone)]
@@ -61,9 +60,9 @@ pub struct Seal {
     #[argh(option)]
     pub password: Option<SealedPassword>,
 
-    /// policy expression (repeat to combine with and)
+    /// repeat expression (and) or hash:key.pem:expression (signed alternative)
     #[argh(option)]
-    policy: Vec<String>,
+    policy: Vec<PolicyArg>,
 
     /// enable dictionary attack protection
     #[argh(switch)]
@@ -78,7 +77,7 @@ impl Task for Seal {
             ));
         }
 
-        Ok(())
+        policy::validate(&self.policy)
     }
 
     fn run(
@@ -87,12 +86,10 @@ impl Task for Seal {
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        self.validate()?;
         let parent = self
             .parent
             .require_value()
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
-
         with_device(task_state.device.clone().as_ref(), |device| {
             self.create_sealed_object(task_state, writer, device, parent)
         })
@@ -120,18 +117,15 @@ impl Seal {
         task_state: &mut TaskState,
         device: &mut TpmDevice,
         parent_handle: TpmHandle,
-    ) -> Result<(TpmCreateCommand, PolicyCommands, bool)> {
+    ) -> Result<(TpmCreateCommand, ObjectPolicy, bool)> {
         let name_alg = TpmAlgId::from(self.hash_algorithm);
-        let (auth_policy_digest, policy_commands) =
-            compile_policy(&self.policy, task_state, device, name_alg)?;
-        let auth_value = policy_commands
-            .iter()
-            .position(|(cmd, _)| matches!(cmd, TpmCommand::PolicyAuthValue(_)));
+        let policy = ObjectPolicy::compile(&self.policy, task_state, device, name_alg)?;
+        let auth_value = policy.auth_value();
         let password = self.password.as_ref();
         let bytes = password.map_or(&[][..], |p| p.bytes.as_slice());
         if let Some(index) = auth_value {
             ensure!(
-                index + 1 == policy_commands.len(),
+                index + 1 == policy.common.len(),
                 "place authvalue() last, outside any or group"
             );
             ensure!(
@@ -175,7 +169,7 @@ impl Seal {
             .with_public(unique, parms)?
             .with_name_alg(TpmHash::try_from(name_alg)?)
             .with_object_attributes(object_attributes)
-            .with_auth_policy(auth_policy_digest)
+            .with_auth_policy(policy.digest)
             .with_symmetric(symmetric);
 
         let create_cmd = TpmCreateCommand {
@@ -193,7 +187,7 @@ impl Seal {
             handles: [parent_handle],
         };
 
-        Ok((create_cmd, policy_commands, user_auth.is_empty()))
+        Ok((create_cmd, policy, user_auth.is_empty()))
     }
 
     fn create_sealed_object(
@@ -213,13 +207,11 @@ impl Seal {
                 (handle, auth, handle)
             };
 
-        let (create_cmd, policy_commands, empty_auth) =
+        let (create_cmd, policy, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;
 
         let resp = task_state.execute(device, &create_cmd, Some(&auth))?;
         let resp = resp.unmarshal::<TpmCreateResponse>()?;
-
-        let (policy, paths) = task_state.save_key_policy(device, policy_commands)?;
 
         let tpm_key = TpmKeyFile::new()
             .with_kind(TpmKeyType::SealedData)
@@ -227,8 +219,8 @@ impl Seal {
             .with_public(resp.out_public)
             .with_private(resp.out_private)
             .with_parent(key_parent)
-            .with_policy(&policy)
-            .with_auth_policy(paths)
+            .with_policy(&policy.common)
+            .with_auth_policy(policy.paths)
             .with_description(self.description.clone().unwrap_or_default());
 
         write_key_data(writer, &tpm_key, self.output.as_deref())

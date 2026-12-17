@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-mod policy;
+pub(super) mod policy;
 use crate::{
     cli::Task,
     command::common::{SealedPassword, create_storage_primary, parent_hierarchy},

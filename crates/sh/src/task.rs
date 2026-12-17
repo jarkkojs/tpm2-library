@@ -546,9 +546,7 @@ impl<'a> TaskState<'a> {
                 Tpm2bName::default()
             };
 
-            let frame = marshal_command_frame(&cmd, &auths)?;
-            let command_frame = TpmCommandFrame::cast(&frame)?;
-            vtpm_policy.push(vtpm_policy_command_from(command_frame, &object_name)?);
+            vtpm_policy.push(policy_step(&cmd, &auths, &object_name)?);
         }
 
         Ok(vtpm_policy)
@@ -776,4 +774,16 @@ fn marshal_command_frame(command: &TpmCommand, auths: &TpmAuthCommands) -> Resul
 
     buf.truncate(len);
     Ok(buf)
+}
+
+pub(crate) fn policy_step(
+    cmd: &TpmCommand,
+    auths: &TpmAuthCommands,
+    name: &Tpm2bName,
+) -> Result<Box<dyn VtpmPolicyCommand>> {
+    let frame = marshal_command_frame(cmd, auths)?;
+    Ok(vtpm_policy_command_from(
+        TpmCommandFrame::cast(&frame)?,
+        name,
+    )?)
 }

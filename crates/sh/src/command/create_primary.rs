@@ -4,9 +4,10 @@
 
 use crate::{
     cli::{Hierarchy, Task},
-    command::common::{
-        build_policy_command_list, parse_creation_attributes, parse_password,
-        resolve_public_template,
+    command::{
+        common::{parse_creation_attributes, parse_password, resolve_public_template},
+        load::replay_policy,
+        policy::{self, ObjectPolicy, PolicyArg},
     },
     task::TaskState,
 };
@@ -20,10 +21,7 @@ use tpm2_protocol::{
         Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmRh, TpmlPcrSelection,
         TpmsSensitiveCreate,
     },
-    frame::{
-        TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreatePrimaryCommand,
-        TpmCreatePrimaryResponse,
-    },
+    frame::{TpmCreatePrimaryCommand, TpmCreatePrimaryResponse},
 };
 
 /// Create a primary key and print its handle.
@@ -46,9 +44,9 @@ pub struct CreatePrimary {
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression (repeat to combine with and)
+    /// repeat expression (and) or hash:key.pem:expression (signed alternative)
     #[argh(option)]
-    policy: Vec<String>,
+    policy: Vec<PolicyArg>,
 
     /// enable dictionary attack protection
     #[argh(switch)]
@@ -56,6 +54,10 @@ pub struct CreatePrimary {
 }
 
 impl Task for CreatePrimary {
+    fn validate(&self) -> Result<()> {
+        policy::validate(&self.policy)
+    }
+
     fn run(
         &self,
         task_state: &mut TaskState,
@@ -78,7 +80,7 @@ impl CreatePrimary {
         &self,
         task_state: &mut TaskState,
         device: &mut TpmDevice,
-    ) -> Result<(TpmCreatePrimaryCommand, Vec<(TpmCommand, TpmAuthCommands)>)> {
+    ) -> Result<(TpmCreatePrimaryCommand, ObjectPolicy)> {
         let primary_handle: TpmRh = self.hierarchy.into();
 
         let user_auth = parse_password(self.password.as_deref())?;
@@ -89,11 +91,14 @@ impl CreatePrimary {
             &self.algorithm,
         )?;
 
-        let (auth_policy_digest, policy_commands) =
-            build_policy_command_list(&self.policy, task_state, device, self.algorithm.name_alg())?;
-
+        let policy =
+            ObjectPolicy::compile(&self.policy, task_state, device, self.algorithm.name_alg())?;
+        anyhow::ensure!(
+            policy.auth_value().is_none(),
+            "authvalue() is supported only by seal"
+        );
         let public_area =
-            resolve_public_template(&self.algorithm, object_attributes, auth_policy_digest)?;
+            resolve_public_template(&self.algorithm, object_attributes, policy.digest)?;
 
         let cmd = TpmCreatePrimaryCommand {
             in_sensitive: Tpm2bSensitiveCreate {
@@ -108,7 +113,7 @@ impl CreatePrimary {
             handles: [(primary_handle as u32).into()],
         };
 
-        Ok((cmd, policy_commands))
+        Ok((cmd, policy))
     }
 
     fn execute_command(
@@ -117,7 +122,8 @@ impl CreatePrimary {
         writer: &mut dyn std::io::Write,
         device: &mut TpmDevice,
     ) -> Result<()> {
-        let (cmd, policy_commands) = self.build_command(task_state, device)?;
+        let (cmd, policy) = self.build_command(task_state, device)?;
+        let policy_blob = replay_policy(&policy.common, &policy.paths)?;
         let primary_handle: TpmRh = self.hierarchy.into();
 
         let auth = task_state.auth_for(TpmUint32::new(primary_handle as u32));
@@ -127,8 +133,6 @@ impl CreatePrimary {
 
         let object_handle = resp.handles[0];
         task_state.track(device, object_handle)?;
-
-        let policy_blob = task_state.save_vtpm_policy(device, policy_commands)?;
 
         let vhandle = task_state.save_transient(
             device,
