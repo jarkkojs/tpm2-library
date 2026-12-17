@@ -19,14 +19,35 @@ use tpm2_protocol::{
     TpmUnmarshal,
     basic::{TpmHandle, TpmUint32},
     data::{
-        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmHt, TpmaObject,
+        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmHt, TpmaObject,
         TpmtSymDefObject,
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
-use tpm2_tpmkey::{TpmKeyError, TpmKeyFile, TpmKeyType};
+use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand, TpmKeyType};
 use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
 use zeroize::Zeroizing;
+
+pub(super) fn replay_policy(
+    commands: &[TpmKeyPolicyCommand],
+    paths: &[TpmKeyAuthPolicy],
+) -> Result<Vec<Box<dyn VtpmPolicyCommand>>> {
+    let mut policy = Vec::new();
+    let mut common = commands.iter();
+    if !paths.is_empty() {
+        let prefix = common.next().context("missing policy prefix")?;
+        let policy_or = (prefix.cc() == TpmCc::PolicyOr).then_some(prefix);
+        for path in paths {
+            for cmd in path.policy().iter().chain(policy_or) {
+                policy.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
+            }
+        }
+    }
+    for cmd in common {
+        policy.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
+    }
+    Ok(policy)
+}
 
 /// The `blobauth` length decoded from hex by the kernel.
 pub(super) const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
@@ -93,23 +114,12 @@ impl Task for Load {
         }
 
         let public = Self::parse_public(tpm_key.public())?;
-        let mut policy_blob: Vec<Box<dyn VtpmPolicyCommand>> = Vec::new();
-        let mut common = tpm_key.policy().iter();
-        if let Some(paths) = tpm_key.auth_policy() {
-            let prefix = common.next().context("missing policy prefix")?;
-            let policy_or = signer.is_none().then_some(prefix);
-            if let Some(cmd) = policy_or {
-                policy::KernelPolicy::new(public.inner.name_alg)?.policy_or(cmd.body(), paths)?;
-            }
-            for path in paths {
-                for cmd in path.policy().iter().chain(policy_or) {
-                    policy_blob.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
-                }
-            }
+        let paths = tpm_key.auth_policy().as_deref().unwrap_or_default();
+        if !paths.is_empty() && signer.is_none() {
+            let prefix = tpm_key.policy().first().context("missing PolicyOR")?;
+            policy::KernelPolicy::new(public.name_alg)?.policy_or(prefix.body(), paths)?;
         }
-        for cmd in common {
-            policy_blob.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
-        }
+        let policy_blob = replay_policy(tpm_key.policy(), paths)?;
 
         let private = Self::parse_private(tpm_key.private())?;
 
