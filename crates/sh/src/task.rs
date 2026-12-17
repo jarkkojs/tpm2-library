@@ -193,32 +193,25 @@ impl<'a> TaskState<'a> {
         let Some(cache) = self.cache.as_mut() else {
             return Ok(());
         };
-        let vhandles: Vec<u32> = cache.key_iter().map(|(h, _)| h.value()).collect();
         let mut first_error: Option<anyhow::Error> = None;
         let mut handles_to_remove = Vec::new();
 
-        for &vhandle in &vhandles {
-            if handle_type(vhandle) == Some(TpmHt::Persistent) {
+        for (vhandle, key) in cache.key_iter() {
+            if handle_type(vhandle.value()) == Some(TpmHt::Persistent) {
                 continue;
             }
-
-            if let Some(key) = cache.find_by_handle(TpmUint32::new(vhandle)) {
-                match Self::refresh_key(device, vhandle, key.context().clone()) {
-                    Ok(true) => {
-                        cache.mark_dirty(TpmUint32::new(vhandle));
-                    }
-                    Ok(false) => handles_to_remove.push(vhandle),
-                    Err(e) => {
-                        log::warn!("{vhandle:08x}: {e}");
-                        first_error.get_or_insert_with(|| device_err(e));
-                        handles_to_remove.push(vhandle);
-                    }
+            match Self::refresh_key(device, vhandle, key.context().clone()) {
+                Ok(true) => (),
+                Ok(false) => handles_to_remove.push(vhandle),
+                Err(e) => {
+                    log::warn!("{vhandle:08x}: {e}");
+                    first_error.get_or_insert_with(|| device_err(e));
                 }
             }
         }
 
         for vhandle in handles_to_remove {
-            if let Err(e) = cache.remove(TpmUint32::new(vhandle)) {
+            if let Err(e) = cache.remove(vhandle) {
                 log::error!("{vhandle:08x}: {e}");
                 first_error.get_or_insert_with(|| e.into());
             }
@@ -618,14 +611,11 @@ impl<'a> TaskState<'a> {
 
     fn refresh_key(
         device: &mut TpmDevice,
-        vhandle: u32,
+        vhandle: TpmHandle,
         context: TpmsContext,
     ) -> Result<bool, TpmDeviceError> {
         match device.load_context(context) {
-            Ok(handle) => match device.flush_context(handle) {
-                Ok(()) => Ok(true),
-                Err(e) => Err(e),
-            },
+            Ok(handle) => device.flush_context(handle).map(|()| true),
             Err(TpmDeviceError::TpmRc(rc)) => match rc.base() {
                 TpmRcBase::ReferenceH0
                 | TpmRcBase::Integrity
