@@ -657,13 +657,13 @@ impl<'a> VtpmCache<'a> {
 
     fn load(&mut self) -> Result<(), VtpmError> {
         let entries = match fs::read_dir(self.cache_dir()) {
-            Ok(entries) => entries.filter_map(Result::ok),
+            Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
 
         for entry in entries {
-            let path = entry.path();
+            let path = entry?.path();
             if path.extension().and_then(|s| s.to_str()) != Some("bin") {
                 continue;
             }
