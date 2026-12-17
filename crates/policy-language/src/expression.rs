@@ -67,33 +67,29 @@ impl fmt::Display for TpmPolicyExpression {
         match self {
             TpmPolicyExpression::AuthValue => f.write_str("authvalue()"),
             TpmPolicyExpression::Pcr { selections, digest } => {
-                let selection_strings: Vec<String> = selections
-                    .iter()
-                    .map(|tpms| {
-                        let alg_str = TpmHash::try_from(tpms.hash).map_or_else(
-                            |_| format!("0x{:04x}", tpms.hash.value()),
-                            |alg| alg.to_string(),
-                        );
-                        let mut indices = Vec::new();
-                        for (byte_index, &byte) in tpms.pcr_select.iter().enumerate() {
-                            for bit_index in 0..8 {
-                                if (byte & (1 << bit_index)) != 0 {
-                                    #[allow(clippy::cast_possible_truncation)]
-                                    let pcr_index = (byte_index * 8 + bit_index) as u32;
-                                    indices.push(pcr_index.to_string());
-                                }
-                            }
+                f.write_str("pcr(")?;
+                for (i, bank) in selections.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str("+")?;
+                    }
+                    match TpmHash::try_from(bank.hash) {
+                        Ok(alg) => write!(f, "{alg}:"),
+                        Err(_) => write!(f, "0x{:04x}:", bank.hash.value()),
+                    }?;
+                    for (j, index) in bank.pcr_select.indices().enumerate() {
+                        if j != 0 {
+                            f.write_str(",")?;
                         }
-                        format!("{}:{}", alg_str, indices.join(","))
-                    })
-                    .collect();
-
-                write!(f, "pcr({}", selection_strings.join("+"))?;
-
-                if let Some(d) = digest {
-                    write!(f, ":{}", hex::encode(d.as_ref()))?;
+                        write!(f, "{index}")?;
+                    }
                 }
-                write!(f, ")")
+                if let Some(digest) = digest {
+                    f.write_str(":")?;
+                    for byte in digest.iter() {
+                        write!(f, "{byte:02x}")?;
+                    }
+                }
+                f.write_str(")")
             }
             TpmPolicyExpression::Secret {
                 auth_handle,
@@ -101,17 +97,27 @@ impl fmt::Display for TpmPolicyExpression {
             } => {
                 write!(f, "secret({auth_handle}")?;
                 if let Some(cr) = copy_ref {
-                    write!(f, ", copy_ref:{}", hex::encode(cr.as_ref()))?;
+                    f.write_str(", copy_ref:")?;
+                    for byte in cr.iter() {
+                        write!(f, "{byte:02x}")?;
+                    }
                 }
                 write!(f, ")")
             }
-            TpmPolicyExpression::And(expressions) => {
-                let s: Vec<String> = expressions.iter().map(ToString::to_string).collect();
-                write!(f, "({})", s.join(" and "))
-            }
-            TpmPolicyExpression::Or(expressions) => {
-                let s: Vec<String> = expressions.iter().map(ToString::to_string).collect();
-                write!(f, "({})", s.join(" or "))
+            Self::And(expressions) | Self::Or(expressions) => {
+                let separator = if matches!(self, Self::And(_)) {
+                    " and "
+                } else {
+                    " or "
+                };
+                f.write_str("(")?;
+                for (i, expression) in expressions.iter().enumerate() {
+                    if i != 0 {
+                        f.write_str(separator)?;
+                    }
+                    write!(f, "{expression}")?;
+                }
+                f.write_str(")")
             }
             TpmPolicyExpression::Handle(handle) => write!(f, "{handle:08x}"),
         }
