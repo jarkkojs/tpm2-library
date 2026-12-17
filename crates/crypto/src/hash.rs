@@ -12,7 +12,10 @@ use openssl::{
     sign::Signer,
 };
 use strum::{Display, EnumString};
-use tpm2_protocol::{constant::MAX_DIGEST_SIZE, data::TpmAlgId};
+use tpm2_protocol::{
+    constant::MAX_DIGEST_SIZE,
+    data::{Tpm2bDigest, TpmAlgId},
+};
 
 /// TPM 2.0 hash algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, Display)]
@@ -104,6 +107,18 @@ impl TpmHash {
         let len = self.digest_into(data_chunks, &mut digest)?;
         digest.truncate(len);
         Ok(digest)
+    }
+
+    /// Hashes the chunks directly into a bounded TPM digest.
+    ///
+    /// # Errors
+    ///
+    /// Propagates hashing errors and returns [`TpmCryptoError::Marshal`] if
+    /// the digest does not fit in a `TPM2B_DIGEST`.
+    pub fn digest_tpm2b(&self, chunks: &[&[u8]]) -> Result<Tpm2bDigest, TpmCryptoError> {
+        let mut bytes = [0; MAX_DIGEST_SIZE];
+        let len = self.digest_into(chunks, &mut bytes)?;
+        Tpm2bDigest::try_from(&bytes[..len]).map_err(TpmCryptoError::Marshal)
     }
 
     /// Computes a cryptographic digest into `output`.
