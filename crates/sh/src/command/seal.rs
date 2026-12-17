@@ -61,9 +61,9 @@ pub struct Seal {
     #[argh(option)]
     pub password: Option<SealedPassword>,
 
-    /// policy expression, e.g., 'pcr(sha256:7)'
-    #[argh(option, long = "policy")]
-    pub policy_expression: Option<String>,
+    /// policy expression (repeat to combine with and)
+    #[argh(option)]
+    policy: Vec<String>,
 
     /// enable dictionary attack protection
     #[argh(switch)]
@@ -122,12 +122,8 @@ impl Seal {
         parent_handle: TpmHandle,
     ) -> Result<(TpmCreateCommand, PolicyCommands, bool)> {
         let name_alg = TpmAlgId::from(self.hash_algorithm);
-        let (auth_policy_digest, policy_commands) = compile_policy(
-            self.policy_expression.as_deref(),
-            task_state,
-            device,
-            name_alg,
-        )?;
+        let (auth_policy_digest, policy_commands) =
+            compile_policy(&self.policy, task_state, device, name_alg)?;
         let auth_value = policy_commands
             .iter()
             .position(|(cmd, _)| matches!(cmd, TpmCommand::PolicyAuthValue(_)));
@@ -142,7 +138,7 @@ impl Seal {
                 bytes.iter().any(|&b| b != 0),
                 "authvalue() requires a nonempty --password"
             );
-        } else if self.policy_expression.is_some() {
+        } else if !self.policy.is_empty() {
             ensure!(
                 !password.is_some_and(|p| p.from_file),
                 "a password file with --policy requires authvalue()"
@@ -158,10 +154,10 @@ impl Seal {
         if !self.lock {
             object_attributes |= TpmaObject::NO_DA;
         }
-        if self.policy_expression.is_none() || (password.is_some() && auth_value.is_none()) {
+        if self.policy.is_empty() || (password.is_some() && auth_value.is_none()) {
             object_attributes |= TpmaObject::USER_WITH_AUTH;
         }
-        if self.policy_expression.is_some() {
+        if !self.policy.is_empty() {
             object_attributes |= TpmaObject::ADMIN_WITH_POLICY;
         }
 

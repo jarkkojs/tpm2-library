@@ -19,7 +19,7 @@ use std::{
 };
 use tpm2_crypto::{TpmPublicTemplate, tpm_make_name};
 use tpm2_device::TpmDevice;
-use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
+use tpm2_policy_language::{TpmCompiledPolicy, TpmPolicyContext, TpmPolicyExpression};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
     constant::MAX_DIGEST_SIZE,
@@ -175,20 +175,16 @@ pub fn parse_password(password: Option<&str>) -> Result<Tpm2bAuth> {
     Ok(Tpm2bAuth::try_from(&*value)?)
 }
 
-fn parse_auth_attributes(
-    password: Option<&str>,
-    policy_expression: Option<&str>,
-    lock: bool,
-) -> TpmaObject {
+fn parse_auth_attributes(password: Option<&str>, has_policy: bool, lock: bool) -> TpmaObject {
     let mut attributes = TpmaObject::empty();
 
     if !lock {
         attributes |= TpmaObject::NO_DA;
     }
-    if password.is_some() || policy_expression.is_none() {
+    if password.is_some() || !has_policy {
         attributes |= TpmaObject::USER_WITH_AUTH;
     }
-    if policy_expression.is_some() {
+    if has_policy {
         attributes |= TpmaObject::ADMIN_WITH_POLICY;
     }
 
@@ -206,13 +202,13 @@ fn parse_auth_attributes(
 /// Returns an error when attribute construction fails.
 pub fn parse_creation_attributes(
     password: Option<&str>,
-    policy_expression: Option<&str>,
+    has_policy: bool,
     lock: bool,
     alg: &TpmPublicTemplate,
 ) -> Result<TpmaObject> {
     let mut attributes =
         TpmaObject::FIXED_TPM | TpmaObject::FIXED_PARENT | TpmaObject::SENSITIVE_DATA_ORIGIN;
-    attributes |= parse_auth_attributes(password, policy_expression, lock);
+    attributes |= parse_auth_attributes(password, has_policy, lock);
     attributes |= alg.usage_attributes();
     Ok(attributes)
 }
@@ -228,27 +224,26 @@ pub fn parse_creation_attributes(
 /// Returns an error when attribute construction fails.
 pub fn parse_import_attributes(
     password: Option<&str>,
-    policy_expression: Option<&str>,
+    has_policy: bool,
     lock: bool,
     alg: &TpmPublicTemplate,
 ) -> Result<TpmaObject> {
-    Ok(parse_auth_attributes(password, policy_expression, lock) | alg.usage_attributes())
+    Ok(parse_auth_attributes(password, has_policy, lock) | alg.usage_attributes())
 }
 
-/// Resolves the policy expression (if any) into a policy digest and a list of
-/// commands.
+/// Compiles the policy expressions in order into one digest and command list.
 ///
 /// # Errors
 ///
 /// Returns an error when policy parsing, name resolution, or PCR reading fails.
 #[allow(clippy::type_complexity)]
 pub fn build_policy_command_list(
-    policy_expression: Option<&str>,
+    expressions: &[String],
     task_state: &mut TaskState,
     device: &mut TpmDevice,
     name_alg: TpmAlgId,
 ) -> Result<(Tpm2bDigest, Vec<(TpmCommand, TpmAuthCommands)>)> {
-    let (digest, commands) = compile_policy(policy_expression, task_state, device, name_alg)?;
+    let (digest, commands) = compile_policy(expressions, task_state, device, name_alg)?;
     ensure!(
         !commands
             .iter()
@@ -259,30 +254,44 @@ pub fn build_policy_command_list(
 }
 
 pub(super) fn compile_policy(
-    policy_expression: Option<&str>,
+    expressions: &[impl AsRef<str>],
     task_state: &mut TaskState,
     device: &mut TpmDevice,
     name_alg: TpmAlgId,
 ) -> Result<(Tpm2bDigest, Vec<(TpmCommand, TpmAuthCommands)>)> {
-    if let Some(expression) = policy_expression {
-        let pcrs = read_all_pcrs(device)?;
-        let names = fetch_handle_names(task_state, device)?;
-
-        let policy_context = {
-            let mut b = TpmPolicyContext::builder().with_names(names);
-            for (alg, bank) in pcrs {
-                b = b.with_pcr_bank(alg, bank);
-            }
-            b.build().context("policy")?
-        };
-        let ast = TpmPolicyExpression::parse(expression, &policy_context).context("policy")?;
-        let compiled = ast.compile(name_alg, &policy_context).context("policy")?;
-        let (commands, final_digest) = compiled.into_parts();
-
-        Ok((final_digest, commands))
-    } else {
-        Ok((Tpm2bDigest::default(), Vec::new()))
+    if expressions.is_empty() {
+        return Ok((Tpm2bDigest::default(), Vec::new()));
     }
+    let context = policy_context(task_state, device)?;
+    let compiled = compile_expressions(expressions, name_alg, &context)?;
+    let (commands, final_digest) = compiled.into_parts();
+    Ok((final_digest, commands))
+}
+
+pub(super) fn compile_expressions(
+    expressions: &[impl AsRef<str>],
+    name_alg: TpmAlgId,
+    context: &TpmPolicyContext,
+) -> Result<TpmCompiledPolicy> {
+    let terms = expressions
+        .iter()
+        .map(|expr| TpmPolicyExpression::parse(expr.as_ref(), context))
+        .collect::<Result<Vec<_>, _>>()
+        .context("policy")?;
+    TpmPolicyExpression::And(terms)
+        .compile(name_alg, context)
+        .context("policy")
+}
+
+pub(super) fn policy_context(
+    state: &mut TaskState,
+    device: &mut TpmDevice,
+) -> Result<TpmPolicyContext> {
+    let mut builder = TpmPolicyContext::builder().with_names(fetch_handle_names(state, device)?);
+    for (alg, bank) in read_all_pcrs(device)? {
+        builder = builder.with_pcr_bank(alg, bank);
+    }
+    builder.build().context("policy")
 }
 
 /// Returns the default symmetric parameters (AES-128-CFB) used to wrap the

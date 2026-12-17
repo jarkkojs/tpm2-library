@@ -65,9 +65,9 @@ pub struct Import {
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression, e.g., 'pcr(sha256:7)'
-    #[argh(option, long = "policy")]
-    pub policy_expression: Option<String>,
+    /// policy expression (repeat to combine with and)
+    #[argh(option)]
+    policy: Vec<String>,
 
     /// enable dictionary attack protection
     #[argh(switch)]
@@ -97,12 +97,8 @@ impl Task for Import {
 
             let user_auth = parse_password(self.password.as_deref())?;
             let (mut public, sensitive) = self.parse_external_key(name_alg)?;
-            let (auth_policy, commands) = build_policy_command_list(
-                self.policy_expression.as_deref(),
-                task_state,
-                device,
-                public.name_alg,
-            )?;
+            let (auth_policy, commands) =
+                build_policy_command_list(&self.policy, task_state, device, public.name_alg)?;
             public.auth_policy = auth_policy;
             let object_name = tpm_make_name(&public)?;
             let sensitive = Tpm2bSensitive::from(TpmtSensitive {
@@ -265,7 +261,7 @@ impl Import {
         };
         let attributes = parse_import_attributes(
             self.password.as_deref(),
-            self.policy_expression.as_deref(),
+            !self.policy.is_empty(),
             self.lock,
             &template,
         )?;

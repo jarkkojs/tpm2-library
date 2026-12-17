@@ -46,9 +46,9 @@ pub struct CreatePrimary {
     #[argh(option)]
     pub password: Option<String>,
 
-    /// policy expression, e.g., 'pcr(sha256:7)'
-    #[argh(option, long = "policy")]
-    pub policy_expression: Option<String>,
+    /// policy expression (repeat to combine with and)
+    #[argh(option)]
+    policy: Vec<String>,
 
     /// enable dictionary attack protection
     #[argh(switch)]
@@ -84,17 +84,13 @@ impl CreatePrimary {
         let user_auth = parse_password(self.password.as_deref())?;
         let object_attributes = parse_creation_attributes(
             self.password.as_deref(),
-            self.policy_expression.as_deref(),
+            !self.policy.is_empty(),
             self.lock,
             &self.algorithm,
         )?;
 
-        let (auth_policy_digest, policy_commands) = build_policy_command_list(
-            self.policy_expression.as_deref(),
-            task_state,
-            device,
-            self.algorithm.name_alg(),
-        )?;
+        let (auth_policy_digest, policy_commands) =
+            build_policy_command_list(&self.policy, task_state, device, self.algorithm.name_alg())?;
 
         let public_area =
             resolve_public_template(&self.algorithm, object_attributes, auth_policy_digest)?;
