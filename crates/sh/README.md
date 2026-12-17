@@ -1,24 +1,58 @@
 # tpm2sh
 
-`tpm2sh` sends TPM 2.0 commands to a Linux device. It reads and writes TPMKey
-files and can load sealed data into the kernel as a trusted key. The default
-device is `/dev/tpmrm0`. Use `-d` before the command to select another device.
+`tpm2sh` creates keys, seals data, and reads measurements from a TPM 2.0 on
+Linux and Windows. Each invocation runs one command. See [tpm2sh(1)] for the
+command syntax, policy language, and Linux trusted key requirements.
 
-## Install
+## Installation
+
+### Windows
+
+Download `tpm2sh-win32-x64.zip` or `tpm2sh-win32-arm64.zip` and its `.sha256`
+file from the same release. For example, in PowerShell on x64:
+
+```powershell
+$zip = 'tpm2sh-win32-x64.zip'
+$expected = (Get-Content "$zip.sha256").Split(' ')[0]
+if ((Get-FileHash $zip).Hash -ne $expected) { throw 'Checksum mismatch' }
+Expand-Archive $zip -DestinationPath .
+Set-Location tpm2sh
+.\tpm2sh.exe return-code 0x101
+.\tpm2sh.exe algorithm
+.\tpm2sh.exe random 32 -O seed.bin
+```
+
+`return-code` runs offline and prints `TPM_RC_FAILURE`. The other commands
+use Windows TPM Base Services (TBS). They require a TPM 2.0 and an available
+TBS service. Windows policy may block individual TPM commands. There is no
+`-d` option. `load --kernel`, `load --password`, and `selftest` are Linux-only.
+
+Use a private directory on a volume with persistent access control lists
+(ACLs), such as NTFS. On Windows, `random -O` and `unseal -O` create a new
+file with an owner-only ACL. Neither command replaces an existing file.
+
+### Linux
 
 ```sh
 cargo install tpm2sh
 ```
 
-To install the manual page as well, run `make install` at the root of the
-repository. See [tpm2sh(1)](../../man/man1/tpm2sh.1) for the command forms
-and options.
+To install the executable and manual page from source, run `make install`
+at the repository root. The default device is `/dev/tpmrm0`. Use `-d` before
+the command to select another device:
+
+```sh
+tpm2sh -d /dev/tpmrm0 algorithm
+```
+
+`algorithm` lists supported algorithms. `read` lists handles. Use `read handle`
+to inspect an object or read the contents of an NV index.
 
 ## Seal and unseal data
 
-This example generates a 32-byte authorization value and seals three bytes
-under the owner hierarchy. `load` recreates the storage primary and prints a
-handle. `unseal` uses that handle and prints `aabbcc`.
+This example seals three bytes under the owner hierarchy (`40000001`).
+`load` recreates the storage primary and prints a handle. `unseal` uses that
+handle and prints `aabbcc`.
 
 ```sh
 (
@@ -33,77 +67,129 @@ handle. `unseal` uses that handle and prints `aabbcc`.
 )
 ```
 
-The Linux resource manager flushes transient objects when the device is
-closed. `TPM2SH_VTPM` names a directory where `tpm2sh` saves their contexts
-between commands. The example removes both the cache and the TPMKey file on
-exit. To keep the sealed data, save the key file outside that directory.
+The Linux resource manager flushes transient objects when the device closes.
+`TPM2SH_VTPM` names the directory where `tpm2sh` saves their contexts between
+commands. The example removes the cache and key file on exit. To retain the
+object across resets, keep the TPMKey file and its authorization value.
+
+Use `-I file` to seal binary input byte for byte. `unseal -O file` writes the
+original bytes. On Linux, set `umask 077` before creating sensitive files.
 
 ## Authorization
 
-`--password` sets the new object's authorization value. `-A` authorizes an
-existing handle. Use `handle:hex` for a password or `handle:hmac:hex` for an
-HMAC session. Both take the same hex-encoded value, not a precomputed HMAC.
-`TPM2SH_AUTH` accepts the same entries without putting them in the command's
-argument list. An explicit `-A` takes precedence for that handle.
+`--password` sets the new object's authorization value. The global `-A` option
+supplies the value for an existing handle:
 
-An unbound HMAC session authenticates the command and response but does not
-protect the confidentiality of parameters, including the new authorization
-value during `seal` or the data returned by `unseal`.
-Use `unseal -O file` to write the original bytes instead of hexadecimal text.
+| Entry             | Authorization method          |
+| ----------------- | ----------------------------- |
+| `handle:hex`      | Password                      |
+| `handle:hmac:hex` | Unsalted SHA-256 HMAC session |
+
+Both forms take the authorization value in hexadecimal. The HMAC form requires
+a nonzero value. Repeat `-A` for each handle, for example
+`-A owner:abcd -A 80000000:hmac:1234`. `TPM2SH_AUTH` accepts one entry.
+Command-line entries take precedence for the same handle. Other processes may
+have access to command arguments and environment variables.
+
+An unbound HMAC session authenticates both directions. Command and response
+parameters travel in cleartext, including data returned by `unseal`.
+
+## Policies
+
+Repeat `--policy` to require several assertions in order. Each argument forms
+one group. The following policy permits `TPM2_Unseal` when either PCR 7 or
+PCR 11 still has its value at creation:
+
+```sh
+tpm2sh seal 40000001 sha256 -I secret.bin -O sealed.pem \
+    --policy 'pcr(sha256:7) or pcr(sha256:11)' \
+    --policy 'cc(unseal)'
+```
+
+A hexadecimal password normally provides a separate way to open the object.
+To require both a PIN and a measured boot state, put `authvalue()` last.
+This example uses a protected file containing a printable ASCII PIN and a
+Linux kernel with embedded policy support. A final LF or CRLF in the PIN
+file is ignored:
+
+```sh
+tpm2sh seal 40000001 sha256 -I volume.key -O vault.pem \
+    --policy 'pcr(sha256:7,11)' --policy 'authvalue()' \
+    --password file:/run/vault.pin --lock
+tpm2sh load 40000001 --kernel vault -I vault.pem --password file:/run/vault.pin
+```
+
+### Approve another boot state offline
+
+A signing key lets you authorize a new measurement after sealing. Protect the
+private key as an authorization credential. In this example `signer.pem` holds
+an RSA or EC private key. SHA-256 identifies the signer; SHA-384 computes the
+object's policy digest.
+On Windows, quote the entire policy argument, for example
+`'sha256:C:\keys\signer.pem:pcr(sha256:7)'`.
+
+```sh
+tpm2sh seal 40000001 sha384 -I secret.bin -O signed.pem \
+    --policy 'sha256:signer.pem:pcr(sha256:7)' --policy 'cc(unseal)'
+```
+
+Set `digest` to the hexadecimal SHA-384 hash of the approved binary PCR 7
+value from the SHA-256 bank. On the signing host, append the new branch:
+
+```sh
+tpm2sh seal 40000001 sha384 --approve signed.pem -O approved.pem \
+    --policy "sha256:signer.pem:pcr(sha256:7:$digest)"
+```
+
+`--approve` works offline and assumes 24 PCRs per bank. Both branches retain
+the common `cc(unseal)` restriction. The original file remains usable under
+its original policy.
 
 ## Read random bytes
 
-`random` prints two hexadecimal digits per byte. Use `-O` to write the bytes
-to a new file readable only by its owner. The command repeats short TPM reads
-until it has the requested number of bytes.
+`random` repeats short reads until the TPM supplies the requested count. It
+prints two hexadecimal digits per byte. `-O` creates a new binary file. On
+Linux the mode is 0600, subject to the umask.
 
 ```sh
 tpm2sh random 32
 tpm2sh random 32 -O seed.bin
 ```
 
-By default, the bytes travel in cleartext between the TPM and the host.
-Use `--bind` to authenticate and encrypt the response. For example, if `auth`
-holds the owner hierarchy's existing nonzero authorization value in hex:
+By default, the bytes travel in cleartext. To authenticate and encrypt the
+response, bind the session to a hierarchy. Set `auth` to its existing nonzero
+authorization value in hex. Use a strong random value because an unsalted
+session permits offline guessing of weak passwords.
 
 ```sh
 TPM2SH_AUTH="owner:hmac:$auth" tpm2sh random 32 --bind owner
 ```
 
-Binding does not change the hierarchy's authorization value. Use a strong,
-random value: an unsalted session does not protect a weak password against
-offline guessing.
-
 ## Extend a PCR or an NV index
 
-`extend` takes a precomputed digest for a single PCR bank. `pcr-event` takes
-an event and lets the TPM hash it for each active bank. For an NV extend
-index, `extend` takes the data itself. The TPM uses the index's Name algorithm.
-
-These examples change TPM state. Use a test TPM. The second command assumes
-that `01000001` is an existing extend index with index writes enabled and
-that `auth` holds its hexadecimal authorization value.
+These commands change TPM state. Use a test device. The first command takes a
+32-byte digest for PCR 16 in the SHA-256 bank. The second assumes an existing
+NV extend index with index writes enabled and its authorization in `auth`.
 
 ```sh
 tpm2sh extend sha256:16 -I digest.bin
 tpm2sh -A "01000001:hmac:$auth" extend 01000001 --data aabbcc
 ```
 
-Without `-I` or `--data`, `extend` reads standard input byte for byte.
-For PCR authorization, use the eight-digit hexadecimal handle with `-A`;
-PCR 16 is `00000010`.
+`extend` reads standard input verbatim by default. For NV data, the TPM uses
+the index's Name algorithm. For PCR authorization, give `-A` the eight-digit
+hexadecimal handle (`00000010` for PCR 16). To have the TPM hash an event for
+each active bank, use `pcr-event`.
 
-## Load a trusted key from either of two boot images
+## Use one Linux trusted key in two boot images
 
-The normal and recovery images can use one sealed volume key even if their
-PCR values differ. This example requires a TPM that supports SHA-384 and a
-kernel that reads `PolicyOR` branches from `TPMKey.authPolicy`. Regenerate
-files that use inline `PolicyRestart` branches. Keep a separate recovery
-method until you have tested both images.
+The normal and recovery images can share a sealed volume key. This procedure
+requires a TPM with SHA-384 support and a kernel that reads `PolicyOR` branches
+from `TPMKey.authPolicy`. Regenerate files with inline `PolicyRestart` branches.
+Keep a separate recovery method until you have tested both images.
 
 Boot the trusted recovery image. At the point where it would unlock the disk,
-record PCRs 7 and 11 from the SHA-256 bank. Hash their concatenated binary
-values, not the text printed by sysfs:
+decode the hexadecimal values of PCRs 7 and 11 and hash their concatenation:
 
 ```bash
 set -eo pipefail
@@ -112,9 +198,8 @@ cat "$bank/7" "$bank/11" | xxd -r -p | sha384sum > recovery.sum
 ```
 
 Transfer `recovery.sum` on trusted media. In the normal image, at the same
-point in boot, seal the binary volume key in `volume.key`. The first branch
-uses the current PCR values. The second uses the saved digest. Both digests
-use the object's Name algorithm, SHA-384, independently of the PCR bank.
+point in boot, seal the binary volume key. The first branch uses the current
+PCR values. The second uses the saved digest.
 
 ```sh
 set -e
@@ -123,19 +208,19 @@ policy="pcr(sha256:7,11) or pcr(sha256:7,11:$recovery)"
 tpm2sh seal 40000001 sha384 -I volume.key --policy "$policy" -O dual.pem
 ```
 
-Install `dual.pem` in both images without changing the measurements used by
-this policy. Do not include `volume.key`. At disk unlock, run the same command
-in each image:
+Install `dual.pem` in both images while preserving the measured boot state.
+Keep `volume.key` out of both images. At disk unlock, run:
 
 ```sh
 id=$(tpm2sh load 40000001 --kernel volume -I dual.pem)
 ```
 
-The kernel tries the recovery branch if the normal PCR assertion fails.
-On success, `id` is the serial number of the trusted key named `volume` in
-the user's keyring. Both images can use the same dm-crypt table. If neither
-branch matches, the kernel cannot unseal the key.
+The kernel tries the recovery branch if the normal PCR assertion fails. On
+success, `id` holds the serial number of the trusted key named `volume` in the
+user keyring. Both images can use the same dm-crypt table.
 
 ## License
 
 `GPL-2.0-or-later`. See [LICENSE](LICENSE).
+
+[tpm2sh(1)]: ../../man/man1/tpm2sh.1
