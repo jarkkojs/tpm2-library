@@ -9,7 +9,7 @@ use crate::{
     },
     error::device_err,
     io::{read_file_input, write_key_data, write_object},
-    task::{Auth, TaskState},
+    task::TaskState,
 };
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
@@ -19,20 +19,19 @@ use tpm2_crypto::{
     KDF_LABEL_INTEGRITY, KDF_LABEL_STORAGE, TpmEccExternalKey, TpmExternalKey, TpmHash,
     TpmPublicTemplate, TpmRsaExternalKey, tpm_make_name,
 };
-use tpm2_device::{TpmDevice, with_device};
+use tpm2_device::with_device;
 use tpm2_protocol::{
     TpmMarshal, TpmWriter,
-    basic::{TpmHandle, TpmUint32},
-    constant::TPM_MAX_COMMAND_SIZE,
+    basic::TpmUint32,
+    constant::{MAX_DIGEST_SIZE, MAX_PRIVATE_SIZE, MAX_SYM_KEY_BYTES},
     data::{
-        Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEccParameter, Tpm2bEncryptedSecret, Tpm2bName,
-        Tpm2bPrivate, Tpm2bPublic, Tpm2bSensitive, Tpm2bSensitiveData, Tpm2bSymKey, TpmAlgId,
-        TpmEccCurve, TpmaObject, TpmtPublic, TpmtSensitive, TpmtSymDefObject, TpmuPublicParms,
-        TpmuSensitiveComposite, TpmuSymKeyBits,
+        Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate, Tpm2bPublic,
+        Tpm2bSensitive, TpmAlgId, TpmEccCurve, TpmtPublic, TpmtSensitive, TpmtSymDefObject,
+        TpmuPublicParms, TpmuSensitiveComposite, TpmuSymKeyBits,
     },
-    frame::{TpmAuthCommands, TpmCommandValue as TpmCommand},
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
+use zeroize::Zeroizing;
 
 /// Convert a PEM private key to a TPMKey file.
 #[derive(FromArgs, Debug)]
@@ -96,42 +95,60 @@ impl Task for Import {
             let (parent_handle, name_alg, auth) =
                 task_state.resolve_auth(device, TpmUint32::new(parent))?;
 
-            let input_bytes = read_file_input(self.input.as_deref())?;
             let user_auth = parse_password(self.password.as_deref())?;
-            let (der_bytes, template) =
-                Self::parse_external_key(&input_bytes, name_alg, self.algorithm.as_ref())?;
-            let (auth_policy, policy_commands) = build_policy_command_list(
+            let (mut public, sensitive) = self.parse_external_key(name_alg)?;
+            let (auth_policy, commands) = build_policy_command_list(
                 self.policy_expression.as_deref(),
                 task_state,
                 device,
-                template.name_alg(),
+                public.name_alg,
             )?;
-            let object_attributes = parse_import_attributes(
-                self.password.as_deref(),
-                self.policy_expression.as_deref(),
-                self.lock,
-                &template,
-            )?;
-            let tpm_key = self.build_external_key(
-                task_state,
-                device,
-                parent_handle,
-                &der_bytes,
-                template,
-                &auth,
-                user_auth,
-                auth_policy,
-                object_attributes,
-                policy_commands,
-            )?;
-
-            write_key_data(writer, &tpm_key, self.output.as_deref())
+            public.auth_policy = auth_policy;
+            let object_name = tpm_make_name(&public)?;
+            let sensitive = Tpm2bSensitive::from(TpmtSensitive {
+                sensitive_type: public.object_type,
+                auth_value: user_auth,
+                seed_value: Tpm2bDigest::default(),
+                sensitive,
+            });
+            let (parent_public, _) = device.read_public(parent_handle).map_err(device_err)?;
+            let (duplicate, in_sym_seed) =
+                Self::build_import_blob(&parent_public, &sensitive, &object_name)?;
+            let public = Tpm2bPublic { inner: public };
+            let (policy, paths) = task_state.save_key_policy(device, commands)?;
+            let mut file = TpmKeyFile::new()
+                .with_parent(parent_handle)
+                .with_empty_auth(user_auth.is_empty())
+                .with_policy(&policy)
+                .with_auth_policy(paths);
+            if self.loadable {
+                let private = task_state.import_key(
+                    device,
+                    parent_handle,
+                    &public,
+                    &duplicate,
+                    &in_sym_seed,
+                    &Tpm2bData::default(),
+                    &TpmtSymDefObject::default(),
+                    &auth,
+                )?;
+                file = file.with_kind(TpmKeyType::Loadable).with_private(private);
+            } else {
+                file = file
+                    .with_kind(TpmKeyType::Importable)
+                    .with_private(duplicate)
+                    .with_secret(&in_sym_seed);
+            }
+            if let Some(description) = &self.description {
+                file = file.with_description(description.clone());
+            }
+            write_key_data(writer, &file.with_public(public), self.output.as_deref())
         })
     }
 }
 
 impl Import {
-    fn public_to_sym_key_bits(parent_public: &TpmtPublic) -> Result<u16> {
+    fn parent_cipher(parent_public: &TpmtPublic) -> Result<Cipher> {
         let sym_def = match &parent_public.parameters {
             TpmuPublicParms::Rsa(parms) => &parms.symmetric,
             TpmuPublicParms::Ecc(parms) => &parms.symmetric,
@@ -139,137 +156,58 @@ impl Import {
         };
 
         match sym_def.key_bits {
-            TpmuSymKeyBits::Aes(bits)
-            | TpmuSymKeyBits::Camellia(bits)
-            | TpmuSymKeyBits::Sm4(bits) => Ok(bits.value()),
+            TpmuSymKeyBits::Aes(bits) if bits.value() == 128 => Ok(Cipher::aes_128_cfb128()),
+            TpmuSymKeyBits::Aes(bits) if bits.value() == 256 => Ok(Cipher::aes_256_cfb128()),
             _ => Err(anyhow!("invalid parent key type")),
         }
     }
 
-    fn create_import_keys(
-        parent_name_alg: TpmAlgId,
-        seed: &[u8],
+    fn build_import_blob(
+        parent: &TpmtPublic,
+        sensitive: &Tpm2bSensitive,
         object_name: &Tpm2bName,
-        key_bits: u16,
-    ) -> Result<(Vec<u8>, Vec<u8>)> {
-        let parent_hash = TpmHash::try_from(parent_name_alg)?;
-        let sym_key = parent_hash.kdfa(
-            seed,
+    ) -> Result<(Tpm2bPrivate, Tpm2bEncryptedSecret)> {
+        let cipher = Self::parent_cipher(parent)?;
+        let hash = TpmHash::try_from(parent.name_alg)?;
+        let (seed, in_sym_seed) = match parent.object_type {
+            TpmAlgId::Rsa => TpmRsaExternalKey::try_from(parent)?.to_seed(hash)?,
+            TpmAlgId::Ecc => TpmEccExternalKey::try_from(parent)?.to_seed(hash)?,
+            _ => return Err(anyhow!("invalid parent key type")),
+        };
+
+        let mut sym_key = Zeroizing::new([0; MAX_SYM_KEY_BYTES]);
+        let key_len = hash.kdfa_into(
+            &seed,
             KDF_LABEL_STORAGE,
             object_name.as_ref(),
             &[],
-            usize::from(key_bits),
+            cipher.key_len() * 8,
+            &mut *sym_key,
         )?;
-
-        let key_bits = parent_hash.size() * 8;
-
-        let hmac_key = parent_hash.kdfa(seed, KDF_LABEL_INTEGRITY, &[], &[], key_bits)?;
-
-        Ok((sym_key, hmac_key))
-    }
-
-    fn encrypt_sensitive_data(
-        object_public: &TpmtPublic,
-        private_bytes: &[u8],
-        sym_key: &[u8],
-        auth_value: Tpm2bAuth,
-        key_bits: u16,
-    ) -> Result<Vec<u8>> {
-        let object_key_type = object_public.object_type;
-
-        let sensitive_composite = match object_key_type {
-            TpmAlgId::Rsa => {
-                TpmuSensitiveComposite::Rsa(Tpm2bSensitiveData::try_from(private_bytes)?)
-            }
-            TpmAlgId::Ecc => {
-                TpmuSensitiveComposite::Ecc(Tpm2bEccParameter::try_from(private_bytes)?)
-            }
-            TpmAlgId::KeyedHash => {
-                TpmuSensitiveComposite::Bits(Tpm2bSensitiveData::try_from(private_bytes)?)
-            }
-            TpmAlgId::SymCipher => {
-                TpmuSensitiveComposite::Sym(Tpm2bSymKey::try_from(private_bytes)?)
-            }
-            _ => return Err(anyhow!("unsupported key algorithm")),
-        };
-
-        let sensitive = TpmtSensitive {
-            sensitive_type: object_key_type,
-            auth_value,
-            seed_value: Tpm2bDigest::default(),
-            sensitive: sensitive_composite,
-        };
-        let sensitive_tpm2b = Tpm2bSensitive::from(sensitive);
-        let enc_data_in = write_object(&sensitive_tpm2b)?;
-        let iv = [0u8; 16];
-
-        let cipher = match key_bits {
-            128 => Cipher::aes_128_cfb128(),
-            256 => Cipher::aes_256_cfb128(),
-            _ => return Err(anyhow!("invalid parent key type")),
-        };
-
-        let enc_data = encrypt(cipher, sym_key, Some(&iv), &enc_data_in)
+        let plaintext = Zeroizing::new(write_object(sensitive)?);
+        let encrypted = encrypt(cipher, &sym_key[..key_len], Some(&[0; 16]), &plaintext)
             .map_err(|_| anyhow!("encrypting duplicate blob for external key failed"))?;
 
-        Ok(enc_data)
-    }
-
-    fn create_private_blob(
-        parent_name_alg: TpmAlgId,
-        hmac_key: &[u8],
-        sensitive: &[u8],
-        object_name: &Tpm2bName,
-    ) -> Result<Tpm2bPrivate> {
-        let final_mac = TpmHash::try_from(parent_name_alg)?
-            .hmac(hmac_key, &[sensitive, object_name.as_ref()])?;
-
-        let duplicate_blob = {
-            let mut duplicate_blob_buf = [0u8; TPM_MAX_COMMAND_SIZE];
-            let len = {
-                let mut writer = TpmWriter::new(&mut duplicate_blob_buf);
-                Tpm2bDigest::try_from(final_mac.as_slice())?.marshal(&mut writer)?;
-                writer.write_bytes(sensitive)?;
-                writer.len()
-            };
-            duplicate_blob_buf[..len].to_vec()
-        };
-
-        Ok(Tpm2bPrivate::try_from(duplicate_blob.as_slice())?)
-    }
-
-    fn build_import_blob(
-        parent_public: &tpm2_protocol::data::TpmtPublic,
-        object_public: &tpm2_protocol::data::TpmtPublic,
-        private_bytes: &[u8],
-        object_name: &Tpm2bName,
-        user_auth: Tpm2bAuth,
-    ) -> Result<(Tpm2bPrivate, Tpm2bEncryptedSecret, Tpm2bData)> {
-        let name_alg = parent_public.name_alg;
-        let (seed, in_sym_seed) = match parent_public.object_type {
-            TpmAlgId::Rsa => {
-                let key = TpmRsaExternalKey::try_from(parent_public)?;
-                key.to_seed(TpmHash::try_from(name_alg)?)?
-            }
-            TpmAlgId::Ecc => {
-                let key = TpmEccExternalKey::try_from(parent_public)?;
-                key.to_seed(TpmHash::try_from(name_alg)?)?
-            }
-            _ => return Err(anyhow!("invalid parent key type")),
-        };
-
-        let key_bits = Self::public_to_sym_key_bits(parent_public)?;
-
-        let (sym_key, hmac_key) = Self::create_import_keys(name_alg, &seed, object_name, key_bits)?;
-        let sensitive = Self::encrypt_sensitive_data(
-            object_public,
-            private_bytes,
-            &sym_key,
-            user_auth,
-            key_bits,
+        let mut hmac_key = Zeroizing::new([0; MAX_DIGEST_SIZE]);
+        let hmac_len = hash.kdfa_into(
+            &seed,
+            KDF_LABEL_INTEGRITY,
+            &[],
+            &[],
+            hash.size() * 8,
+            &mut *hmac_key,
         )?;
-        let duplicate = Self::create_private_blob(name_alg, &hmac_key, &sensitive, object_name)?;
-        Ok((duplicate, in_sym_seed, Tpm2bData::default()))
+        let mut mac = [0; MAX_DIGEST_SIZE];
+        let len = hash.hmac_into(
+            &hmac_key[..hmac_len],
+            &[&encrypted, object_name.as_ref()],
+            &mut mac,
+        )?;
+        let mut bytes = [0; MAX_PRIVATE_SIZE];
+        let mut writer = TpmWriter::new(&mut bytes);
+        Tpm2bDigest::try_from(&mac[..len])?.marshal(&mut writer)?;
+        writer.write_bytes(&encrypted)?;
+        Ok((Tpm2bPrivate::try_from(writer.as_bytes())?, in_sym_seed))
     }
 
     /// Parses an external PEM private key and resolves its public-area template.
@@ -283,48 +221,62 @@ impl Import {
     /// private key, the key cannot be parsed as RSA or ECC, or `algorithm` does
     /// not match the imported key.
     fn parse_external_key(
-        input_bytes: &[u8],
+        &self,
         name_alg: TpmAlgId,
-        algorithm: Option<&TpmPublicTemplate>,
-    ) -> Result<(Vec<u8>, TpmPublicTemplate)> {
-        let der_bytes = pem::parse_many(input_bytes)
+    ) -> Result<(TpmtPublic, TpmuSensitiveComposite)> {
+        let input = Zeroizing::new(read_file_input(self.input.as_deref())?);
+        let key = pem::parse_many(&*input)
             .map_err(|_| anyhow!("invalid input: Input is not valid PEM"))?
             .into_iter()
-            .find_map(|p| {
-                if matches!(
+            .find(|p| {
+                matches!(
                     p.tag(),
                     "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
-                ) {
-                    Some(p.contents().to_vec())
-                } else {
-                    None
-                }
+                )
             })
             .ok_or_else(|| anyhow!("invalid input: No supported private key found in PEM"))?;
-
-        let shape = Self::import_key_shape(&der_bytes)?;
-        let template = Self::resolve_import_template(&shape, name_alg, algorithm)?;
-        Ok((der_bytes, template))
-    }
-
-    fn import_key_shape(der_bytes: &[u8]) -> Result<ImportKeyShape> {
-        if let Ok((key, _)) = TpmRsaExternalKey::from_der(der_bytes) {
-            Ok(ImportKeyShape::Rsa(key.key_bits()))
+        let der = Zeroizing::new(key.into_contents());
+        if let Ok((key, private)) = TpmRsaExternalKey::from_der(&der) {
+            let template =
+                self.resolve_import_template(&ImportKeyShape::Rsa(key.key_bits()), name_alg)?;
+            Ok((
+                key.to_public(&template),
+                TpmuSensitiveComposite::Rsa(private),
+            ))
         } else {
-            let (key, _) = TpmEccExternalKey::from_der(der_bytes)?;
-            Ok(ImportKeyShape::Ecc(key.curve()))
+            let (key, private) = TpmEccExternalKey::from_der(&der)?;
+            let template =
+                self.resolve_import_template(&ImportKeyShape::Ecc(key.curve()), name_alg)?;
+            Ok((
+                key.to_public(&template),
+                TpmuSensitiveComposite::Ecc(private),
+            ))
         }
     }
 
     fn resolve_import_template(
+        &self,
         shape: &ImportKeyShape,
         name_alg: TpmAlgId,
-        algorithm: Option<&TpmPublicTemplate>,
     ) -> Result<TpmPublicTemplate> {
-        match algorithm {
-            Some(template) => Self::validate_import_template(shape, template),
-            None => Self::default_unrestricted_template(shape, name_alg),
-        }
+        let template = match &self.algorithm {
+            Some(template) => Self::validate_import_template(shape, template)?,
+            None => Self::default_unrestricted_template(shape, name_alg)?,
+        };
+        let attributes = parse_import_attributes(
+            self.password.as_deref(),
+            self.policy_expression.as_deref(),
+            self.lock,
+            &template,
+        )?;
+        let symmetric = if template.is_storage_parent() {
+            default_symmetric()
+        } else {
+            TpmtSymDefObject::default()
+        };
+        Ok(template
+            .with_object_attributes(attributes)
+            .with_symmetric(symmetric))
     }
 
     fn validate_import_template(
@@ -362,118 +314,5 @@ impl Import {
             ImportKeyShape::Ecc(curve) => format!("ecc-{curve}:{hash}:null"),
         };
         TpmPublicTemplate::from_str(&s).map_err(Into::into)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_key_file(
-        &self,
-        task_state: &mut TaskState,
-        device: &mut TpmDevice,
-        parent_handle: TpmHandle,
-        public: Tpm2bPublic,
-        duplicate: &Tpm2bPrivate,
-        in_sym_seed: &Tpm2bEncryptedSecret,
-        encryption_key: &Tpm2bData,
-        auth: &Auth,
-        user_auth: Tpm2bAuth,
-        policy_commands: Vec<(TpmCommand, TpmAuthCommands)>,
-    ) -> Result<TpmKeyFile> {
-        let symmetric_alg = TpmtSymDefObject::default();
-        let (policy, paths) = task_state.save_key_policy(device, policy_commands)?;
-
-        let mut file = if self.loadable {
-            let out_private = task_state.import_key(
-                device,
-                parent_handle,
-                &public,
-                duplicate,
-                in_sym_seed,
-                encryption_key,
-                &symmetric_alg,
-                auth,
-            )?;
-
-            TpmKeyFile::new()
-                .with_kind(TpmKeyType::Loadable)
-                .with_empty_auth(user_auth.is_empty())
-                .with_public(public)
-                .with_private(out_private)
-                .with_parent(parent_handle)
-        } else {
-            TpmKeyFile::new()
-                .with_kind(TpmKeyType::Importable)
-                .with_empty_auth(user_auth.is_empty())
-                .with_public(public)
-                .with_private(*duplicate)
-                .with_secret(in_sym_seed)
-                .with_parent(parent_handle)
-        }
-        .with_policy(&policy)
-        .with_auth_policy(paths);
-
-        if let Some(n) = &self.description {
-            file = file.with_description(n.clone());
-        }
-
-        Ok(file)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_external_key(
-        &self,
-        task_state: &mut TaskState,
-        device: &mut TpmDevice,
-        parent_handle: TpmHandle,
-        der_bytes: &[u8],
-        template: TpmPublicTemplate,
-        auth: &Auth,
-        user_auth: Tpm2bAuth,
-        auth_policy: Tpm2bDigest,
-        object_attributes: TpmaObject,
-        policy_commands: Vec<(TpmCommand, TpmAuthCommands)>,
-    ) -> Result<TpmKeyFile> {
-        let (parent_public, _) = device.read_public(parent_handle).map_err(device_err)?;
-        let symmetric = if template.is_storage_parent() {
-            default_symmetric()
-        } else {
-            TpmtSymDefObject::default()
-        };
-        let template = template
-            .with_object_attributes(object_attributes)
-            .with_auth_policy(auth_policy)
-            .with_symmetric(symmetric);
-        let (public, sensitive_blob) =
-            if let Ok((key, sensitive)) = TpmRsaExternalKey::from_der(der_bytes) {
-                (key.to_public(&template), sensitive.to_vec())
-            } else {
-                let (key, sensitive) = TpmEccExternalKey::from_der(der_bytes)?;
-                (key.to_public(&template), sensitive.to_vec())
-            };
-
-        let object_name = tpm_make_name(&public)?;
-        let (duplicate, in_sym_seed, encryption_key) = Self::build_import_blob(
-            &parent_public,
-            &public,
-            &sensitive_blob,
-            &object_name,
-            user_auth,
-        )?;
-
-        let tpm_public = Tpm2bPublic {
-            inner: public.clone(),
-        };
-
-        self.build_key_file(
-            task_state,
-            device,
-            parent_handle,
-            tpm_public,
-            &duplicate,
-            &in_sym_seed,
-            &encryption_key,
-            auth,
-            user_auth,
-            policy_commands,
-        )
     }
 }

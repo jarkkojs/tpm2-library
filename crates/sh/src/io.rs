@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-use tpm2_protocol::{TpmError, TpmMarshal, TpmWriter, constant::TPM_MAX_COMMAND_SIZE};
+use tpm2_protocol::{TpmError, TpmMarshal, TpmSized, TpmWriter, constant::TPM_MAX_COMMAND_SIZE};
 use tpm2_tpmkey::TpmKeyFile;
 
 /// Reads a file verbatim or reads standard input if no path is given.
@@ -66,8 +66,8 @@ pub fn write_key_data(
 /// # Errors
 ///
 /// Returns a `TpmError` if the object cannot be serialized into the buffer.
-pub fn write_object<T: TpmMarshal>(obj: &T) -> Result<Vec<u8>, TpmError> {
-    let mut buf = vec![0u8; TPM_MAX_COMMAND_SIZE];
+pub fn write_object<T: TpmMarshal + TpmSized>(obj: &T) -> Result<Vec<u8>, TpmError> {
+    let mut buf = vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)];
     let len = {
         let mut writer = TpmWriter::new(&mut buf);
         obj.marshal(&mut writer)?;
