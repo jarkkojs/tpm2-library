@@ -22,7 +22,7 @@ use tpm2_device::{TpmDevice, with_device};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
     data::{
-        Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmlPcrSelection,
+        Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmCc, TpmlPcrSelection,
         TpmsSensitiveCreate,
     },
     frame::{TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreateCommand, TpmCreateResponse},
@@ -136,7 +136,7 @@ impl Create {
         parent: u32,
     ) -> Result<()> {
         let (parent_phys_handle, _, auth) =
-            task_state.resolve_auth(device, TpmUint32::new(parent))?;
+            task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Create)?;
 
         let (create_cmd, policy_commands, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;

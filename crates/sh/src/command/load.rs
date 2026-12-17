@@ -124,7 +124,7 @@ impl Task for Load {
         let private = Self::parse_private(tpm_key.private())?;
 
         with_device(task_state.device.clone().as_ref(), |device| -> Result<()> {
-            let (parent_public, parent_handle, auth) =
+            let (parent_public, parent_handle, mut auth) =
                 if let Some(hierarchy) = parent_hierarchy(parent) {
                     // The hierarchy names the parent in the cache.
                     let handle = create_storage_primary(task_state, device, hierarchy)?;
@@ -132,8 +132,15 @@ impl Task for Load {
                 } else {
                     let (parent_public, parent_handle_ref) =
                         Self::parent_from_handle(task_state, device, TpmUint32::new(parent))?;
-                    let (parent_handle, _, auth) =
-                        task_state.resolve_auth(device, parent_handle_ref)?;
+                    let (parent_handle, _, auth) = task_state.resolve_auth(
+                        device,
+                        parent_handle_ref,
+                        if tpm_key.secret().is_empty() {
+                            TpmCc::Load
+                        } else {
+                            TpmCc::Import
+                        },
+                    )?;
                     (parent_public, parent_handle, auth)
                 };
 
@@ -157,6 +164,14 @@ impl Task for Load {
                     &auth,
                 )?
             };
+            if !tpm_key.secret().is_empty()
+                && let Auth::Policy(session) = auth
+            {
+                task_state.remove_session(device, session)?;
+                auth = task_state
+                    .resolve_auth(device, TpmUint32::new(parent), TpmCc::Load)?
+                    .2;
+            }
 
             let cmd = TpmLoadCommand {
                 in_private: object_private,

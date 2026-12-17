@@ -25,6 +25,7 @@ pub(super) fn run_paths<'a>(
     device: &mut TpmDevice,
     session: &TpmPolicySession,
     policy: &'a [Step],
+    command: TpmCc,
 ) -> Result<&'a [Step]> {
     let ends_path = |cmd: &Step| matches!(cmd.cc(), TpmCc::PolicyAuthorize | TpmCc::PolicyOr);
     let Some(last) = policy.iter().rposition(ends_path) else {
@@ -32,6 +33,11 @@ pub(super) fn run_paths<'a>(
     };
     let (paths, common) = policy.split_at(last + 1);
     for (index, path) in paths.split_inclusive(ends_path).enumerate() {
+        if path.iter().any(|step| {
+            step.cc() == TpmCc::PolicyCommandCode && step.body() != command.value().to_be_bytes()
+        }) {
+            continue;
+        }
         if index != 0 {
             let restart = TpmPolicyRestartCommand {
                 handles: [session.handle()],

@@ -26,7 +26,7 @@ use tpm2_protocol::{
     constant::{MAX_DIGEST_SIZE, MAX_PRIVATE_SIZE, MAX_SYM_KEY_BYTES},
     data::{
         Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate, Tpm2bPublic,
-        Tpm2bSensitive, TpmAlgId, TpmEccCurve, TpmtPublic, TpmtSensitive, TpmtSymDefObject,
+        Tpm2bSensitive, TpmAlgId, TpmCc, TpmEccCurve, TpmtPublic, TpmtSensitive, TpmtSymDefObject,
         TpmuPublicParms, TpmuSensitiveComposite, TpmuSymKeyBits,
     },
 };
@@ -93,7 +93,7 @@ impl Task for Import {
 
         with_device(task_state.device.clone().as_ref(), |device| {
             let (parent_handle, name_alg, auth) =
-                task_state.resolve_auth(device, TpmUint32::new(parent))?;
+                task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Import)?;
 
             let user_auth = parse_password(self.password.as_deref())?;
             let (mut public, sensitive) = self.parse_external_key(name_alg)?;

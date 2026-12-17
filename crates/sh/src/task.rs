@@ -227,6 +227,7 @@ impl<'a> TaskState<'a> {
         &mut self,
         device: &mut TpmDevice,
         handle: TpmHandle,
+        command: TpmCc,
     ) -> Result<(TpmHandle, TpmAlgId, Auth)> {
         let (phys_handle, policy, name_alg) = self.fetch_policy(device, handle)?;
 
@@ -239,7 +240,7 @@ impl<'a> TaskState<'a> {
                 .with_auth_hash(name_alg)
                 .open(device)
                 .map_err(device_err)?;
-            if let Err(e) = self.run_policy(device, &session, &policy) {
+            if let Err(e) = self.run_policy(device, &session, &policy, command) {
                 if let Err(err) = session.flush(device) {
                     log::error!("{:08x}: {err}", session.handle());
                 }
@@ -673,8 +674,9 @@ impl<'a> TaskState<'a> {
         device: &mut TpmDevice,
         session: &TpmPolicySession,
         policy: &[Box<dyn VtpmPolicyCommand>],
+        command: TpmCc,
     ) -> Result<()> {
-        let policy = authorize::run_paths(device, session, policy)?;
+        let policy = authorize::run_paths(device, session, policy, command)?;
         for cmd in policy {
             if cmd.cc() == TpmCc::PolicySecret {
                 self.run_policy_secret(device, session.handle(), cmd.as_ref())?;

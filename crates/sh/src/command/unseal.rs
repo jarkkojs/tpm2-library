@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use tpm2_device::with_device;
 use tpm2_protocol::{
     basic::TpmUint32,
+    data::TpmCc,
     frame::{TpmUnsealCommand, TpmUnsealResponse},
 };
 
@@ -37,7 +38,8 @@ impl Task for Unseal {
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.handle))?;
 
         with_device(task_state.device.clone().as_ref(), |device| {
-            let (item_handle, _, auth) = task_state.resolve_auth(device, TpmUint32::new(handle))?;
+            let (item_handle, _, auth) =
+                task_state.resolve_auth(device, TpmUint32::new(handle), TpmCc::Unseal)?;
 
             let unseal_cmd = TpmUnsealCommand {
                 handles: [item_handle],

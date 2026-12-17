@@ -19,7 +19,7 @@ use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData,
-        TpmAlgId, TpmaObject, TpmlPcrSelection, TpmsKeyedhashParms, TpmsSensitiveCreate,
+        TpmAlgId, TpmCc, TpmaObject, TpmlPcrSelection, TpmsKeyedhashParms, TpmsSensitiveCreate,
         TpmtKeyedhashScheme, TpmuKeyedhashScheme, TpmuPublicId, TpmuPublicParms,
     },
     frame::{TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreateCommand, TpmCreateResponse},
@@ -212,7 +212,8 @@ impl Seal {
                 let handle = create_storage_primary(task_state, device, hierarchy)?;
                 (handle, Auth::default(), TpmUint32::new(parent))
             } else {
-                let (handle, _, auth) = task_state.resolve_auth(device, TpmUint32::new(parent))?;
+                let (handle, _, auth) =
+                    task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Create)?;
                 (handle, auth, handle)
             };
 
