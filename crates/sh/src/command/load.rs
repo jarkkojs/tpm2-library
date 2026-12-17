@@ -146,19 +146,19 @@ impl Task for Load {
                 )?
             };
 
-            let (object_handle, public) = Self::run_load(
-                task_state,
-                device,
-                parent_handle,
-                &object_private,
-                &public,
-                &auth,
-            )?;
+            let cmd = TpmLoadCommand {
+                in_private: object_private,
+                in_public: public,
+                handles: [parent_handle],
+            };
+            let response = task_state.execute(device, &cmd, Some(&auth))?;
+            let object_handle = response.unmarshal::<TpmLoadResponse>()?.handles[0];
+            task_state.track(device, object_handle)?;
 
             let vhandle = task_state.save_transient(
                 device,
                 object_handle,
-                &public.inner,
+                &cmd.in_public.inner,
                 &parent_public.inner,
                 (!policy_blob.is_empty()).then_some(policy_blob.as_slice()),
             )?;
@@ -317,27 +317,6 @@ impl Load {
                 .map_err(device_err)?;
             Ok((Tpm2bPublic { inner: public }, parent))
         }
-    }
-
-    fn run_load(
-        task_state: &mut TaskState,
-        device: &mut TpmDevice,
-        parent_handle: TpmHandle,
-        in_private: &tpm2_protocol::data::Tpm2bPrivate,
-        in_public: &Tpm2bPublic,
-        auth: &Auth,
-    ) -> Result<(TpmHandle, Tpm2bPublic)> {
-        let cmd = TpmLoadCommand {
-            in_private: *in_private,
-            in_public: in_public.clone(),
-            handles: [parent_handle],
-        };
-
-        let resp = task_state.execute(device, &cmd, Some(auth))?;
-        let resp = resp.unmarshal::<TpmLoadResponse>()?;
-
-        task_state.track(device, resp.handles[0])?;
-        Ok((resp.handles[0], in_public.clone()))
     }
 }
 
