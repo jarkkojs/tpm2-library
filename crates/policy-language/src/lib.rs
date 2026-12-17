@@ -71,16 +71,10 @@ impl TpmPolicyContext {
         names: HashMap<TpmHandle, Tpm2bName>,
         pcrs: HashMap<TpmAlgId, HashMap<u32, Tpm2bDigest>>,
     ) -> Result<Self, TpmPolicyError> {
-        let mut pcr_count = 0;
-
-        for bank in pcrs.values() {
-            if pcr_count == 0 {
-                pcr_count = bank.len();
-            }
-
-            if pcr_count != bank.len() {
-                return Err(TpmPolicyError::PcrCountMismatch);
-            }
+        let mut banks = pcrs.values();
+        let pcr_count = banks.next().map_or(0, HashMap::len);
+        if banks.any(|bank| bank.len() != pcr_count) {
+            return Err(TpmPolicyError::PcrCountMismatch);
         }
 
         Ok(Self {
