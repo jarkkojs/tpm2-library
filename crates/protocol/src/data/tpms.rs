@@ -39,6 +39,20 @@ impl TpmsPcrSelect {
             data: [0; TPM_PCR_SELECT_MAX as usize],
         }
     }
+
+    /// Iterates over selected PCR indices in TPM digest order.
+    pub fn indices(&self) -> impl Iterator<Item = u32> + '_ {
+        (0u32..).zip(self.iter()).flat_map(|(offset, &byte)| {
+            (0..8).filter_map(move |bit| (byte & (1 << bit) != 0).then_some(offset * 8 + bit))
+        })
+    }
+
+    /// Clears the selected PCRs without changing the bitmap width.
+    pub fn subtract(&mut self, read: &Self) {
+        for (byte, mask) in self.data.iter_mut().zip(read.iter()) {
+            *byte &= !mask;
+        }
+    }
 }
 
 impl Default for TpmsPcrSelect {
