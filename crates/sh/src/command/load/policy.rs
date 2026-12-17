@@ -8,7 +8,7 @@ use tpm2_crypto::{TpmHash, tpm_make_name};
 use tpm2_protocol::{
     TpmUnmarshal,
     constant::{MAX_DIGEST_SIZE, TPM_PCR_SELECT_MAX},
-    data::{TpmAlgId, TpmCc, TpmlDigest, TpmtPublic, TpmuSignature},
+    data::{Tpm2bDigest, TpmAlgId, TpmCc, TpmlDigest, TpmtPublic, TpmuSignature},
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyPolicyCommand};
 use tpm2_vtpm::VtpmPolicyAuthorizeCommand;
@@ -112,11 +112,11 @@ impl KernelPolicy {
             public.name_alg
         );
         let mut policy = Self::new(public.name_alg)?;
-        let mut root = policy.zero().to_vec();
+        let mut root = Tpm2bDigest::try_from(policy.zero())?;
         let mut commands = key.policy().as_slice();
         if let Some(signer) = signer {
             for path in paths {
-                let mut digest = policy.zero().to_vec();
+                let mut digest = Tpm2bDigest::try_from(policy.zero())?;
                 let (_, steps) = path.policy().split_last().context("empty signed policy")?;
                 for cmd in steps {
                     ensure!(
@@ -129,10 +129,7 @@ impl KernelPolicy {
                     digest = policy.step(&digest, cmd.cc(), cmd.body())?;
                 }
             }
-            let name = tpm_make_name(&signer.key_sign.inner)?;
-            let code = (TpmCc::PolicyAuthorize as u32).to_be_bytes();
-            let digest = policy.hash.digest(&[policy.zero(), &code, name.as_ref()])?;
-            root = policy.hash.digest(&[&digest, signer.policy_ref.as_ref()])?;
+            root = policy.authorized_digest(signer)?;
             commands = &commands[1..];
         } else if !paths.is_empty() {
             let (prefix, common) = commands.split_first().context("missing PolicyOR")?;
@@ -143,7 +140,7 @@ impl KernelPolicy {
             root = policy.step(&root, command.cc(), command.body())?;
         }
         ensure!(
-            root == public.auth_policy.as_ref(),
+            root == public.auth_policy,
             "embedded policy does not match the authPolicy of the sealed object"
         );
         Ok(policy.uses_auth)
@@ -153,11 +150,22 @@ impl KernelPolicy {
         &[0; MAX_DIGEST_SIZE][..self.hash.size()]
     }
 
+    fn authorized_digest(&self, signer: &VtpmPolicyAuthorizeCommand) -> Result<Tpm2bDigest> {
+        let name = tpm_make_name(&signer.key_sign.inner)?;
+        let code = TpmCc::PolicyAuthorize.value().to_be_bytes();
+        let digest = self
+            .hash
+            .digest_tpm2b(&[self.zero(), &code, name.as_ref()])?;
+        Ok(self
+            .hash
+            .digest_tpm2b(&[&digest, signer.policy_ref.as_ref()])?)
+    }
+
     pub(super) fn policy_or(
         &mut self,
         body: &[u8],
         paths: &[tpm2_tpmkey::TpmKeyAuthPolicy],
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Tpm2bDigest> {
         let (list, rest) = TpmlDigest::unmarshal(body).context("malformed PolicyOR")?;
         ensure!(
             rest.is_empty()
@@ -168,7 +176,7 @@ impl KernelPolicy {
         ensure!(paths.len() == list.len(), "PolicyOR branch count mismatch");
         for (path, expected) in paths.iter().zip(list.iter()) {
             ensure!(!path.is_empty(), "empty PolicyOR branch");
-            let mut digest = self.zero().to_vec();
+            let mut digest = Tpm2bDigest::try_from(self.zero())?;
             for cmd in path.policy() {
                 ensure!(
                     matches!(cmd.cc(), TpmCc::PolicyPcr | TpmCc::PolicyCounterTimer),
@@ -176,28 +184,27 @@ impl KernelPolicy {
                 );
                 digest = self.step(&digest, cmd.cc(), cmd.body())?;
             }
-            ensure!(
-                digest == expected.as_ref(),
-                "PolicyOR branch digest mismatch"
-            );
+            ensure!(digest == *expected, "PolicyOR branch digest mismatch");
         }
         let code = (TpmCc::PolicyOr as u32).to_be_bytes();
         let mut chunks = vec![self.zero(), &code];
         chunks.extend(list.iter().map(AsRef::as_ref));
-        Ok(self.hash.digest(&chunks)?)
+        Ok(self.hash.digest_tpm2b(&chunks)?)
     }
 
-    fn step(&mut self, previous: &[u8], cc: TpmCc, body: &[u8]) -> Result<Vec<u8>> {
+    fn step(&mut self, previous: &Tpm2bDigest, cc: TpmCc, body: &[u8]) -> Result<Tpm2bDigest> {
         let malformed = || anyhow::anyhow!("malformed {cc:?} in the embedded policy");
         let code = (cc as u32).to_be_bytes();
         match cc {
             TpmCc::PolicyPcr => {
                 let (selection, digest) = self.pcr(body).ok_or_else(malformed)?;
-                Ok(self.hash.digest(&[previous, &code, selection, digest])?)
+                Ok(self
+                    .hash
+                    .digest_tpm2b(&[previous, &code, selection, digest])?)
             }
             TpmCc::PolicyCommandCode => {
                 ensure!(body.len() == size_of::<u32>(), malformed());
-                Ok(self.hash.digest(&[previous, &code, body])?)
+                Ok(self.hash.digest_tpm2b(&[previous, &code, body])?)
             }
             TpmCc::PolicyLocality => {
                 let [locality] = *body else {
@@ -210,7 +217,7 @@ impl KernelPolicy {
                     _ => bail!("incompatible PolicyLocality values"),
                 };
                 ensure!(self.locality != 0, "empty PolicyLocality mask");
-                Ok(self.hash.digest(&[previous, &code, body])?)
+                Ok(self.hash.digest_tpm2b(&[previous, &code, body])?)
             }
             TpmCc::PolicyCounterTimer => {
                 let fields = 2 * size_of::<u16>();
@@ -218,13 +225,13 @@ impl KernelPolicy {
                     (fields..=fields + MAX_DIGEST_SIZE).contains(&body.len()),
                     malformed()
                 );
-                let args = self.hash.digest(&[body])?;
-                Ok(self.hash.digest(&[previous, &code, &args])?)
+                let args = self.hash.digest_tpm2b(&[body])?;
+                Ok(self.hash.digest_tpm2b(&[previous, &code, &args])?)
             }
             TpmCc::PolicyAuthValue => {
                 ensure!(body.is_empty(), malformed());
                 self.uses_auth = true;
-                Ok(self.hash.digest(&[previous, &code])?)
+                Ok(self.hash.digest_tpm2b(&[previous, &code])?)
             }
             _ => bail!("kernel TPMKey policies do not support {cc:?}"),
         }

@@ -8,7 +8,7 @@ use tpm2_device::{TpmDevice, TpmDeviceError, TpmPolicySession, TpmSession};
 use tpm2_protocol::{
     TpmUnmarshal,
     basic::TpmHandle,
-    data::{Tpm2bDigest, Tpm2bNonce, TpmCc, TpmRcBase, TpmRh},
+    data::{Tpm2bNonce, TpmCc, TpmRcBase, TpmRh},
     frame::{
         TpmAuthCommands, TpmLoadExternalCommand, TpmLoadExternalResponse,
         TpmPolicyAuthorizeCommand, TpmPolicyAuthorizeResponse, TpmPolicyGetDigestCommand,
@@ -88,8 +88,7 @@ fn authorize(
         .unmarshal::<TpmPolicyGetDigestResponse>()?
         .policy_digest;
     let hash = TpmHash::try_from(auth.key_sign.name_alg)?;
-    let digest = hash.digest(&[approved_policy.as_ref(), auth.policy_ref.as_ref()])?;
-    let digest = Tpm2bDigest::try_from(digest.as_slice())?;
+    let digest = hash.digest_tpm2b(&[approved_policy.as_ref(), auth.policy_ref.as_ref()])?;
     let key_sign = tpm_make_name(&auth.key_sign.inner)?;
     let load = TpmLoadExternalCommand {
         handles: [],
