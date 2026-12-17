@@ -1,11 +1,13 @@
 # tpm2-device
 
-`tpm2-device` sends TPM 2.0 commands and reads their responses. `TpmDevice`
-uses a `TpmTransport` for I/O. On Linux, `TpmPosixDevice` opens a device file.
+`tpm2-device` sends TPM 2.0 commands, checks responses, and manages sessions.
+`TpmDevice` owns the command and response buffers. A `TpmTransport` supplies
+the I/O operations.
 
-## Usage
+## Open a device
 
-Read the algorithms reported by the TPM through the Linux resource manager:
+On Linux, open the resource manager device and list the algorithms reported
+by the TPM:
 
 ```rust
 use tpm2_device::{TpmDevice, TpmDeviceError, TpmPosixDevice};
@@ -20,24 +22,34 @@ fn main() -> Result<(), TpmDeviceError> {
 }
 ```
 
-`transmit` returns a view into the device's response buffer. Unmarshal the
-body before sending another command if you need to keep the result.
+On Windows, use `TpmTbsDevice::open()` to obtain a TPM Base Services (TBS)
+context. Pass the transport to the same `TpmDevice::new` constructor. TBS
+manages transient handles and sessions per context. A missing TPM 2.0 device
+or an inactive TBS service yields `TpmDeviceError::MissingDevice`.
 
-## Authorization
+## Send a command
 
-Use `transmit_authorized` with `TpmPassword` or `TpmPolicySession`. For an
-HMAC session, pass `TpmHmacSession` and `TpmHmacAuth` to
-`transmit_authorized_with`. Supply the authorization value and the object
-and NV Names in command handle order, including repeated Names.
+`transmit` returns a view into the response buffer. Call `unmarshal` before
+sending the next command to retain an owned response body.
 
-The HMAC session is unbound and unsalted. It authenticates the command and
-response but does not encrypt parameters. The device updates the session
-nonce only after verifying the response. Call `TpmSession::flush` when you
-finish using a session.
+For password or policy authorization, pass a `TpmPassword` or a
+`TpmPolicySession` to `transmit_authorized`. For HMAC authorization, pass a
+`TpmHmacSession` and `TpmHmacAuth` to `transmit_authorized_with`.
 
-`TpmDevice::get_random` fills a byte slice across short TPM responses. Pass
-`None` for plain reads or a hierarchy and its nonzero authorization value for
-a bound HMAC session. The latter verifies each response before decrypting the
-random bytes with AES-128-CFB and flushes the session before returning.
+Supply the authorization value and the trusted Names of objects and NV
+indices in command handle order. Repeat a Name for each occurrence. The
+device derives PCR, hierarchy, and session Names from the handles.
+
+An unbound, unsalted HMAC session authenticates the command and response.
+Parameters travel in cleartext. The session nonce advances after response
+verification. Call `TpmSession::flush` to release the session.
+
+## Read random bytes
+
+`TpmDevice::get_random` fills the supplied slice, repeating short reads.
+Pass `None` for plain reads. To protect the response, supply a hierarchy and
+its nonzero authorization value. The device opens a bound HMAC session,
+verifies each response, decrypts the bytes with AES-128-CFB, and flushes
+the session.
 
 [API documentation](https://docs.rs/tpm2-device) · `MIT OR Apache-2.0`

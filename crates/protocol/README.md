@@ -1,14 +1,13 @@
 # tpm2-protocol
 
-`tpm2-protocol` reads and writes TPM 2.0 messages. It uses `core` and
-caller-supplied buffers. It has no dependencies and does not allocate on
-the heap. It does not open a TPM device.
+`tpm2-protocol` encodes and decodes TPM 2.0 commands and responses. It uses
+`core`, fixed-capacity values, and buffers supplied by the caller. The crate
+has no external dependencies.
 
-## Usage
+## Inspect an exchange
 
-`TpmCommand::cast` borrows a complete command frame. Use `cast_prefix` to
-read one frame from a buffer that may contain several. To inspect a response,
-keep the command code: the TPM does not repeat it in the response header.
+`TpmCommand::cast` borrows a complete command frame. Keep the command code
+when reading the reply: it determines the layout of the response body.
 
 ```rust
 use tpm2_protocol::frame::{TpmCommand, TpmResponse};
@@ -21,13 +20,23 @@ fn check_exchange(request: &[u8], reply: &[u8]) -> TpmResult<()> {
 }
 ```
 
-`validate` checks frame structure. It does not check whether the command
-succeeded or authenticate the response. Read `TpmResponse::rc` for the TPM
-return code. Use `unmarshal` when an owned, typed body is needed.
+`validate` checks the wire structure. Read `TpmResponse::rc` for the outcome
+of the command. The session layer authenticates the response.
 
-## Build
+## Buffer ownership
 
-Run `make test` in `crates/protocol` to build the wire tests with `rustc`
-without Cargo. From the workspace root, run `cargo test -p tpm2-protocol`.
+Use `cast_prefix` to consume one frame from a buffer containing several.
+The returned view borrows the frame bytes. Use `unmarshal` to keep an owned
+value after reusing the input buffer.
+
+`TpmSized::len` gives the encoded length in bytes, including length and count
+fields. `TpmSized::SIZE` gives the upper bound. To encode a value, construct a
+`TpmWriter` over a mutable slice, call `marshal`, and read `writer.as_bytes()`
+for the portion written.
+
+## Tests
+
+Run `cargo test -p tpm2-protocol` at the workspace root. To build the wire
+tests directly with `rustc`, run `make test` in `crates/protocol`.
 
 [API documentation](https://docs.rs/tpm2-protocol) · `MIT OR Apache-2.0`

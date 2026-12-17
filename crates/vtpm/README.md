@@ -1,12 +1,14 @@
 # tpm2-vtpm
 
-`tpm2-vtpm` stores saved TPM 2.0 contexts in a directory. It assigns virtual
-handles so that separate invocations of a program can refer to the same
-object. It does not emulate a TPM or execute commands.
+`tpm2-vtpm` assigns virtual handles to saved TPM 2.0 object contexts. Programs
+that share a cache directory can refer to the same object across invocations.
+The TPM saves and restores the contexts. The cache records their handles,
+public areas, parent relationships, and policies.
 
-## Usage
+## List cached objects
 
-Open a cache without supplying any persistent handles and list its entries:
+`VtpmCache::new` takes a directory and a map of persistent handles indexed by
+object Name. This example opens a cache with an empty map:
 
 ```rust
 use std::collections::HashMap;
@@ -22,13 +24,19 @@ fn list(directory: &Path) -> Result<(), VtpmError> {
 }
 ```
 
-If the TPM has persistent objects, pass their handles indexed by Name to
-`VtpmCache::new`. For a transient object, save its context on the TPM and
-pass the result to `save_transient`. Call `flush` to check for write errors
-before dropping the cache.
+## Save and restore a context
 
-To use a saved object, look it up with `find_by_handle` or `find_by_name`
-and load its context on the same TPM. Use the handle returned by the TPM
-for subsequent commands. A saved context may no longer load after a reset.
+1. Save the transient object's context on the TPM. Pass the result to
+   `save_transient` and keep the virtual handle it returns.
+2. Call `flush` to check for write errors. A later call retries pending writes.
+3. Reopen the directory and look up the object with `find_by_handle` or
+   `find_by_name`. `fetch_ancestors` returns handles from the root to the
+   requested object.
+4. Load the context on the same TPM. Use the physical handle returned by the
+   TPM in subsequent commands.
+
+`remove` deletes a cached object and its descendants and returns the affected
+handles. A TPM reset can invalidate saved contexts. Keep the TPMKey file and
+the information needed to restore its parent.
 
 [API documentation](https://docs.rs/tpm2-vtpm) · `MIT OR Apache-2.0`
