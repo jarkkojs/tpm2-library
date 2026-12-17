@@ -24,13 +24,13 @@ check: ## Build the workspace and lint with clippy
 	$(CARGO) build
 	$(CARGO) clippy --workspace --all-targets
 
-ci: ## Run the local CI checks (in a Linux container on macOS)
-	CARGO="$(CARGO)" CONTAINER="$(CONTAINER)" ./scripts/ci.sh
+ci: ## Run local checks (CI_PACKAGE=1 also builds release packages)
+	./scripts/ci.sh
 
 clippy: ## Lint with clippy
 	$(CARGO) clippy --workspace --all-targets
 
-export CARGO CARGO_ZIGBUILD ZIG CONTAINER PLATFORMS
+export CARGO CARGO_ZIGBUILD ZIG CONTAINER PLATFORMS CI_PACKAGE
 
 package: ## Build Linux and Windows x64 and ARM64 artifacts from HEAD
 	./scripts/package.sh

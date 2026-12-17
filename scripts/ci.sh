@@ -5,7 +5,6 @@
 set -euo pipefail
 
 CARGO="${CARGO:-cargo}"
-CONTAINER="${CONTAINER:-container}"
 IMAGE="${IMAGE:-tpm2-library-linux-test:local}"
 
 die() {
@@ -17,19 +16,27 @@ require_command() {
 	command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
 }
 
-# tpm2sh is Linux-only, so run the checks in a Linux container on macOS.
+# Exercise the Linux device and keyring code on macOS hosts.
 run_in_container() {
+	local CONTAINER=${CONTAINER:-container}
 	require_command "$CONTAINER"
 	printf '==> %s build %s\n' "$CONTAINER" "$IMAGE"
 	"$CONTAINER" build -t "$IMAGE" -f scripts/Containerfile.linux-test scripts
 	mkdir -p target/container/registry
 	printf '==> %s run %s scripts/ci.sh\n' "$CONTAINER" "$IMAGE"
-	exec "$CONTAINER" run --rm \
+	"$CONTAINER" run --rm \
 		-v "$repo_root:/src" \
 		-v "$repo_root/target/container/registry:/usr/local/cargo/registry" \
 		-w /src \
 		-e CARGO_TARGET_DIR=/src/target/container \
 		"$IMAGE" ./scripts/ci.sh
+}
+
+finish_ci() {
+	if [[ ${CI_PACKAGE:-} == 1 ]]; then
+		./scripts/package.sh
+	fi
+	printf 'local CI passed\n'
 }
 
 require_command git
@@ -40,7 +47,7 @@ cd "$repo_root"
 
 case "$(uname -s)" in
 	Linux) ;;
-	Darwin) run_in_container ;;
+	Darwin) run_in_container; finish_ci; exit 0 ;;
 	*) die "unsupported host: $(uname -s)" ;;
 esac
 
@@ -77,4 +84,4 @@ if [[ -n "${CI_MSRV:-}" ]]; then
 	cargo +"$version" test -p tpm2-protocol --locked --test message --test return_code
 fi
 
-printf 'local CI passed\n'
+finish_ci
