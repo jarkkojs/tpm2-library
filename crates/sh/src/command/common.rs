@@ -62,11 +62,15 @@ impl FromStr for SealedPassword {
             !file.is_terminal(),
             "refusing to read a password from a terminal"
         );
-        let mut bytes = Zeroizing::new(Vec::with_capacity(KERNEL_BLOBAUTH_MAX_SIZE + 2));
-        file.take((KERNEL_BLOBAUTH_MAX_SIZE + 2) as u64)
+        // Allow a final CRLF and read one extra byte to detect oversized input.
+        let mut bytes = Zeroizing::new(Vec::with_capacity(KERNEL_BLOBAUTH_MAX_SIZE + 3));
+        file.take((KERNEL_BLOBAUTH_MAX_SIZE + 3) as u64)
             .read_to_end(&mut bytes)?;
         if bytes.last() == Some(&b'\n') {
             bytes.pop();
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
         }
         ensure!(
             !bytes.is_empty()
