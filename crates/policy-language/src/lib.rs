@@ -308,6 +308,13 @@ fn parse_and<'a>(
     )
 }
 
+fn command_name(code: TpmCc) -> impl Iterator<Item = char> {
+    code.as_str()
+        .trim_start_matches("TPM_CC_")
+        .chars()
+        .filter(|&ch| ch != '_')
+        .map(|ch| ch.to_ascii_lowercase())
+}
 fn parse_primary<'a>(
     tokens: &mut Peekable<Iter<'a, Token<'a>>>,
     context: &TpmPolicyContext,
@@ -328,6 +335,24 @@ fn parse_primary<'a>(
                     return Err(TpmPolicyError::InvalidExpression);
                 }
                 Ok(TpmPolicyExpression::AuthValue)
+            }
+            "cc" => {
+                if tokens.next() != Some(&Token::LParen) {
+                    return Err(TpmPolicyError::InvalidExpression);
+                }
+                let code = match tokens.next() {
+                    Some(Token::Ident(name)) => TpmCc::ALL
+                        .iter()
+                        .copied()
+                        .find(|&cc| command_name(cc).eq(name.chars()))
+                        .ok_or_else(|| TpmPolicyError::InvalidToken((*name).to_owned()))?,
+                    Some(token) => return Err(TpmPolicyError::InvalidToken(token.to_string())),
+                    None => return Err(TpmPolicyError::UnexpectedEnd),
+                };
+                if tokens.next() != Some(&Token::RParen) {
+                    return Err(TpmPolicyError::ParenthesisMismatch);
+                }
+                Ok(TpmPolicyExpression::CommandCode(code))
             }
             "pcr" => Ok(parse_pcr_call(tokens, context)?),
             "secret" => Ok(parse_secret_call(tokens, context)?),
@@ -489,6 +514,15 @@ impl TpmPolicySession {
     fn policy_auth_value(&mut self) -> Result<(), TpmPolicyError> {
         let cc = (TpmCc::PolicyAuthValue as u32).to_be_bytes();
         self.digest = self.hash_alg.digest_tpm2b(&[self.digest.as_ref(), &cc])?;
+        Ok(())
+    }
+
+    fn policy_command_code(&mut self, code: TpmCc) -> Result<(), TpmPolicyError> {
+        let cc = (TpmCc::PolicyCommandCode as u32).to_be_bytes();
+        let code = (code as u32).to_be_bytes();
+        self.digest = self
+            .hash_alg
+            .digest_tpm2b(&[self.digest.as_ref(), &cc, &code])?;
         Ok(())
     }
 

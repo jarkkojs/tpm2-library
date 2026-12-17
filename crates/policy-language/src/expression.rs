@@ -11,11 +11,13 @@ use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmInt32},
     data::{
-        Tpm2bDigest, Tpm2bName, Tpm2bNonce, TpmAlgId, TpmHt, TpmRh, TpmlDigest, TpmlPcrSelection,
+        Tpm2bDigest, Tpm2bName, Tpm2bNonce, TpmAlgId, TpmCc, TpmHt, TpmRh, TpmlDigest,
+        TpmlPcrSelection,
     },
     frame::{
         TpmAuthCommands, TpmCommandValue as TpmCommand, TpmFrame, TpmPolicyAuthValueCommand,
-        TpmPolicyOrCommand, TpmPolicyPcrCommand, TpmPolicySecretCommand,
+        TpmPolicyCommandCodeCommand, TpmPolicyOrCommand, TpmPolicyPcrCommand,
+        TpmPolicySecretCommand,
     },
 };
 
@@ -51,6 +53,7 @@ impl TpmCompiledPolicy {
 #[derive(Debug, Eq, Clone, PartialEq)]
 pub enum TpmPolicyExpression {
     AuthValue,
+    CommandCode(TpmCc),
     Pcr {
         selections: TpmlPcrSelection,
         digest: Option<Tpm2bDigest>,
@@ -68,6 +71,13 @@ impl fmt::Display for TpmPolicyExpression {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TpmPolicyExpression::AuthValue => f.write_str("authvalue()"),
+            TpmPolicyExpression::CommandCode(code) => {
+                f.write_str("cc(")?;
+                for ch in crate::command_name(*code) {
+                    write!(f, "{ch}")?;
+                }
+                f.write_str(")")
+            }
             TpmPolicyExpression::Pcr { selections, digest } => {
                 f.write_str("pcr(")?;
                 for (i, bank) in selections.iter().enumerate() {
@@ -163,6 +173,9 @@ impl TpmPolicyExpression {
         for command_body in command_list {
             match command_body {
                 TpmCommand::PolicyAuthValue(_) => current_branch.push(Self::AuthValue),
+                TpmCommand::PolicyCommandCode(cmd) => {
+                    current_branch.push(Self::CommandCode(cmd.code));
+                }
                 TpmCommand::PolicyPcr(cmd) => {
                     let selections = cmd.pcrs;
                     let digest = Some(cmd.pcr_digest);
@@ -288,6 +301,15 @@ impl TpmPolicyExpression {
                 };
                 command_list.push((TpmCommand::PolicyAuthValue(cmd), TpmAuthCommands::new()));
                 software_session.policy_auth_value()?;
+                Ok(software_session.get_digest())
+            }
+            TpmPolicyExpression::CommandCode(code) => {
+                let cmd = TpmPolicyCommandCodeCommand {
+                    handles: [0.into()],
+                    code: *code,
+                };
+                command_list.push((TpmCommand::PolicyCommandCode(cmd), TpmAuthCommands::new()));
+                software_session.policy_command_code(cmd.code)?;
                 Ok(software_session.get_digest())
             }
             TpmPolicyExpression::And(branches) => {
