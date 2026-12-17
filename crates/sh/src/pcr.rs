@@ -6,12 +6,12 @@
 
 use crate::error::device_err;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, ensure};
 use std::collections::HashMap;
 
 use tpm2_device::TpmDevice;
 use tpm2_protocol::{
-    data::{Tpm2bDigest, TpmAlgId, TpmlPcrSelection, TpmsPcrSelect, TpmsPcrSelection},
+    data::{Tpm2bDigest, TpmAlgId, TpmlPcrSelection, TpmsPcrSelection},
     frame::{TpmPcrReadCommand, TpmPcrReadResponse},
 };
 
@@ -28,19 +28,14 @@ pub fn read_all_pcrs(
 ) -> Result<HashMap<TpmAlgId, HashMap<u32, Tpm2bDigest>>> {
     let (algs, common_mask) = device.fetch_pcr_bank_list().map_err(device_err)?;
     let mut remaining_selection = TpmlPcrSelection::new();
-
-    for alg in &algs {
-        remaining_selection
-            .try_push(TpmsPcrSelection {
-                hash: *alg,
-                pcr_select: common_mask,
-            })
-            .map_err(|_| anyhow!("capacity exceeded"))?;
-    }
-
-    let mut results: HashMap<TpmAlgId, HashMap<u32, Tpm2bDigest>> = HashMap::new();
-    for alg in algs {
-        results.insert(alg, HashMap::new());
+    let mut results = HashMap::with_capacity(algs.len());
+    let count = common_mask.indices().count();
+    for hash in algs {
+        remaining_selection.try_push(TpmsPcrSelection {
+            hash,
+            pcr_select: common_mask,
+        })?;
+        results.insert(hash, HashMap::with_capacity(count));
     }
 
     while !is_selection_empty(&remaining_selection) {
@@ -58,22 +53,21 @@ pub fn read_all_pcrs(
                 .get_mut(&selection_out.hash)
                 .ok_or_else(|| anyhow!("invalid algorithm: {:?}", selection_out.hash))?;
 
-            for (byte_idx, &byte) in selection_out.pcr_select.iter().enumerate() {
-                for bit_idx in 0..8 {
-                    if (byte >> bit_idx) & 1 == 1 {
-                        let pcr_idx = u32::try_from(byte_idx * 8 + bit_idx)
-                            .map_err(|_| anyhow!("capacity exceeded"))?;
-                        let digest = value_iter
-                            .next()
-                            .ok_or_else(|| anyhow!("PCR digest missing"))?;
-
-                        bank_store.insert(pcr_idx, *digest);
-                    }
-                }
+            for index in selection_out.pcr_select.indices() {
+                let digest = value_iter
+                    .next()
+                    .ok_or_else(|| anyhow!("PCR digest missing"))?;
+                ensure!(
+                    bank_store.insert(index, *digest).is_none(),
+                    "duplicate PCR digest"
+                );
             }
         }
+        ensure!(value_iter.next().is_none(), "unexpected PCR digest");
 
-        update_remaining_selection(&mut remaining_selection, &pcr_resp.pcr_selection_out)?;
+        let next = remaining_after_read(&remaining_selection, &pcr_resp.pcr_selection_out)?;
+        ensure!(next != remaining_selection, "PCR read made no progress");
+        remaining_selection = next;
     }
 
     Ok(results)
@@ -85,33 +79,16 @@ fn is_selection_empty(selection: &TpmlPcrSelection) -> bool {
         .all(|s| s.pcr_select.iter().all(|&b| b == 0))
 }
 
-fn update_remaining_selection(
-    remaining: &mut TpmlPcrSelection,
+fn remaining_after_read(
+    remaining: &TpmlPcrSelection,
     read: &TpmlPcrSelection,
-) -> Result<()> {
-    let mut new_list = TpmlPcrSelection::new();
-
-    for target_sel in remaining.iter() {
-        let mut mask_bytes = target_sel.pcr_select.to_vec();
-
-        if let Some(read_sel) = read.iter().find(|s| s.hash == target_sel.hash) {
-            for (i, &byte) in read_sel.pcr_select.iter().enumerate() {
-                if i < mask_bytes.len() {
-                    mask_bytes[i] &= !byte;
-                }
-            }
+) -> Result<TpmlPcrSelection> {
+    let mut next = TpmlPcrSelection::new();
+    for mut target in remaining.iter().copied() {
+        for bank in read.iter().filter(|bank| bank.hash == target.hash) {
+            target.pcr_select.subtract(&bank.pcr_select);
         }
-
-        let new_select = TpmsPcrSelect::try_from(mask_bytes.as_slice())?;
-
-        new_list
-            .try_push(TpmsPcrSelection {
-                hash: target_sel.hash,
-                pcr_select: new_select,
-            })
-            .map_err(|_| anyhow!("capacity exceeded"))?;
+        next.try_push(target)?;
     }
-
-    *remaining = new_list;
-    Ok(())
+    Ok(next)
 }
