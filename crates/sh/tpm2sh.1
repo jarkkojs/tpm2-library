@@ -62,7 +62,7 @@ for password authorization or
 for an unsalted SHA-256 HMAC session.
 Both forms take the hexadecimal authorization value, not a computed HMAC.
 The HMAC form requires a nonzero value.
-Repeat the option or separate entries with commas.
+Repeat the option for each handle.
 The last entry for a handle takes precedence.
 .TP
 .BR \-h , " \-\-help"
@@ -416,7 +416,7 @@ Interrupted by SIGINT.
 .SH ENVIRONMENT
 .TP
 .B TPM2SH_AUTH
-Comma-separated authorization entries in the format accepted by
+One authorization entry in the format accepted by
 .BR \-A .
 Command-line entries override entries for the same handle.
 .TP

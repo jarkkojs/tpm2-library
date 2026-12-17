@@ -93,13 +93,7 @@ fn main() {
         process::exit(2);
     }
 
-    let vtpm_dir = cli.vtpm.clone().or_else(|| {
-        std::env::var_os("TPM2SH_VTPM")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-    });
-
-    if let Err(err) = execute_cli(&cli, vtpm_dir.as_deref()) {
+    if let Err(err) = execute_cli(cli) {
         if TEARDOWN.load(Ordering::Relaxed) {
             process::exit(130);
         }
@@ -149,7 +143,13 @@ fn exit_cli_parse(command_name: &str, early_exit: &EarlyExit) -> ! {
     process::exit(2);
 }
 
-fn execute_cli(cli: &TopLevel, vtpm_dir: Option<&Path>) -> Result<()> {
+fn execute_cli(cli: TopLevel) -> Result<()> {
+    let vtpm_dir = cli.vtpm.or_else(|| {
+        std::env::var_os("TPM2SH_VTPM")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    });
+    let auth = cli.auth;
     let command = cli
         .command
         .as_ref()
@@ -162,7 +162,7 @@ fn execute_cli(cli: &TopLevel, vtpm_dir: Option<&Path>) -> Result<()> {
                 "invalid input: selftest manages its own vTPM cache"
             ));
         }
-        return selftest.run(&cli.device, &build_auth_map(&cli.auth_entries())?);
+        return selftest.run(&cli.device, &build_auth_map(auth)?);
     }
 
     command.dispatch(|command| {
@@ -183,8 +183,8 @@ fn execute_cli(cli: &TopLevel, vtpm_dir: Option<&Path>) -> Result<()> {
         run_task(
             command,
             shared_device,
-            vtpm_dir,
-            build_auth_map(&cli.auth_entries())?,
+            vtpm_dir.as_deref(),
+            build_auth_map(auth)?,
             &mut stdout,
             is_tty,
         )

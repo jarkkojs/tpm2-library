@@ -653,7 +653,12 @@ impl<'a> TaskState<'a> {
             if hmac {
                 self.names.insert(phys_handle, tpm_make_name(key.public())?);
             }
-            Ok((phys_handle, key.policy().to_vec(), key.public().name_alg))
+            let policy = if self.auth_map.contains_key(&handle) {
+                Vec::new()
+            } else {
+                key.policy().to_vec()
+            };
+            Ok((phys_handle, policy, key.public().name_alg))
         } else {
             let (public, name) = device.read_public(phys_handle).map_err(device_err)?;
             if hmac {

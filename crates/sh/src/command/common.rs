@@ -136,23 +136,22 @@ pub fn parse_auth(s: &str) -> Result<(TpmHandle, Auth), String> {
 /// # Errors
 ///
 /// Returns an error if the `TPM2SH_AUTH` environment variable contains
-/// malformed authentication entries.
-pub fn build_auth_map(auth_entries: &[(TpmHandle, Auth)]) -> Result<HashMap<TpmHandle, Auth>> {
+/// a malformed authorization entry.
+pub fn build_auth_map(
+    auth_entries: impl IntoIterator<Item = (TpmHandle, Auth)>,
+) -> Result<HashMap<TpmHandle, Auth>> {
     let mut map = HashMap::new();
 
     if let Ok(env_str) = std::env::var("TPM2SH_AUTH") {
-        for s in env_str.split(',') {
-            if s.trim().is_empty() {
-                continue;
-            }
-            let (handle, auth) = parse_auth(s).map_err(|e| anyhow!("invalid TPM2SH_AUTH: {e}"))?;
+        let env_str = Zeroizing::new(env_str);
+        if !env_str.trim().is_empty() {
+            let (handle, auth) =
+                parse_auth(&env_str).map_err(|e| anyhow!("invalid TPM2SH_AUTH: {e}"))?;
             map.insert(handle, auth);
         }
     }
 
-    for (handle, auth) in auth_entries {
-        map.insert(*handle, auth.clone());
-    }
+    map.extend(auth_entries);
 
     Ok(map)
 }

@@ -42,30 +42,11 @@ pub trait Task {
     }
 }
 
-/// Authorization entries parsed from one `--auth` argument.
-#[derive(Debug, Clone)]
-pub struct AuthEntries(pub Vec<(TpmHandle, Auth)>);
-
-fn parse_auth_entries(s: &str) -> Result<AuthEntries, String> {
-    let entries: Result<Vec<_>, _> = s
-        .split(',')
-        .filter(|entry| !entry.trim().is_empty())
-        .map(parse_auth)
-        .collect();
-
-    let entries = entries?;
-    if entries.is_empty() {
-        Err("expected <handle>:<hex> or <handle>:hmac:<hex>".to_string())
-    } else {
-        Ok(AuthEntries(entries))
-    }
-}
-
 /// TPM 2.0 command-line interface.
 #[derive(FromArgs, Debug)]
 #[argh(
     description = "TPM 2.0 command-line interface",
-    usage = "[-d <device>] [--vtpm <cache>] [-A <auth...>] [-V] <command> [<args>]",
+    usage = "[-d <device>] [--vtpm <cache>] [-A <auth>]... [-V] <command> [<args>]",
     help_triggers("-h", "--help", "help")
 )]
 pub struct TopLevel {
@@ -77,9 +58,9 @@ pub struct TopLevel {
     #[argh(option)]
     pub vtpm: Option<PathBuf>,
 
-    /// authorization entries: handle:hex or handle:hmac:hex
-    #[argh(option, short = 'A', long = "auth", from_str_fn(parse_auth_entries))]
-    pub auth: Vec<AuthEntries>,
+    /// handle:hex or handle:hmac:hex (repeat for each handle)
+    #[argh(option, short = 'A', from_str_fn(parse_auth))]
+    pub auth: Vec<(TpmHandle, Auth)>,
 
     /// print version information
     #[argh(switch, short = 'V')]
@@ -88,17 +69,6 @@ pub struct TopLevel {
     /// command to execute
     #[argh(subcommand)]
     pub command: Option<Command>,
-}
-
-impl TopLevel {
-    /// Returns flattened authorization entries.
-    #[must_use]
-    pub fn auth_entries(&self) -> Vec<(TpmHandle, Auth)> {
-        self.auth
-            .iter()
-            .flat_map(|entries| entries.0.iter().cloned())
-            .collect()
-    }
 }
 
 #[derive(FromArgs, Debug)]

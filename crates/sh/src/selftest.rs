@@ -127,7 +127,7 @@ impl Shell {
         let cli =
             TopLevel::from_args(&["tpm2sh"], args).map_err(|exit| anyhow!("{}", exit.output))?;
         let mut auth = self.auth.clone();
-        auth.extend(cli.auth_entries());
+        auth.extend(cli.auth);
         let mut output = Vec::new();
         cli.command
             .as_ref()
