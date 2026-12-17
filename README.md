@@ -1,148 +1,207 @@
 # tpm2-library
 
-This repository contains Rust libraries for TPM 2.0 and `tpm2sh`, a Linux
-command-line tool. A program that only needs to read or write TPM messages
-can use `tpm2-protocol` without a device, a heap allocator or the Rust standard
-library. The other crates handle device access, cryptography, policies, key
-files and saved contexts.
+`tpm2-library` provides Rust interfaces to the Trusted Platform Module (TPM)
+2.0. The workspace includes six libraries and [tpm2sh(1)], a command-line
+utility for Linux and Windows.
 
-## Install
+Use [tpm2-protocol] to inspect a TPM message in memory. Use [tpm2-device] to
+send commands through a Linux device file or Windows TPM Base Services (TBS).
 
-Building `tpm2sh` requires Rust 1.95 or later and the OpenSSL development
-files. On Linux, `pkg-config` locates OpenSSL. To install the executable and
-[tpm2sh(1)](man/man1/tpm2sh.1) under `$HOME/.local`:
+## Installation
+
+Choose the x64 or ARM64 build for your system from [GitHub Releases][releases].
+Verify the download against the accompanying `.sha256` file. On Windows,
+extract the ZIP and run `.\tpm2sh.exe --version` from the `tpm2sh` directory.
+On Linux, make the AppImage executable and run it directly. See [tpm2sh] for
+PowerShell examples and installation from source.
+
+To install the Linux utility and its manual page, build from the repository
+root. The build requires Rust 1.95 or later, `pkg-config`, and the OpenSSL
+development files.
 
 ```sh
 make install PREFIX="$HOME/.local"
 ```
 
-The default prefix is `/usr/local`. Use `make uninstall` with the same prefix
-to remove the executable and manual page.
+The default prefix is `/usr/local`. `make uninstall` takes the same `PREFIX`.
+For the executable alone, run `cargo install tpm2sh`.
 
 ## Usage
 
-Decode a TPM return code without opening a device:
+Decode a return code locally:
 
-```sh
-tpm2sh return-code 0x101
+```console
+$ tpm2sh return-code 0x101
+TPM_RC_FAILURE
 ```
 
-This prints `TPM_RC_FAILURE`. To list the algorithms and objects on the TPM:
+List the algorithms and objects on the TPM:
 
 ```sh
 tpm2sh algorithm
 tpm2sh read
 ```
 
-Both commands use `/dev/tpmrm0` by default. The Linux resource manager flushes
-transient objects when the device is closed. To use an object in a subsequent
-command, save its context with `--vtpm`. See the [tpm2sh examples](crates/sh)
-for sealing and unsealing data with a shared context directory.
+On Linux, both commands open `/dev/tpmrm0`. Use `-d device` before the command
+to select another device. On Windows, both use TPM Base Services (TBS), which
+may restrict access to individual commands. Only Linux supports `load --kernel`
+and the optional `selftest` command. To use transient handles across commands,
+give each invocation the same `--vtpm` directory. See [tpm2sh] for an example.
 
-## Crates
+## Libraries
 
-- [tpm2-protocol](crates/protocol) reads and writes TPM commands and responses.
-- [tpm2-crypto](crates/crypto) computes Names, digests and HMACs using OpenSSL.
-- [tpm2-device](crates/device) sends commands and manages TPM sessions.
-- [tpm2-policy-language](crates/policy-language) compiles policy expressions.
-- [tpm2-tpmkey](crates/tpmkey) reads and writes ASN.1 TPMKey files.
-- [tpm2-vtpm](crates/vtpm) maps virtual handles to saved TPM contexts.
-- [tpm2sh](crates/sh) implements the command-line interface.
+| Crate                  | Interface                                           |
+| ---------------------- | --------------------------------------------------- |
+| [tpm2-protocol]        | Borrowed wire views and fixed-capacity TPM types    |
+| [tpm2-device]          | Transports, command execution, and sessions         |
+| [tpm2-crypto]          | Names, hashes, HMACs, key derivation, and templates |
+| [tpm2-policy-language] | Policy expressions, command lists, and digests      |
+| [tpm2-tpmkey]          | PEM and DER encodings of ASN.1 TPMKey files         |
+| [tpm2-vtpm]            | Virtual handles for saved object contexts           |
 
-The libraries are available under `MIT OR Apache-2.0`. `tpm2sh` is licensed
-under `GPL-2.0-or-later`. Each crate contains its license files.
+`tpm2-protocol` uses `core` and caller-supplied storage. It can run on targets
+without a heap allocator. The cryptographic operations use OpenSSL.
 
 ## Build and test
 
-`make` builds the workspace. `make ci` builds with the lockfile, runs the
-protocol wire tests, checks the code with Clippy and checks formatting. It
-requires no TPM. `CI_MSRV=1 make ci` also builds and runs the protocol tests
-with the minimum Rust version specified in `Cargo.toml`. This uses `rustup`.
-On macOS, where `tpm2sh` does not build, `make ci` runs the same checks in a
-Linux container with `container`. Set `CONTAINER` to use another runtime.
-
 ```sh
+make
 make ci
 cargo doc --workspace --no-deps
 ```
 
-To run the hardware tests, select a test device explicitly:
+`make ci` checks README line lengths, builds with `Cargo.lock`, runs the
+protocol wire tests, and checks Clippy and rustfmt. These checks require no
+TPM. On macOS, they run in a Linux container. Set `CONTAINER` to
+select the container runtime. `CI_MSRV=1 make ci` also uses `rustup` to build
+and run the wire tests with the Rust version specified in `Cargo.toml`.
+
+From a clean checkout, `make ci CI_PACKAGE=1` also builds and verifies the
+four release packages below. To check just the Windows builds, run:
+
+```sh
+make ci CI_PACKAGE=1 PLATFORMS='win32-x64 win32-arm64'
+```
+
+Cross-compilation checks the executable architecture and imports, not the
+TPM or TBS service. Run the PowerShell example in [tpm2sh] on Windows to
+exercise the device.
+
+### Linux device tests
+
+Select a dedicated test TPM. The shell selftest can create persistent objects,
+add trusted keys to the kernel keyring, and extend PCR 16 when the register is
+in its reset state. It records changes, rolls them back, and compares the
+result with a snapshot.
 
 ```sh
 CI_SELFTEST=/dev/tpmrm0 make ci
 ```
 
-This enables the `selftest` feature, which is not part of the default build.
-The test runs sequences of shell commands and compares their results with a
-model. It can create persistent objects, add kernel trusted keys and extend
-PCR 16 if the register is in its reset state. It records changes, rolls them
-back after each case and checks the result against a snapshot. Use a TPM on
-which these changes are acceptable.
-
-A failed case reports its seed. To replay a shell case or a protocol test:
+The `selftest` Cargo feature enables the command. To replay a failing case,
+substitute the reported seed and select the original device:
 
 ```sh
-cargo run -p tpm2sh --features selftest -- selftest --seed 0x1234 --cases 1
+cargo run -p tpm2sh --features selftest -- \
+    -d /dev/tpmrm0 selftest --seed 0x1234 --cases 1
+```
+
+To replay the protocol tests:
+
+```sh
 cargo test -p tpm2-protocol --test message --test return_code -- --seed 0x1234
 ```
 
 ## Contributing
 
-Submit changes as [GitHub pull requests][prs] against `main`. Describe the
-problem, the change and how you tested it. Run `make ci` before submitting.
-For changes to device behavior, state which TPM and kernel you used, or note
-that you did not run the hardware tests.
+Send [pull requests][prs] against `main`. Describe the problem, the change,
+and the checks you ran. Run `make ci` before submission. For device changes,
+include the TPM model and kernel version or identify the checks you skipped.
 
-Keep each commit to one logical change. Start the subject with the crate or
-subsystem and use the imperative, for example `device: Check response sizes`.
-Explain the problem and its cause in the commit body. Wrap it at 72 columns
-and sign off each commit with `git commit -s`.
+Keep each commit to one logical change. Start the subject with the subsystem
+and an imperative summary, for example `device: Check response sizes`. Explain
+the cause in the body, wrap it at 72 columns, and sign off with `git commit -s`.
 
-Use `//!` for crate and module documentation and `///` for items. Describe
-what the caller supplies and receives. For fallible operations, use an
-`# Errors` section to describe the failure conditions and link to the relevant
-error variants. Keep Markdown lines within 80 columns.
+Use `//!` for crates and modules and `///` for items. Document inputs, return
+values, and failure conditions. Link error variants from an `# Errors` section.
+Keep Markdown lines within 80 columns.
 
-Use [tpm-protocol@lists.linux.dev][list] for discussion. Send plain text.
-To [subscribe][subscribe] or [unsubscribe][unsubscribe], send an empty message
-to the corresponding address. Submit patches on GitHub, not on the list.
-
-[prs]: https://github.com/puavo-org/tpm2-library/pulls
-[list]: mailto:tpm-protocol@lists.linux.dev
-[subscribe]: mailto:tpm-protocol+subscribe@lists.linux.dev
-[unsubscribe]: mailto:tpm-protocol+unsubscribe@lists.linux.dev
+Send plain-text questions to [tpm-protocol@lists.linux.dev][list]. To
+[subscribe] or [unsubscribe], send an empty message to the corresponding
+address.
 
 ## Releases
 
-All crates share a version. Major releases can break the API or ABI. Minor
+The crates share a version. Major releases may change the API or ABI. Minor
 releases add compatible interfaces. Patch releases contain fixes.
 
-On a clean `main` branch, `scripts/release.sh <next-version>` updates the
-version and manual page, runs CI, commits the changes and signs a Git tag.
-It does not publish the crates. Publish `tpm2-protocol` first, followed by
-`tpm2-crypto` and `tpm2-tpmkey`, then `tpm2-device`, `tpm2-policy-language`
-and `tpm2-vtpm`, and finally `tpm2sh`.
+On a clean `main` branch, run `scripts/release.sh <next-version>`. The script
+updates the version and manual page, runs CI, commits the changes, and signs a
+Git tag. Publish the crates separately in dependency order:
 
-After pushing the commit and the tag, check out the tag and build the `tpm2sh`
-artifacts:
+1. `tpm2-protocol`
+2. `tpm2-crypto` and `tpm2-tpmkey`
+3. `tpm2-device`, `tpm2-policy-language`, and `tpm2-vtpm`
+4. `tpm2sh`
+
+After pushing the commit and tag, check out the tag in a clean tree. Build the
+release artifacts, inspect them in `target/artifacts`, then publish them:
 
 ```sh
 make package
 make publish
 ```
 
-`make package` builds `tpm2sh` from a `git archive` of `HEAD` in a container
-(`docker` on Linux, `container` on macOS) and writes self-contained
-`linux-arm64` and `linux-x64` AppImages to `target/artifacts` with SHA-256 and
-commit sidecars. Building the `linux-arm64` image on an x86-64 host requires
-QEMU user-mode emulation. `make publish` requires `gh` and `jq`. It verifies
-the sidecars and the signed tag, uploads the artifacts to a draft GitHub
-release and then publishes it. Set `GH_REPO=OWNER/REPO` to publish to a fork.
+`make package` builds these files from a Git archive of `HEAD`:
 
-The `darwin-arm64` and `win32-x64` targets are not built by default, because
-`tpm2sh` does not yet run on macOS or Windows. To select them, set
-`PLATFORMS` for both `make package` and `make publish`:
+| System  | x64                         | ARM64                         |
+| ------- | --------------------------- | ----------------------------- |
+| Linux   | `tpm2sh-linux-x64.AppImage` | `tpm2sh-linux-arm64.AppImage` |
+| Windows | `tpm2sh-win32-x64.zip`      | `tpm2sh-win32-arm64.zip`      |
+
+Each package has a `.sha256` checksum and a `.commit` file containing the
+source commit ID. `PLATFORMS` selects a space-separated subset for packaging
+and publishing. For example, `make package PLATFORMS=win32-arm64` builds only
+the Windows ARM64 ZIP. The experimental `darwin-arm64` target is opt-in.
+
+Linux packages use Docker on Linux and `container` on macOS. Building for a
+foreign architecture requires emulation. The build runs `tpm2sh --version`
+from each AppImage or its extracted contents.
+
+Windows packages use Zig, `cargo-zigbuild`, Clippy, LLVM (`llvm-readobj`),
+Make, Perl, `curl`, `tar`, `shasum`, `zip`, and `unzip` on the build host.
+Install the Rust targets and cross-build driver with:
 
 ```sh
-make package PLATFORMS="darwin-arm64 win32-x64"
+rustup target add x86_64-pc-windows-gnu aarch64-pc-windows-gnullvm
+cargo install --locked cargo-zigbuild --version 0.23.0
 ```
+
+The build checks the OpenSSL source archive against a pinned SHA-256 digest
+and links OpenSSL statically. Each ZIP contains the executable, manual,
+README, and licenses. No separate OpenSSL installation is needed on Windows.
+
+`make publish` requires `gh`, `jq`, and a signed version tag at `HEAD`. It
+builds missing packages, reuses complete packages, and rejects incomplete
+packages, wrong commit IDs, or incorrect checksums. Run `make package` to
+replace stale files. `make publish` checks the remote tag and the draft
+release assets before publishing. Set `GH_REPO=OWNER/REPO` to select a fork.
+
+## License
+
+The libraries use `MIT OR Apache-2.0`. `tpm2sh` uses `GPL-2.0-or-later`.
+Each crate includes the applicable license files.
+
+[tpm2-protocol]: crates/protocol
+[tpm2-device]: crates/device
+[tpm2-crypto]: crates/crypto
+[tpm2-policy-language]: crates/policy-language
+[tpm2-tpmkey]: crates/tpmkey
+[tpm2-vtpm]: crates/vtpm
+[tpm2sh]: crates/sh
+[tpm2sh(1)]: man/man1/tpm2sh.1
+[prs]: https://github.com/puavo-org/tpm2-library/pulls
+[releases]: https://github.com/puavo-org/tpm2-library/releases
+[list]: mailto:tpm-protocol@lists.linux.dev
+[subscribe]: mailto:tpm-protocol+subscribe@lists.linux.dev
+[unsubscribe]: mailto:tpm-protocol+unsubscribe@lists.linux.dev
