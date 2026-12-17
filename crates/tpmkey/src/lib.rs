@@ -530,16 +530,18 @@ impl TpmKeyFile {
 
         tpm_validate_secret(kind, &secret)?;
 
-        let mut policy = Vec::new();
-        for command in asn1.policy.unwrap_or_default() {
-            policy.push(TpmKeyPolicyCommand::try_from(&command)?);
-        }
+        let policy = asn1
+            .policy
+            .unwrap_or_default()
+            .iter()
+            .map(TpmKeyPolicyCommand::try_from)
+            .collect::<Result<_, _>>()?;
 
         let auth_policy = asn1
             .auth_policy
             .map(|branches| {
                 branches
-                    .iter()
+                    .into_iter()
                     .map(TpmKeyAuthPolicy::try_from)
                     .collect::<Result<Vec<_>, _>>()
             })
@@ -564,17 +566,17 @@ impl TpmKeyFile {
     }
 }
 
-impl TryFrom<&TpmAuthPolicyAsn1> for TpmKeyAuthPolicy {
+impl TryFrom<TpmAuthPolicyAsn1> for TpmKeyAuthPolicy {
     type Error = TpmKeyError;
 
-    fn try_from(val: &TpmAuthPolicyAsn1) -> Result<Self, Self::Error> {
+    fn try_from(val: TpmAuthPolicyAsn1) -> Result<Self, Self::Error> {
         let cmds = val
             .policy
             .iter()
             .map(TpmKeyPolicyCommand::try_from)
             .collect::<Result<Vec<_>, _>>()?;
 
-        Ok(TpmKeyAuthPolicy::new(val.name.clone(), cmds))
+        Ok(TpmKeyAuthPolicy::new(val.name, cmds))
     }
 }
 
