@@ -487,33 +487,44 @@ impl<'a> VtpmCache<'a> {
         Ok(final_chain)
     }
 
-    /// Removes a context from the cache and performs necessary cleanup.
+    /// Removes a cached object and its descendants in breadth-first order.
     ///
     /// # Errors
     ///
     /// Returns [`Io`](crate::VtpmError::Io) when removing a cache file fails.
-    /// Returns [`Marshal`](crate::VtpmError::Marshal) when serializing parent
-    /// keys during subtree removal fails.
+    /// Returns [`VtpmError::Crypto`] if computing a parent Name fails.
     pub fn remove(&mut self, handle: TpmHandle) -> Result<Vec<TpmHandle>, VtpmError> {
-        let virtual_handle = handle.value();
-        let mut deleted_handles = Vec::new();
-
-        let Some(key) = self.contexts.get(&virtual_handle) else {
-            return Ok(deleted_handles);
-        };
-
-        key.delete(self.cache_dir())?;
-
-        if let Some(key) = self.contexts.remove(&virtual_handle) {
-            deleted_handles.push(handle);
-            self.dirty.remove(&virtual_handle);
-            self.unpublish_name(virtual_handle);
-
-            let deleted_children = self.remove_subtree(&key.public)?;
-            deleted_handles.extend(deleted_children.into_iter().map(TpmUint32::new));
+        if !self.contexts.contains_key(&handle.value()) {
+            return Ok(Vec::new());
         }
 
-        Ok(deleted_handles)
+        let mut children = HashMap::<Tpm2bName, Vec<TpmHandle>>::new();
+        for (child, key) in self.key_iter() {
+            if child != handle && key.parent.object_type != TpmAlgId::Null {
+                children
+                    .entry(tpm_make_name(&key.parent)?)
+                    .or_default()
+                    .push(child);
+            }
+        }
+
+        // Use the Name to find candidates and compare public areas before deletion.
+        let mut handles = vec![handle];
+        let mut index = 0;
+        while let Some(&next) = handles.get(index) {
+            let key = &self.contexts[&next.value()];
+            if let Some(candidates) = children.get_mut(&self.names[&next.value()]) {
+                handles.extend(candidates.extract_if(.., |child| {
+                    self.contexts[&child.value()].parent == key.public
+                }));
+            }
+            key.delete(self.cache_dir())?;
+            self.contexts.remove(&next.value());
+            self.dirty.remove(&next.value());
+            self.unpublish_name(next.value());
+            index += 1;
+        }
+        Ok(handles)
     }
 
     /// Flushes all dirty contexts to disk.
@@ -719,51 +730,6 @@ impl<'a> VtpmCache<'a> {
             self.dirty.pop_first();
         }
         Ok(())
-    }
-
-    fn remove_subtree(&mut self, first_public: &TpmtPublic) -> Result<Vec<u32>, VtpmError> {
-        let mut parent_to_children: HashMap<Vec<u8>, Vec<(u32, TpmtPublic)>> = HashMap::new();
-        for (virtual_handle, key) in self.key_iter() {
-            let mut buf = vec![0u8; key.parent.len()];
-            let mut writer = TpmWriter::new(&mut buf);
-            key.parent
-                .marshal(&mut writer)
-                .map_err(VtpmError::Marshal)?;
-            let parent_key_bytes = buf;
-
-            parent_to_children
-                .entry(parent_key_bytes)
-                .or_default()
-                .push((virtual_handle.value(), key.public.clone()));
-        }
-
-        let mut ancestor_list = VecDeque::new();
-        ancestor_list.push_back(first_public.clone());
-        let mut deleted_children = Vec::new();
-
-        while let Some(parent_public) = ancestor_list.pop_front() {
-            let mut buf = vec![0u8; parent_public.len()];
-            let mut writer = TpmWriter::new(&mut buf);
-            parent_public
-                .marshal(&mut writer)
-                .map_err(VtpmError::Marshal)?;
-            let parent_key_bytes = buf;
-
-            if let Some(children_to_process) = parent_to_children.get(&parent_key_bytes) {
-                for (child_virtual_handle, child_public) in children_to_process.clone() {
-                    if let Some(context) = self.contexts.get(&child_virtual_handle) {
-                        context.delete(self.cache_dir())?;
-                        if self.contexts.remove(&child_virtual_handle).is_some() {
-                            self.unpublish_name(child_virtual_handle);
-                            self.dirty.remove(&child_virtual_handle);
-                            deleted_children.push(child_virtual_handle);
-                            ancestor_list.push_back(child_public);
-                        }
-                    }
-                }
-            }
-        }
-        Ok(deleted_children)
     }
 }
 
