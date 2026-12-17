@@ -32,7 +32,18 @@ commit=$(git rev-parse "$ref^{commit}")
 [[ $commit == "$(git rev-parse HEAD)" ]] || die "Check out tag $version first."
 
 source scripts/platforms.sh
-[[ -d target/artifacts ]] || die 'Run make package first.'
+# Preserve already inspected packages and draft assets when resuming an upload.
+missing_platforms=()
+for i in "${!platforms[@]}"; do
+	path=target/artifacts/${artifacts[i]}
+	if [[ ! -e $path && ! -L $path && ! -e $path.commit && ! -L $path.commit &&
+		! -e $path.sha256 && ! -L $path.sha256 ]]; then
+		missing_platforms+=("${platforms[i]}")
+	fi
+done
+if ((${#missing_platforms[@]})); then
+	PLATFORMS="${missing_platforms[*]}" ./scripts/package.sh
+fi
 work=$(mktemp -d "$PWD/target/publish.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 assets=()

@@ -35,7 +35,7 @@ export CARGO CARGO_ZIGBUILD ZIG CONTAINER PLATFORMS
 package: ## Build Linux and Windows x64 and ARM64 artifacts from HEAD
 	./scripts/package.sh
 
-publish: ## Publish verified artifacts to GitHub (GH_REPO=OWNER/REPO)
+publish: ## Build missing packages and publish verified artifacts to GitHub
 	GH="$(GH)" ./scripts/publish.sh "$$VERSION"
 
 update: ## Update Cargo.lock
