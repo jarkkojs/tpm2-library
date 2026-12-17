@@ -2,26 +2,11 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use crate::TpmKeyError;
 use rasn::{
     AsnType, Decode, Decoder, Encode, Encoder,
     prelude::ObjectIdentifier,
     types::{OctetString, Utf8String},
 };
-use tpm2_protocol::{TpmMarshal, TpmWriter, constant::TPM_MAX_COMMAND_SIZE};
-
-pub(crate) fn tpm_marshal_array(objs: &[&dyn TpmMarshal]) -> Result<Vec<u8>, TpmKeyError> {
-    let mut buf = vec![0u8; TPM_MAX_COMMAND_SIZE];
-    let len = {
-        let mut writer = TpmWriter::new(&mut buf);
-        for obj in objs {
-            obj.marshal(&mut writer).map_err(TpmKeyError::Marshal)?;
-        }
-        writer.len()
-    };
-    buf.truncate(len);
-    Ok(buf)
-}
 
 /// A single policy command step, directly compatible with ASN.1.
 #[derive(AsnType, Decode, Encode, Clone, Debug, Eq, PartialEq)]

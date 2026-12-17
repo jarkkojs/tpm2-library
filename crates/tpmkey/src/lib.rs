@@ -34,7 +34,7 @@ mod policy;
 pub use error::*;
 pub use policy::*;
 
-use crate::asn1::{TpmAuthPolicyAsn1, TpmKeyAsn1, TpmKeyCommandAsn1, tpm_marshal_array};
+use crate::asn1::{TpmAuthPolicyAsn1, TpmKeyAsn1, TpmKeyCommandAsn1};
 use pem::{EncodeConfig, LineEnding, Pem};
 use rasn::types::{OctetString, Utf8String};
 
@@ -58,7 +58,7 @@ use std::convert::TryFrom;
 use tpm2_protocol::{
     TpmMarshal, TpmSized, TpmWriter,
     basic::{Tpm2b, TpmHandle, TpmUint32},
-    constant::{MAX_PRIVATE_SIZE, MAX_RSA_KEY_BYTES},
+    constant::{MAX_PRIVATE_SIZE, MAX_RSA_KEY_BYTES, TPM_MAX_COMMAND_SIZE},
     data::{Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, Tpm2bPublicWire, TpmAlgId},
 };
 
@@ -136,6 +136,15 @@ impl Default for TpmKeyFile {
 }
 
 impl TpmKeyFile {
+    fn marshal_field<T: TpmMarshal + TpmSized>(obj: &T) -> Result<Vec<u8>, TpmKeyError> {
+        let mut buf = vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)];
+        let mut writer = TpmWriter::new(&mut buf);
+        obj.marshal(&mut writer).map_err(TpmKeyError::Marshal)?;
+        let len = writer.len();
+        buf.truncate(len);
+        Ok(buf)
+    }
+
     /// Creates an empty file with the loadable key type and parent handle zero.
     #[must_use]
     pub fn new() -> Self {
@@ -148,8 +157,8 @@ impl TpmKeyFile {
             auth_policy: None,
             description: None,
             public_alg: public.inner.object_type,
-            public: tpm_marshal_array(&[&public]).unwrap_or_default(),
-            private: tpm_marshal_array(&[&Tpm2bPrivate::default()]).unwrap_or_default(),
+            public: Self::marshal_field(&public).unwrap_or_default(),
+            private: Self::marshal_field(&Tpm2bPrivate::default()).unwrap_or_default(),
             parent: TpmHandle::from(0),
             rsa_parent: false,
         }
@@ -167,14 +176,14 @@ impl TpmKeyFile {
     #[allow(clippy::needless_pass_by_value)]
     pub fn with_public(mut self, public: Tpm2bPublic) -> Self {
         self.public_alg = public.inner.object_type;
-        self.public = tpm_marshal_array(&[&public]).unwrap_or_default();
+        self.public = Self::marshal_field(&public).unwrap_or_default();
         self
     }
 
     /// Marshals the private area for storage in the file.
     #[must_use]
     pub fn with_private(mut self, private: Tpm2bPrivate) -> Self {
-        self.private = tpm_marshal_array(&[&private]).unwrap_or_default();
+        self.private = Self::marshal_field(&private).unwrap_or_default();
         self
     }
 
@@ -223,14 +232,7 @@ impl TpmKeyFile {
     /// as required by section 3.1.4 of the TPMKEY draft.
     #[must_use]
     pub fn with_secret(mut self, secret: &Tpm2bEncryptedSecret) -> Self {
-        let mut buf = vec![0_u8; TpmSized::len(secret)];
-        let len = {
-            let mut writer = TpmWriter::new(&mut buf);
-            TpmMarshal::marshal(secret, &mut writer).ok();
-            writer.len()
-        };
-        buf.truncate(len);
-        self.secret = buf;
+        self.secret = Self::marshal_field(secret).unwrap_or_default();
         self
     }
 
