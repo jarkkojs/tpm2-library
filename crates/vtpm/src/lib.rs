@@ -16,7 +16,7 @@ mod policy;
 pub use policy::*;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry},
     fs::{self, File},
     io::{self, Write},
     mem::size_of,
@@ -300,7 +300,7 @@ pub struct VtpmCache<'a> {
     names: HashMap<u32, Tpm2bName>,
 
     /// Set of virtual handles, which must be persisted.
-    dirty: HashSet<u32>,
+    dirty: BTreeSet<u32>,
 
     /// Cache root directory.
     cache_dir: &'a Path,
@@ -338,7 +338,7 @@ impl<'a> VtpmCache<'a> {
             contexts: HashMap::new(),
             names: HashMap::new(),
             handles,
-            dirty: HashSet::new(),
+            dirty: BTreeSet::new(),
             cache_dir,
             next_virtual_handle: TRANSIENT_START,
         };
@@ -710,21 +710,14 @@ impl<'a> VtpmCache<'a> {
     }
 
     fn save(&mut self) -> Result<(), VtpmError> {
-        let virtual_handles_to_save: Vec<u32> = self.dirty.iter().copied().collect();
-
-        for virtual_handle in virtual_handles_to_save {
-            match self.contexts.get(&virtual_handle) {
-                Some(context) => {
-                    let path = self.cache_dir().join(format!("{virtual_handle:08x}.bin"));
-                    context.save(&path)?;
-                    self.dirty.remove(&virtual_handle);
-                }
-                None => {
-                    self.dirty.remove(&virtual_handle);
-                }
+        while let Some(&handle) = self.dirty.first() {
+            if let Some(context) = self.contexts.get(&handle) {
+                let path = self.cache_dir().join(format!("{handle:08x}.bin"));
+                context.save(&path)?;
             }
+            // Leave failed and unvisited entries dirty for the next flush.
+            self.dirty.pop_first();
         }
-
         Ok(())
     }
 
