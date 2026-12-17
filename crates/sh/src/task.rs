@@ -19,7 +19,7 @@ use tpm2_device::{
 };
 use tpm2_protocol::{
     TpmUnmarshal, TpmWriter,
-    basic::{TpmHandle, TpmInt32, TpmUint32},
+    basic::{TpmHandle, TpmInt32},
     constant::TPM_MAX_COMMAND_SIZE,
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bNonce,
@@ -64,12 +64,10 @@ pub struct TaskState<'a> {
     names: HashMap<TpmHandle, Tpm2bName>,
     /// Temporary policy sessions indexed by their virtual handle.
     pub sessions: HashMap<TpmHandle, TpmPolicySession>,
-    /// Loaded virtual handles. Handles contained are a subset of
-    /// `phys_handles`.
-    pub virt_handles: HashMap<u32, TpmHandle>,
-    /// Tracked physical handles. Handles contained are a superset of
-    /// `virt_handles`.
-    pub phys_handles: HashSet<TpmHandle>,
+    /// Maps cached handles to loaded objects in `phys_handles`.
+    virt_handles: HashMap<TpmHandle, TpmHandle>,
+    /// Transient objects to flush when the task ends.
+    phys_handles: HashSet<TpmHandle>,
     /// Authentication values indexed by handle.
     pub auth_map: HashMap<TpmHandle, Auth>,
 }
@@ -136,11 +134,10 @@ impl<'a> TaskState<'a> {
     ///
     /// Returns an error if the handle is already being tracked.
     pub fn track(&mut self, device: &mut TpmDevice, phys_handle: TpmHandle) -> Result<()> {
-        if self.phys_handles.contains(&phys_handle) {
+        if !self.phys_handles.insert(phys_handle) {
             let _ = device.flush_context(phys_handle);
             return Err(anyhow!("handle already tracked: {phys_handle}"));
         }
-        self.phys_handles.insert(phys_handle);
         Ok(())
     }
 
@@ -327,14 +324,12 @@ impl<'a> TaskState<'a> {
         device: &mut TpmDevice,
         target: TpmHandle,
     ) -> Result<TpmHandle> {
-        let target_vhandle = target.value();
-
-        if let Some(&phandle) = self.virt_handles.get(&target_vhandle) {
+        if let Some(&phandle) = self.virt_handles.get(&target) {
             return Ok(phandle);
         }
 
-        if handle_type(target_vhandle) == Some(TpmHt::Persistent) {
-            return Ok(TpmUint32::new(target_vhandle));
+        if handle_type(target.value()) == Some(TpmHt::Persistent) {
+            return Ok(target);
         }
 
         let Some(cache) = &self.cache else {
@@ -342,17 +337,17 @@ impl<'a> TaskState<'a> {
         };
 
         let key = cache
-            .find_by_handle(TpmUint32::new(target_vhandle))
-            .ok_or_else(|| anyhow!("handle not found: {target_vhandle:08x}"))?;
+            .find_by_handle(target)
+            .ok_or_else(|| anyhow!("handle not found: {target:08x}"))?;
         let loaded_phandle = device
             .load_context(key.context().clone())
             .map_err(device_err)?;
         self.track(device, loaded_phandle)?;
-        self.virt_handles.insert(target_vhandle, loaded_phandle);
+        self.virt_handles.insert(target, loaded_phandle);
         Ok(loaded_phandle)
     }
 
-    /// Loads a TPM context from a `Tpm2bName`, recursively loading its ancestors first
+    /// Loads an object by its TPM Name.
     ///
     /// Without a vTPM cache, the name is looked up from the persistent and
     /// transient handles of the TPM.
@@ -367,8 +362,7 @@ impl<'a> TaskState<'a> {
     ) -> Result<TpmHandle> {
         if let Some(cache) = &self.cache {
             if let Some(key) = cache.find_by_name(name) {
-                let vhandle = key.handle().value();
-                return self.load_key_by_handle(device, TpmUint32::new(vhandle));
+                return self.load_key_by_handle(device, key.handle());
             }
         } else {
             for class in [TpmHt::Persistent, TpmHt::Transient] {
@@ -631,8 +625,7 @@ impl<'a> TaskState<'a> {
         }
     }
 
-    /// Fetches policy details (policy blob, name algorithm, and empty auth
-    /// status) for a handle.
+    /// Loads an object and retrieves its policy and Name algorithm.
     ///
     /// This loads the context associated with the handle first.
     ///
@@ -654,10 +647,9 @@ impl<'a> TaskState<'a> {
         if let Some(cache) = &self.cache
             && handle_type(handle.value()) == Some(TpmHt::Transient)
         {
-            let vhandle = handle.value();
             let key = cache
-                .find_by_handle(TpmUint32::new(vhandle))
-                .ok_or_else(|| anyhow!("handle not found: {vhandle:08x}"))?;
+                .find_by_handle(handle)
+                .ok_or_else(|| anyhow!("handle not found: {handle:08x}"))?;
             if hmac {
                 self.names.insert(phys_handle, tpm_make_name(key.public())?);
             }
@@ -739,11 +731,10 @@ impl<'a> TaskState<'a> {
 
 impl Drop for TaskState<'_> {
     fn drop(&mut self) {
-        if let Some(device_rc) = self.device.clone()
+        if let Some(device_rc) = &self.device
             && let Ok(mut dev) = device_rc.try_borrow_mut()
         {
-            let handles_to_flush: Vec<TpmHandle> = self.phys_handles.drain().collect();
-            for handle in handles_to_flush {
+            for handle in self.phys_handles.drain() {
                 if let Err(err) = dev.flush_context(handle) {
                     log::error!("{handle}: {err}");
                 }
@@ -758,9 +749,6 @@ impl Drop for TaskState<'_> {
                     log::error!("{:08x}: {e}", session.handle());
                 }
             }
-        }
-        if let Some(cache) = &mut self.cache {
-            cache.teardown();
         }
     }
 }
