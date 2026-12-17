@@ -11,7 +11,8 @@ cargo install tpm2sh
 ```
 
 To install the manual page as well, run `make install` at the root of the
-repository. See [tpm2sh(1)](tpm2sh.1) for the command forms and options.
+repository. See [tpm2sh(1)](../../man/man1/tpm2sh.1) for the command forms
+and options.
 
 ## Seal and unseal data
 

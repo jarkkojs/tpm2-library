@@ -28,7 +28,7 @@ version_parts() {
 release_files=(
 	Cargo.toml
 	Cargo.lock
-	crates/sh/tpm2sh.1
+	man/man1/tpm2sh.1
 )
 
 committed=0
@@ -116,7 +116,7 @@ PY
 grep -q "^version = \"$next_ver\"" Cargo.toml \
 	|| die "failed to update version in Cargo.toml"
 
-man_page="crates/sh/tpm2sh.1"
+man_page="man/man1/tpm2sh.1"
 [[ -f "$man_page" ]] || die "missing man page: $man_page"
 date="$(date +%Y-%m-%d)"
 sed -i -E "s/^\.TH[[:space:]]+TPM2SH[[:space:]]+1[[:space:]]+\"[^\"]*\"[[:space:]]+\"tpm2sh [^\"]*\"/.TH TPM2SH 1 \"$date\" \"tpm2sh $next_ver\"/" \

@@ -41,7 +41,7 @@ install: ## Install tpm2sh and its manual page
 	$(CARGO) build --release -p tpm2sh
 	$(INSTALL) -d "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(MANDIR)/man1"
 	$(INSTALL) -m 755 target/release/tpm2sh "$(DESTDIR)$(BINDIR)/tpm2sh"
-	$(INSTALL) -m 644 crates/sh/tpm2sh.1 "$(DESTDIR)$(MANDIR)/man1/tpm2sh.1"
+	$(INSTALL) -m 644 man/man1/tpm2sh.1 "$(DESTDIR)$(MANDIR)/man1/tpm2sh.1"
 
 uninstall: ## Remove tpm2sh and its manual page
 	$(RM) "$(DESTDIR)$(BINDIR)/tpm2sh"

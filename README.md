@@ -10,7 +10,7 @@ files and saved contexts.
 
 Building `tpm2sh` requires Rust 1.95 or later and the OpenSSL development
 files. On Linux, `pkg-config` locates OpenSSL. To install the executable and
-[tpm2sh(1)](crates/sh/tpm2sh.1) under `$HOME/.local`:
+[tpm2sh(1)](man/man1/tpm2sh.1) under `$HOME/.local`:
 
 ```sh
 make install PREFIX="$HOME/.local"

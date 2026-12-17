@@ -59,7 +59,7 @@ package_mac() {
 	(cd "$src" && OPENSSL_STATIC=0 OPENSSL_DIR="$OPENSSL_DIR" \
 		"$CARGO" build --locked --release -p tpm2sh --target-dir "$work/mac")
 	cp "$work/mac/release/tpm2sh" "$bundle/"
-	cp "$src/README.md" "$src/crates/sh/LICENSE" "$src/crates/sh/tpm2sh.1" \
+	cp "$src/README.md" "$src/crates/sh/LICENSE" "$src/man/man1/tpm2sh.1" \
 		"$src"/crates/protocol/LICENSE-{Apache-2.0,MIT} "$bundle/"
 	cp "$OPENSSL_DIR/LICENSE.txt" "$bundle/LICENSE-OpenSSL.txt"
 	for lib in libcrypto.3.dylib libssl.3.dylib; do
