@@ -39,6 +39,16 @@ macro_rules! tpm_enum {
         }
 
         impl $name {
+            /// All values defined for this enumeration.
+            pub const ALL: &'static [Self] = &[$(Self::$variant),*];
+
+            /// Returns the symbolic name from the TPM specification.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $display),*
+                }
+            }
             /// Returns the numeric value assigned by the TPM specification.
             #[must_use]
             pub const fn value(self) -> $repr {
@@ -48,10 +58,7 @@ macro_rules! tpm_enum {
 
         impl core::fmt::Display for $name {
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                let s = match self {
-                    $(Self::$variant => $display),*
-                };
-                write!(f, "{}", s)
+                f.write_str(self.as_str())
             }
         }
 
