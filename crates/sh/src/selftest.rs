@@ -24,7 +24,7 @@ mod model;
 mod rollback;
 
 use self::{
-    model::{Case, KernelCaps, Run, memory_rows},
+    model::{Case, KernelCaps, Run, handle_rows},
     rollback::{Journal, Snapshot},
 };
 use crate::{TEARDOWN, cli::TopLevel, error::device_err, run_task, task::Auth};
@@ -257,7 +257,7 @@ impl Selftest {
         )?;
 
         let start = Snapshot::take(device)?;
-        let physical = memory_rows(&shell.command(&["memory"])?);
+        let physical = handle_rows(&shell.command(&["read"])?);
         let kernel = KernelCaps::probe(&mut shell, journal, dir, &parent, out)?;
         journal.rollback_case(device, auth, &start)?;
 

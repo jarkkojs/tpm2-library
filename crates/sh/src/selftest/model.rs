@@ -113,7 +113,7 @@ pub(super) struct Run {
     pub(super) physical: Vec<Row>,
 }
 
-/// A persistent or transient object listed by `memory`.
+/// A persistent or transient object listed by `read`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Row {
     handle: String,
@@ -121,8 +121,8 @@ pub(super) struct Row {
     details: String,
 }
 
-/// Parses the persistent and transient objects from a `memory` listing.
-pub(super) fn memory_rows(output: &str) -> Vec<Row> {
+/// Parses the persistent and transient objects from a `read` listing.
+pub(super) fn handle_rows(output: &str) -> Vec<Row> {
     let mut rows: Vec<Row> = output
         .lines()
         .filter_map(|line| {
@@ -310,7 +310,7 @@ impl<'a> Case<'a> {
             .fetch_tpm_property(TpmPt::HrTransientAvail)
             .map_err(crate::error::device_err)?;
         self.slots = usize::try_from(slots)?;
-        self.baseline = memory_rows(&self.shell.command(&["memory"])?);
+        self.baseline = handle_rows(&self.shell.command(&["read"])?);
         self.check()?;
 
         for _ in 0..steps {
@@ -596,11 +596,11 @@ impl<'a> Case<'a> {
     }
 
     fn check(&mut self) -> Result<()> {
-        self.check_memory()?;
+        self.check_handles()?;
         self.check_secrets()
     }
 
-    fn check_memory(&mut self) -> Result<()> {
+    fn check_handles(&mut self) -> Result<()> {
         let mut expected = self.baseline.clone();
         for (handle, secret) in self.loaded.iter().flatten() {
             let details = if self.shell.cache.is_some() {
@@ -620,17 +620,17 @@ impl<'a> Case<'a> {
         }
         expected.sort();
 
-        let rows = memory_rows(&self.shell.command(&["memory"])?);
+        let rows = handle_rows(&self.shell.command(&["read"])?);
         ensure!(
             rows == expected,
-            "memory listed {rows:?}, expected {expected:?}"
+            "read listed {rows:?}, expected {expected:?}"
         );
 
         if self.shell.cache.is_some() {
-            let physical = memory_rows(&self.shell.command(&["memory", "--no-cache"])?);
+            let physical = handle_rows(&self.shell.command(&["read", "--no-cache"])?);
             ensure!(
                 physical == self.run.physical,
-                "memory --no-cache listed {physical:?}, expected {:?}",
+                "read --no-cache listed {physical:?}, expected {:?}",
                 self.run.physical
             );
         }

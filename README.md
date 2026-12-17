@@ -31,7 +31,7 @@ This prints `TPM_RC_FAILURE`. To list the algorithms and objects on the TPM:
 
 ```sh
 tpm2sh algorithm
-tpm2sh memory
+tpm2sh read
 ```
 
 Both commands use `/dev/tpmrm0` by default. The Linux resource manager flushes

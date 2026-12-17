@@ -24,7 +24,7 @@ use tpm2_vtpm::VtpmPolicyCommand;
 
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[strum(serialize_all = "kebab-case")]
-enum MemoryHandleType {
+enum HandleClass {
     Transient,
     Persistent,
     Session,
@@ -32,29 +32,29 @@ enum MemoryHandleType {
 }
 
 #[derive(Tabled)]
-struct MemoryRow {
+struct HandleRow {
     #[tabled(rename = "HANDLE")]
     handle: String,
     #[tabled(rename = "CLASS")]
-    class: String,
+    class: HandleClass,
     #[tabled(rename = "DETAILS")]
     details: String,
 }
 
-/// List objects or inspect a handle.
+/// List handles, inspect an object, or read an NV index.
 #[derive(FromArgs, Debug)]
-#[argh(subcommand, name = "memory", help_triggers("-h", "--help", "help"))]
-pub struct Memory {
-    /// object handle (eight hexadecimal digits)
+#[argh(subcommand, name = "read", help_triggers("-h", "--help", "help"))]
+pub struct Read {
+    /// object handle or NV index (eight hexadecimal digits)
     #[argh(positional)]
     pub handle: Option<crate::handle::Handle>,
 
-    /// do not use cache; show physical handles in transient range
+    /// list physical transient handles instead of cached handles
     #[argh(switch)]
     pub no_cache: bool,
 }
 
-impl Task for Memory {
+impl Task for Read {
     fn run(
         &self,
         session: &mut TaskState,
@@ -67,12 +67,12 @@ impl Task for Memory {
                 .map_err(|_| anyhow!("handle pattern not allowed: {handle}"))?;
             Self::inspect_handle(session, writer, handle_val, &handle.to_string())
         } else {
-            Self::list_all_memory(session, writer, is_tty, self.no_cache)
+            Self::list_handles(session, writer, is_tty, self.no_cache)
         }
     }
 }
 
-impl Memory {
+impl Read {
     fn inspect_handle(
         session: &mut TaskState,
         writer: &mut dyn std::io::Write,
@@ -220,14 +220,14 @@ impl Memory {
         Ok(())
     }
 
-    fn list_all_memory(
+    fn list_handles(
         session: &mut TaskState,
         writer: &mut dyn std::io::Write,
         is_tty: bool,
         no_cache: bool,
     ) -> Result<()> {
         with_device(session.device.clone().as_ref(), |device| {
-            let mut rows: Vec<MemoryRow> = Vec::new();
+            let mut rows: Vec<HandleRow> = Vec::new();
 
             Self::fetch_persistent_rows(device, &mut rows)?;
 
@@ -248,7 +248,7 @@ impl Memory {
         })
     }
 
-    fn fetch_persistent_rows(device: &mut TpmDevice, rows: &mut Vec<MemoryRow>) -> Result<()> {
+    fn fetch_persistent_rows(device: &mut TpmDevice, rows: &mut Vec<HandleRow>) -> Result<()> {
         for handle in device
             .fetch_handles(TpmHt::Persistent)
             .map_err(device_err)?
@@ -263,9 +263,9 @@ impl Memory {
                 "owner"
             };
 
-            rows.push(MemoryRow {
+            rows.push(HandleRow {
                 handle: format!("{handle_val:08x}"),
-                class: MemoryHandleType::Persistent.to_string(),
+                class: HandleClass::Persistent,
                 details: format!("{hierarchy}:{details}"),
             });
         }
@@ -274,16 +274,16 @@ impl Memory {
 
     fn fetch_device_transient_rows(
         device: &mut TpmDevice,
-        rows: &mut Vec<MemoryRow>,
+        rows: &mut Vec<HandleRow>,
     ) -> Result<()> {
         for handle in device.fetch_handles(TpmHt::Transient).map_err(device_err)? {
             let handle_val = handle.value();
             let (public, _) = device.read_public(handle).map_err(device_err)?;
             let details: String = (&public_to_template(&public)?).try_into()?;
 
-            rows.push(MemoryRow {
+            rows.push(HandleRow {
                 handle: format!("{handle_val:08x}"),
-                class: MemoryHandleType::Transient.to_string(),
+                class: HandleClass::Transient,
                 details: details.clone(),
             });
         }
@@ -293,7 +293,7 @@ impl Memory {
     fn fetch_cached_transient_rows(
         session: &mut TaskState,
         device: &mut TpmDevice,
-        rows: &mut Vec<MemoryRow>,
+        rows: &mut Vec<HandleRow>,
     ) -> Result<()> {
         session.refresh_cache(device)?;
 
@@ -326,16 +326,16 @@ impl Memory {
                 |t| String::try_from(&t),
             )?;
 
-            rows.push(MemoryRow {
+            rows.push(HandleRow {
                 handle: format!("{:08x}", key.handle().value()),
-                class: MemoryHandleType::Transient.to_string(),
+                class: HandleClass::Transient,
                 details: format!("{parent_str}:{details}"),
             });
         }
         Ok(())
     }
 
-    fn fetch_session_rows(device: &mut TpmDevice, rows: &mut Vec<MemoryRow>) -> Result<()> {
+    fn fetch_session_rows(device: &mut TpmDevice, rows: &mut Vec<HandleRow>) -> Result<()> {
         for handle in device
             .fetch_handles(TpmHt::LOADED_SESSION)
             .map_err(device_err)?
@@ -348,24 +348,24 @@ impl Memory {
                 "policy"
             };
 
-            rows.push(MemoryRow {
+            rows.push(HandleRow {
                 handle: format!("{handle_val:08x}"),
-                class: MemoryHandleType::Session.to_string(),
+                class: HandleClass::Session,
                 details: detail.to_string(),
             });
         }
         Ok(())
     }
 
-    fn fetch_saved_session_rows(device: &mut TpmDevice, rows: &mut Vec<MemoryRow>) -> Result<()> {
+    fn fetch_saved_session_rows(device: &mut TpmDevice, rows: &mut Vec<HandleRow>) -> Result<()> {
         for handle in device
             .fetch_handles(TpmHt::SAVED_SESSION)
             .map_err(device_err)?
         {
             let handle_val = handle.value();
-            rows.push(MemoryRow {
+            rows.push(HandleRow {
                 handle: format!("{handle_val:08x}"),
-                class: MemoryHandleType::Session.to_string(),
+                class: HandleClass::Session,
                 details: "saved".to_string(),
             });
         }
@@ -375,14 +375,14 @@ impl Memory {
     fn fetch_nv_rows(
         session: &mut TaskState,
         device: &mut TpmDevice,
-        rows: &mut Vec<MemoryRow>,
+        rows: &mut Vec<HandleRow>,
     ) -> Result<()> {
         for handle in device.fetch_handles(TpmHt::NvIndex).map_err(device_err)? {
             let handle_val = handle.value();
             let details = Self::fetch_nv_details(session, device, handle);
-            rows.push(MemoryRow {
+            rows.push(HandleRow {
                 handle: format!("{handle_val:08x}"),
-                class: MemoryHandleType::NvIndex.to_string(),
+                class: HandleClass::NvIndex,
                 details,
             });
         }
@@ -488,7 +488,7 @@ impl Memory {
             return String::new();
         }
 
-        Memory::fetch_alg_name(&cert_bytes).unwrap_or_default()
+        Self::fetch_alg_name(&cert_bytes).unwrap_or_default()
     }
 
     fn fetch_hash_alg(oid_nid: Nid) -> Result<TpmHash> {
