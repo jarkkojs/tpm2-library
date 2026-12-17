@@ -4,55 +4,59 @@
 
 set -euo pipefail
 
-if [[ ${1:-} != --build ]]; then
-	src=$1
-	out=$2
-	CONTAINER=${CONTAINER:-docker}
-	command -v "$CONTAINER" >/dev/null
-	image=tpm2sh-package-windows:local
-	"$CONTAINER" build --platform linux/amd64 -t "$image" \
-		-f "$src/scripts/Containerfile.package-windows" "$src/scripts"
-	"$CONTAINER" run --rm --platform linux/amd64 --memory 4G \
-		-u "$(id -u):$(id -g)" -v "$src:/src:ro" -v "$out:/out" -w /src \
-		-e HOME=/tmp -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/tmp/target \
-		"$image" bash scripts/package-windows.sh --build
-	exit 0
-fi
+platform=$1
+src=$2
+out=$3
+case $platform in
+	win32-x64) target=x86_64-pc-windows-gnu; config=mingw64; machine=AMD64 ;;
+	win32-arm64) target=aarch64-pc-windows-gnullvm; config=mingwarm64; machine=ARM64 ;;
+	*) echo "Unsupported platform: $platform" >&2; exit 1 ;;
+esac
 
-for tool in cargo x86_64-w64-mingw32-objdump zip; do command -v "$tool" >/dev/null; done
-target=x86_64-pc-windows-gnu
-cargo clippy --locked --target "$target" --workspace --all-targets \
-	--features tpm2sh/selftest
-cargo build --locked --target "$target" --release -p tpm2sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+export CARGO_TARGET_DIR=$work/target
+export CARGO_ZIGBUILD_ZIG_PATH
+CARGO_ZIGBUILD_ZIG_PATH=$(command -v "${ZIG:-zig}")
+arch=${target%%-*}
+cc="$CARGO_ZIGBUILD_ZIG_PATH cc -target $arch-windows-gnu"
+
+# Use the same OpenSSL sources for both MinGW targets. The openssl-src
+# build script does not map aarch64-pc-windows-gnullvm to mingwarm64.
+crate=openssl-src-300.6.1+3.6.3
+sha=46eb8fb9fb3b61ce1c0f8a026c4c1a0714d3a9e138e7fbde78753ce2babc3846
+cd "$work"
+curl -fsSL --retry 3 "https://static.crates.io/crates/openssl-src/$crate.crate" -o openssl.crate
+printf '%s  openssl.crate\n' "$sha" | shasum -a 256 -c -
+tar -xf openssl.crate "$crate/openssl"
+cd "$crate/openssl"
+CC="$cc" AR="$CARGO_ZIGBUILD_ZIG_PATH ar" RANLIB="$CARGO_ZIGBUILD_ZIG_PATH ranlib" \
+	perl Configure "$config" no-shared no-tests no-apps no-module no-dso no-engine \
+	no-makedepend --prefix="$work/install" --libdir=lib
+make -s -j"${JOBS:-4}" build_libs
+make -s install_dev
+
 bundle=$work/tpm2sh
 mkdir "$bundle"
-cp README.md crates/sh/LICENSE crates/protocol/LICENSE-{Apache-2.0,MIT} "$bundle/"
-cp /opt/mingw/LICENSE.txt "$bundle/LICENSE-OpenSSL.txt"
+cp LICENSE.txt "$bundle/LICENSE-OpenSSL.txt"
+cd "$src"
+export OPENSSL_DIR=$work/install OPENSSL_STATIC=1
+zigbuild=${CARGO_ZIGBUILD:-cargo-zigbuild}
+"$zigbuild" clippy --locked --target "$target" --workspace --all-targets --all-features
+"$zigbuild" zigbuild --locked --release --target "$target" -p tpm2sh
 cp "$CARGO_TARGET_DIR/$target/release/tpm2sh.exe" "$bundle/"
+cp crates/sh/LICENSE man/man1/tpm2sh.1 crates/protocol/LICENSE-{Apache-2.0,MIT} "$bundle/"
+sed 's|../../man/man1/tpm2sh\.1|tpm2sh.1|' crates/sh/README.md > "$bundle/README.md"
 
-imports() {
-	x86_64-w64-mingw32-objdump -p "$@" | awk '/DLL Name:/ {print tolower($3)}'
-}
-
-cd "$bundle"
-deps=$(imports tpm2sh.exe)
-for name in ssl crypto; do
-	dll=$(grep -Ex "lib$name-3(-x64)?\.dll" <<< "$deps")
-	cp "/opt/mingw/bin/$dll" .
-done
-deps=$(imports tpm2sh.exe ./*.dll)
-if grep -Fxq zlib1.dll <<< "$deps"; then
-	cp /opt/mingw/bin/zlib1.dll .
-	cp /opt/mingw/LICENSE-zlib.txt .
-fi
-deps=$(imports tpm2sh.exe ./*.dll)
-while IFS= read -r dll; do
-	if [[ -f /opt/mingw/bin/$dll && ! -f $dll ]]; then
-		echo "Unbundled MinGW dependency: $dll" >&2
-		exit 1
-	fi
-done <<< "$deps"
 cd "$work"
-zip -qr /out/tpm2sh-win32-x64.zip tpm2sh
+llvm-readobj --file-headers --coff-imports tpm2sh/tpm2sh.exe > headers
+grep -q "Machine: IMAGE_FILE_MACHINE_$machine " headers
+grep -Fiq 'Name: tbs.dll' headers
+grep -Fq 'Symbol: Tbsip_Submit_Command ' headers
+if grep -Ei 'Name: (lib(ssl|crypto|gcc|winpthread|stdc\+\+)|zlib)' headers; then
+	echo 'Unexpected runtime dependency in tpm2sh.exe' >&2
+	exit 1
+fi
+zip -qr "tpm2sh-$platform.zip" tpm2sh
+unzip -tq "tpm2sh-$platform.zip"
+mv "tpm2sh-$platform.zip" "$out/"

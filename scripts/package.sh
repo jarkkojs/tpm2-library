@@ -23,8 +23,7 @@ case $(uname -s) in
 	Darwin|Linux) ;;
 	*) echo 'Packaging requires macOS or Linux.' >&2; exit 1 ;;
 esac
-# darwin-arm64 and win32-x64 are opt-in until tpm2sh runs on those hosts.
-read -r -a platforms <<< "${PLATFORMS:-linux-arm64 linux-x64}"
+source scripts/platforms.sh
 for platform in "${platforms[@]}"; do
 	case $platform in
 		darwin-arm64)
@@ -34,8 +33,10 @@ for platform in "${platforms[@]}"; do
 				require brew
 				OPENSSL_DIR=$(brew --prefix openssl@3)
 			fi ;;
-		linux-arm64|linux-x64|win32-x64) require "$CONTAINER" ;;
-		*) echo "Unknown platform: $platform" >&2; exit 1 ;;
+		linux-*) require "$CONTAINER" ;;
+		win32-*)
+			for tool in "$CARGO" "${CARGO_ZIGBUILD:-cargo-zigbuild}" "${ZIG:-zig}" \
+				curl make perl llvm-readobj zip unzip; do require "$tool"; done ;;
 	esac
 done
 
@@ -83,19 +84,14 @@ package_mac() {
 	COPYFILE_DISABLE=1 tar -czf "$out/$artifact" -C "$work" tpm2sh
 }
 
-for platform in "${platforms[@]}"; do
+for i in "${!platforms[@]}"; do
+	platform=${platforms[i]}
+	artifact=${artifacts[i]}
 	echo "==> $platform ($commit)"
-	artifact=tpm2sh-$platform
 	case $platform in
-		darwin-arm64)
-			artifact+=.tar.gz
-			package_mac ;;
-		linux-*)
-			artifact+=.AppImage
-			"$src/scripts/package-linux.sh" "$platform" "$src" "$out" ;;
-		win32-x64)
-			artifact+=.zip
-			"$src/scripts/package-windows.sh" "$src" "$out" ;;
+		darwin-arm64) package_mac ;;
+		linux-*) "$src/scripts/package-linux.sh" "$platform" "$src" "$out" ;;
+		win32-*) "$src/scripts/package-windows.sh" "$platform" "$src" "$out" ;;
 	esac
 	(
 		cd "$out"

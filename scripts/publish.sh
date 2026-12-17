@@ -31,20 +31,10 @@ tag=$(git rev-parse "$ref")
 commit=$(git rev-parse "$ref^{commit}")
 [[ $commit == "$(git rev-parse HEAD)" ]] || die "Check out tag $version first."
 
+source scripts/platforms.sh
 [[ -d target/artifacts ]] || die 'Run make package first.'
 work=$(mktemp -d "$PWD/target/publish.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-# darwin-arm64 and win32-x64 are opt-in until tpm2sh runs on those hosts.
-read -r -a platforms <<< "${PLATFORMS:-linux-arm64 linux-x64}"
-artifacts=()
-for platform in "${platforms[@]}"; do
-	case $platform in
-		darwin-arm64) artifacts+=("tpm2sh-$platform.tar.gz") ;;
-		linux-arm64|linux-x64) artifacts+=("tpm2sh-$platform.AppImage") ;;
-		win32-x64) artifacts+=("tpm2sh-$platform.zip") ;;
-		*) die "Unknown platform: $platform" ;;
-	esac
-done
 assets=()
 for file in "${artifacts[@]}"; do
 	for name in "$file" "$file.sha256" "$file.commit"; do

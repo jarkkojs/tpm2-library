@@ -5,6 +5,8 @@ PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 MANDIR ?= $(PREFIX)/share/man
 CARGO ?= cargo
+CARGO_ZIGBUILD ?= cargo-zigbuild
+ZIG ?= zig
 GH ?= gh
 CONTAINER ?= $(if $(filter Darwin,$(shell uname -s)),container,docker)
 PLATFORMS ?=
@@ -28,11 +30,13 @@ ci: ## Run the local CI checks (in a Linux container on macOS)
 clippy: ## Lint with clippy
 	$(CARGO) clippy --workspace --all-targets
 
-package: ## Build tpm2sh release artifacts from HEAD (PLATFORMS selects targets)
-	CARGO="$(CARGO)" CONTAINER="$(CONTAINER)" PLATFORMS="$(PLATFORMS)" ./scripts/package.sh
+export CARGO CARGO_ZIGBUILD ZIG CONTAINER PLATFORMS
+
+package: ## Build Linux and Windows x64 and ARM64 artifacts from HEAD
+	./scripts/package.sh
 
 publish: ## Publish verified artifacts to GitHub (GH_REPO=OWNER/REPO)
-	CARGO="$(CARGO)" GH="$(GH)" PLATFORMS="$(PLATFORMS)" ./scripts/publish.sh "$$VERSION"
+	GH="$(GH)" ./scripts/publish.sh "$$VERSION"
 
 update: ## Update Cargo.lock
 	$(CARGO) update
