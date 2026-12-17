@@ -38,6 +38,8 @@ licenses=$app/usr/share/licenses/tpm2sh
 mkdir -p "$app/usr/bin" "$app/usr/lib" "$licenses"
 install -m 755 "$work/target/release/tpm2sh" "$bin"
 ln -s usr/bin/tpm2sh "$app/AppRun"
+mkdir -p "$app/usr/share/man/man1"
+install -m 644 man/man1/tpm2sh.1 "$app/usr/share/man/man1/"
 needed=$(readelf -d "$bin" | awk '/\(NEEDED\)/ {print $NF}')
 for lib in libcrypto.so.3 libssl.so.3 libgcc_s.so.1; do
 	if ! grep -Fxq "[$lib]" <<<"$needed"; then
