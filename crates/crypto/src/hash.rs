@@ -211,8 +211,9 @@ impl TpmHash {
         data_chunks: &[&[u8]],
         signature: &[u8],
     ) -> Result<(), TpmCryptoError> {
-        let expected = self.hmac(key, data_chunks)?;
-        if expected.len() == signature.len() && memcmp::eq(&expected, signature) {
+        let mut expected = [0; MAX_DIGEST_SIZE];
+        let len = self.hmac_into(key, data_chunks, &mut expected)?;
+        if len == signature.len() && memcmp::eq(&expected[..len], signature) {
             Ok(())
         } else {
             Err(TpmCryptoError::MacMismatch)

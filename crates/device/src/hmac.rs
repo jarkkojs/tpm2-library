@@ -8,8 +8,8 @@ use crate::{
 use tpm2_crypto::{TpmCryptoError, TpmHash};
 use tpm2_protocol::{
     TpmSized, TpmUnmarshal, TpmWriter,
-    constant::{MAX_HANDLES, TPM_MAX_COMMAND_SIZE},
-    data::{Tpm2bAuth, Tpm2bName, TpmAlgId, TpmHt, TpmsAuthCommand},
+    constant::{MAX_DIGEST_SIZE, MAX_HANDLES, TPM_MAX_COMMAND_SIZE},
+    data::{Tpm2bAuth, Tpm2bDigest, Tpm2bName, TpmAlgId, TpmHt, TpmsAuthCommand},
     frame::TpmFrame,
 };
 
@@ -35,7 +35,7 @@ impl TpmHmacSession {
         names: &[Tpm2bName],
         command: &impl TpmFrame,
         hash: TpmHash,
-    ) -> Result<Vec<u8>, TpmDeviceError> {
+    ) -> Result<Tpm2bDigest, TpmDeviceError> {
         let cc = command.cc();
         let mut handles = [0; MAX_HANDLES * size_of::<u32>()];
         let mut handles = TpmWriter::new(&mut handles);
@@ -80,7 +80,7 @@ impl TpmHmacSession {
         command
             .marshal_parameters(&mut writer)
             .map_err(TpmDeviceError::Marshal)?;
-        Ok(hash.digest(&[writer.as_bytes()])?)
+        Ok(hash.digest_tpm2b(&[writer.as_bytes()])?)
     }
 
     pub(super) fn prepare_hmac(
@@ -93,20 +93,22 @@ impl TpmHmacSession {
         let cp_hash = Self::command_hash(names, command, hash)?;
         let nonce = TpmSessionState::generate_nonce(self.hash_alg())?;
         let attributes = self.attributes();
-        let mac = hash.hmac(
+        let mut mac = [0; MAX_DIGEST_SIZE];
+        let len = hash.hmac_into(
             key,
             &[
-                &cp_hash,
+                cp_hash.as_ref(),
                 nonce.as_ref(),
                 self.nonce_tpm().as_ref(),
                 &[attributes.bits()],
             ],
+            &mut mac,
         )?;
         Ok(TpmsAuthCommand {
             session_handle: self.handle(),
             nonce,
             session_attributes: attributes,
-            hmac: Tpm2bAuth::try_from(mac.as_slice()).map_err(TpmDeviceError::Marshal)?,
+            hmac: Tpm2bAuth::try_from(&mac[..len]).map_err(TpmDeviceError::Marshal)?,
         })
     }
 
@@ -118,7 +120,7 @@ impl TpmHmacSession {
         response.check_session(self)?;
         let auth = &response.auth;
         let hash = TpmHash::try_from(self.hash_alg())?;
-        let rp_hash = hash.digest(&[
+        let rp_hash = hash.digest_tpm2b(&[
             &0_u32.to_be_bytes(),
             &response.cc.value().to_be_bytes(),
             response.parameters,
@@ -126,7 +128,7 @@ impl TpmHmacSession {
         hash.hmac_verify(
             key,
             &[
-                &rp_hash,
+                rp_hash.as_ref(),
                 auth.nonce.as_ref(),
                 response.nonce_caller.as_ref(),
                 &[auth.session_attributes.bits()],
