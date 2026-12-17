@@ -3,7 +3,10 @@
 
 use super::{
     common::{compile_expressions, policy_context},
-    load::policy::{check_limits, signed_digest},
+    load::{
+        Load,
+        policy::{KernelPolicy, check_authority, check_limits, signed_digest},
+    },
 };
 use crate::{
     io::write_object,
@@ -29,7 +32,7 @@ use tpm2_protocol::{
     },
     frame::{TpmAuthCommands, TpmCommandValue},
 };
-use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyPolicyCommand};
+use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyFile, TpmKeyPolicyCommand};
 use tpm2_vtpm::VtpmPolicyAuthorizeCommand;
 use zeroize::Zeroizing;
 
@@ -195,6 +198,26 @@ impl ObjectPolicy {
             .iter()
             .position(|cmd| cmd.cc() == TpmCc::PolicyAuthValue)
     }
+}
+
+pub(super) fn approve(args: &[PolicyArg], key: TpmKeyFile, alg: TpmAlgId) -> Result<TpmKeyFile> {
+    let Some(PolicyArg::Signed(first)) = args.first() else {
+        bail!("--approve requires a signed --policy")
+    };
+    let public = Load::parse_public(key.public())?;
+    ensure!(public.name_alg == alg, "object hash mismatch");
+    let prefix = check_authority(&key)?.context("expected a signed policy")?;
+    let authority = &first.authority;
+    ensure!(authority.prefix == prefix, "signer or policyRef mismatch");
+    KernelPolicy::check(&public, &key, Some(&prefix))?;
+    let mut paths = key
+        .auth_policy()
+        .as_ref()
+        .context("missing authPolicy")?
+        .clone();
+    let count = key.policy().len() + paths.iter().map(TpmKeyAuthPolicy::len).sum::<usize>();
+    paths.extend(authority.sign_paths(args, alg, &TpmPolicyContext::offline(24), count)?);
+    Ok(key.with_auth_policy(paths))
 }
 
 impl Authority {

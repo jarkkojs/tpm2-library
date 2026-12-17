@@ -5,6 +5,7 @@
 use crate::{
     cli::Task,
     command::{
+        Load,
         common::{SealedPassword, create_storage_primary, default_symmetric, parent_hierarchy},
         policy::{self, ObjectPolicy, PolicyArg},
     },
@@ -64,6 +65,10 @@ pub struct Seal {
     #[argh(option)]
     policy: Vec<PolicyArg>,
 
+    /// append signed branches to an existing TPMKey offline
+    #[argh(option)]
+    approve: Option<PathBuf>,
+
     /// enable dictionary attack protection
     #[argh(switch)]
     pub lock: bool,
@@ -77,7 +82,21 @@ impl Task for Seal {
             ));
         }
 
+        if self.approve.is_some() {
+            ensure!(
+                self.input.is_none()
+                    && self.data.is_none()
+                    && self.password.is_none()
+                    && self.description.is_none()
+                    && !self.lock,
+                "--approve cannot change sealed data or object attributes"
+            );
+        }
         policy::validate(&self.policy)
+    }
+
+    fn is_local(&self) -> bool {
+        self.approve.is_some()
     }
 
     fn run(
@@ -90,6 +109,17 @@ impl Task for Seal {
             .parent
             .require_value()
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
+        if let Some(path) = &self.approve {
+            let key = Load::read_key(Some(path))?;
+            ensure!(
+                key.kind() == TpmKeyType::SealedData,
+                "--approve requires sealed data"
+            );
+            ensure!(key.parent().value() == parent, "parent mismatch");
+            let key = policy::approve(&self.policy, key, self.hash_algorithm.into())?;
+            return write_key_data(writer, &key, self.output.as_deref());
+        }
+
         with_device(task_state.device.clone().as_ref(), |device| {
             self.create_sealed_object(task_state, writer, device, parent)
         })

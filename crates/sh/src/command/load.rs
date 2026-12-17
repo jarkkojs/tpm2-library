@@ -92,11 +92,7 @@ impl Task for Load {
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        let input_bytes = read_file_input(self.input.as_deref())?;
-        let tpm_key = match TpmKeyFile::from_pem(&input_bytes) {
-            Err(TpmKeyError::Pem(_)) => TpmKeyFile::from_der(&input_bytes)?,
-            result => result?,
-        };
+        let tpm_key = Self::read_key(self.input.as_deref())?;
         let parent = self
             .parent
             .require_value()
@@ -307,7 +303,15 @@ impl Load {
         Ok(())
     }
 
-    fn parse_public(public: &[u8]) -> Result<Tpm2bPublic> {
+    pub(super) fn read_key(input: Option<&std::path::Path>) -> Result<TpmKeyFile> {
+        let bytes = read_file_input(input)?;
+        match TpmKeyFile::from_pem(&bytes) {
+            Err(TpmKeyError::Pem(_)) => Ok(TpmKeyFile::from_der(&bytes)?),
+            result => Ok(result?),
+        }
+    }
+
+    pub(super) fn parse_public(public: &[u8]) -> Result<Tpm2bPublic> {
         let (public, rest) = Tpm2bPublic::unmarshal(public)?;
         if !rest.is_empty() {
             return Err(anyhow!("malformed data"));
