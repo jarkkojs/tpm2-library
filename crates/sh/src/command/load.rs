@@ -32,6 +32,8 @@ use zeroize::Zeroizing;
 pub(super) const KERNEL_BLOBAUTH_HEX_SIZE: usize = 20;
 /// The longest `blobauth` passed verbatim to the kernel.
 pub(super) const KERNEL_BLOBAUTH_MAX_SIZE: usize = 64;
+#[cfg(target_os = "linux")]
+const KERNEL_BLOB_MAX_SIZE: usize = 2048;
 
 /// Load an object from a PEM or DER TPMKey file.
 #[derive(FromArgs, Debug)]
@@ -241,6 +243,10 @@ impl Load {
             .with_parent(parent_handle)
             .with_description(String::new())
             .to_der()?;
+        anyhow::ensure!(
+            der.len() <= KERNEL_BLOB_MAX_SIZE,
+            "kernel TPMKey exceeds {KERNEL_BLOB_MAX_SIZE} bytes"
+        );
         let mut payload = Zeroizing::new(format!("load {}", hex::encode(der)));
         if !blobauth.is_empty() {
             payload.push_str(" blobauth=");
