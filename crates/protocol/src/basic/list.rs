@@ -11,7 +11,6 @@ use core::{
     marker::PhantomData,
     mem::{MaybeUninit, size_of},
     ops::Deref,
-    slice,
 };
 
 const TPML_COUNT_LEN: usize = size_of::<TpmUint32>();
@@ -423,9 +422,7 @@ impl<T: Copy, const CAPACITY: usize> TpmList<T, CAPACITY> {
             });
         }
 
-        for (dest, src) in self.items[self.len..new_len].iter_mut().zip(slice) {
-            dest.write(*src);
-        }
+        self.items[self.len..new_len].write_copy_of_slice(slice);
         self.len = new_len;
         Ok(())
     }
@@ -435,9 +432,8 @@ impl<T: Copy, const CAPACITY: usize> Deref for TpmList<T, CAPACITY> {
     type Target = [T];
 
     fn deref(&self) -> &Self::Target {
-        // SAFETY: The first `self.len` items are initialized by the mutation APIs,
-        // and `MaybeUninit<T>` has the same layout as `T`.
-        unsafe { slice::from_raw_parts(self.items.as_ptr().cast::<T>(), self.len) }
+        // SAFETY: Mutation APIs initialize the prefix before updating `len`.
+        unsafe { self.items[..self.len].assume_init_ref() }
     }
 }
 

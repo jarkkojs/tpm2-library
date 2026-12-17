@@ -12,7 +12,6 @@ use core::{
     hash::{Hash, Hasher},
     mem::{MaybeUninit, size_of},
     ops::Deref,
-    slice,
 };
 
 const TPM2B_SIZE_LEN: usize = size_of::<TpmUint16>();
@@ -299,15 +298,14 @@ impl<const CAPACITY: usize> TpmBuffer<CAPACITY> {
             });
         }
 
-        self.size = u16::try_from(new_len).map_err(|_| TpmError::BufferOverflow {
+        let size = u16::try_from(new_len).map_err(|_| TpmError::BufferOverflow {
             offset: current_len,
             needed: slice.len(),
             available: (u16::MAX as usize).saturating_sub(current_len),
         })?;
 
-        for (dest, src) in self.data[current_len..new_len].iter_mut().zip(slice) {
-            dest.write(*src);
-        }
+        self.data[current_len..new_len].write_copy_of_slice(slice);
+        self.size = size;
         Ok(())
     }
 }
@@ -316,11 +314,8 @@ impl<const CAPACITY: usize> Deref for TpmBuffer<CAPACITY> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
-        let size = self.size as usize;
-
-        // SAFETY: The first `size` bytes are initialized by the mutation APIs,
-        // and `MaybeUninit<u8>` has the same layout as `u8`.
-        unsafe { slice::from_raw_parts(self.data.as_ptr().cast::<u8>(), size) }
+        // SAFETY: Mutation APIs initialize the prefix before updating `size`.
+        unsafe { self.data[..usize::from(self.size)].assume_init_ref() }
     }
 }
 
