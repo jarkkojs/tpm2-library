@@ -44,14 +44,14 @@ pub trait TaskStateProgress {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Auth {
-    Password(Vec<u8>),
+    Password(Tpm2bAuth),
     Hmac(Tpm2bAuth),
     Policy(TpmHandle),
 }
 
 impl Default for Auth {
     fn default() -> Self {
-        Self::Password(Vec::new())
+        Self::Password(Tpm2bAuth::default())
     }
 }
 
@@ -407,7 +407,7 @@ impl<'a> TaskState<'a> {
                 }),
             Some(Auth::Hmac(value)) => self.execute_hmac(device, command, value),
             Some(Auth::Password(password)) => device
-                .transmit_authorized(command, &mut TpmPassword(password))
+                .transmit_authorized(command, &mut TpmPassword(password.as_ref()))
                 .map_err(device_err),
             None => device.transmit(command, &[]).map_err(device_err),
         };

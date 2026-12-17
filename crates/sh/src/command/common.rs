@@ -22,6 +22,7 @@ use tpm2_device::TpmDevice;
 use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
+    constant::MAX_DIGEST_SIZE,
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bName, Tpm2bPublic, Tpm2bSensitiveCreate, TpmAlgId,
         TpmEccCurve, TpmHt, TpmRh, TpmaObject, TpmlPcrSelection, TpmsEccParms, TpmsEccPoint,
@@ -124,7 +125,7 @@ pub fn parse_auth(s: &str) -> Result<(TpmHandle, Auth), String> {
         }
         Auth::Hmac(value)
     } else {
-        Auth::Password(hex::decode(auth_str).map_err(|e| e.to_string())?)
+        Auth::Password(parse_password(Some(auth_str)).map_err(|e| e.to_string())?)
     };
 
     Ok((handle, auth))
@@ -163,15 +164,16 @@ pub fn build_auth_map(auth_entries: &[(TpmHandle, Auth)]) -> Result<HashMap<TpmH
 /// Returns an error when the hex string is malformed or the password is too
 /// long.
 pub fn parse_password(password: Option<&str>) -> Result<Tpm2bAuth> {
-    match password {
-        Some(hex_str) => Tpm2bAuth::try_from(
-            hex::decode(hex_str)
-                .map_err(|_| anyhow!("password is not a valid hex string"))?
-                .as_slice(),
-        )
-        .map_err(|_| anyhow!("capacity exceeded")),
-        None => Ok(Tpm2bAuth::default()),
-    }
+    let Some(hex) = password else {
+        return Ok(Tpm2bAuth::default());
+    };
+    let mut bytes = Zeroizing::new([0; MAX_DIGEST_SIZE]);
+    let value = bytes
+        .get_mut(..hex.len() / 2)
+        .context("capacity exceeded")?;
+    hex::decode_to_slice(hex, &mut *value)
+        .map_err(|_| anyhow!("password is not a valid hex string"))?;
+    Ok(Tpm2bAuth::try_from(&*value)?)
 }
 
 fn parse_auth_attributes(
