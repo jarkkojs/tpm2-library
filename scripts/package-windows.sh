@@ -43,7 +43,12 @@ cd "$src"
 export OPENSSL_DIR=$work/install OPENSSL_STATIC=1
 zigbuild=${CARGO_ZIGBUILD:-cargo-zigbuild}
 "$zigbuild" clippy --locked --target "$target" --workspace --all-targets --all-features
-"$zigbuild" zigbuild --locked --release --target "$target" -p tpm2sh
+if [[ $platform == win32-arm64 ]]; then
+	# Zig does not link the unwinder requested by Rust's gnullvm target implicitly.
+	"$zigbuild" rustc --locked --release --target "$target" -p tpm2sh -- -C link-arg=-lunwind
+else
+	"$zigbuild" zigbuild --locked --release --target "$target" -p tpm2sh
+fi
 cp "$CARGO_TARGET_DIR/$target/release/tpm2sh.exe" "$bundle/"
 cp crates/sh/LICENSE man/man1/tpm2sh.1 crates/protocol/LICENSE-{Apache-2.0,MIT} "$bundle/"
 sed 's|../../man/man1/tpm2sh\.1|tpm2sh.1|' crates/sh/README.md > "$bundle/README.md"
