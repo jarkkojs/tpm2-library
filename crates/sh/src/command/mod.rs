@@ -26,6 +26,7 @@ pub mod seal;
 pub mod sign;
 pub mod unseal;
 mod verify;
+mod wrap;
 
 pub use algorithm::*;
 pub use common::*;

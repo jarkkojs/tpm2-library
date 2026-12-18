@@ -7,6 +7,7 @@ use crate::{
     command::common::{
         Password, build_policy_command_list, default_symmetric, parse_import_attributes,
     },
+    command::wrap::OuterWrap,
     error::device_err,
     io::{read_key_input, write_key_data, write_object},
     task::TaskContext,
@@ -15,21 +16,16 @@ use anyhow::{Context, Result, anyhow, bail};
 use argh::FromArgs;
 use openssl::{
     pkey::{Id, PKey},
-    symm::{Cipher, encrypt},
+    symm::Cipher,
 };
 use std::{path::PathBuf, str::FromStr};
 use tpm2_crypto::{
-    KDF_LABEL_INTEGRITY, KDF_LABEL_STORAGE, TpmEccExternalKey, TpmExternalKey, TpmHash,
-    TpmPublicTemplate, TpmRsaExternalKey, tpm_make_name,
+    TpmEccExternalKey, TpmExternalKey, TpmHash, TpmPublicTemplate, TpmRsaExternalKey, tpm_make_name,
 };
-use tpm2_protocol::{
-    TpmMarshal, TpmWriter,
-    constant::{MAX_DIGEST_SIZE, MAX_PRIVATE_SIZE, MAX_SYM_KEY_BYTES},
-    data::{
-        Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate,
-        Tpm2bPublic, Tpm2bSensitive, TpmAlgId, TpmCc, TpmEccCurve, TpmtPublic, TpmtSensitive,
-        TpmtSymDefObject, TpmuPublicParms, TpmuSensitiveComposite, TpmuSymKeyBits,
-    },
+use tpm2_protocol::data::{
+    Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate, Tpm2bPublic,
+    Tpm2bSensitive, TpmAlgId, TpmCc, TpmEccCurve, TpmtPublic, TpmtSensitive, TpmtSymDefObject,
+    TpmuPublicParms, TpmuSensitiveComposite, TpmuSymKeyBits,
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 use zeroize::Zeroizing;
@@ -167,39 +163,9 @@ impl Import {
             _ => return Err(anyhow!("invalid parent key type")),
         };
 
-        let mut sym_key = Zeroizing::new([0; MAX_SYM_KEY_BYTES]);
-        let key_len = hash.kdfa_into(
-            &seed,
-            KDF_LABEL_STORAGE,
-            object_name.as_ref(),
-            &[],
-            cipher.key_len() * 8,
-            &mut *sym_key,
-        )?;
         let plaintext = Zeroizing::new(write_object(sensitive)?);
-        let encrypted = encrypt(cipher, &sym_key[..key_len], Some(&[0; 16]), &plaintext)
-            .map_err(|_| anyhow!("encrypting duplicate blob for external key failed"))?;
-
-        let mut hmac_key = Zeroizing::new([0; MAX_DIGEST_SIZE]);
-        let hmac_len = hash.kdfa_into(
-            &seed,
-            KDF_LABEL_INTEGRITY,
-            &[],
-            &[],
-            hash.size() * 8,
-            &mut *hmac_key,
-        )?;
-        let mut mac = [0; MAX_DIGEST_SIZE];
-        let len = hash.hmac_into(
-            &hmac_key[..hmac_len],
-            &[&encrypted, object_name.as_ref()],
-            &mut mac,
-        )?;
-        let mut bytes = [0; MAX_PRIVATE_SIZE];
-        let mut writer = TpmWriter::new(&mut bytes);
-        Tpm2bDigest::try_from(&mac[..len])?.marshal(&mut writer)?;
-        writer.write_bytes(&encrypted)?;
-        Ok((Tpm2bPrivate::try_from(writer.as_bytes())?, in_sym_seed))
+        let duplicate = OuterWrap { hash, cipher }.protect(&seed, object_name, &plaintext)?;
+        Ok((duplicate, in_sym_seed))
     }
 
     /// Parses an external PEM private key and resolves its public-area template.
