@@ -14,6 +14,8 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::Path,
 };
+use tpm2_protocol::data::TpmRc;
+use tpm2_service::{ResponseBuffer, TpmBackend, TpmService};
 use zeroize::Zeroizing;
 
 pub(crate) struct PersistentEmulator {
@@ -70,20 +72,6 @@ impl PersistentEmulator {
         Ok(server)
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.emulator.reset();
-    }
-
-    pub(crate) fn execute(
-        &mut self,
-        locality: u8,
-        frame: &[u8],
-        response: &mut Zeroizing<Vec<u8>>,
-    ) -> Result<()> {
-        self.emulator.execute(locality, frame, response);
-        self.commit().context("cannot commit emulator state")
-    }
-
     fn commit(&mut self) -> Result<()> {
         let objects = &mut self.emulator.objects;
         if !objects.dirty {
@@ -105,5 +93,20 @@ impl PersistentEmulator {
         dir.sync_all()?;
         objects.dirty = false;
         Ok(())
+    }
+}
+
+impl TpmBackend for PersistentEmulator {
+    fn reset(&mut self) -> Result<(), TpmRc> {
+        self.emulator.reset();
+        Ok(())
+    }
+}
+
+impl TpmService for PersistentEmulator {
+    type Error = anyhow::Error;
+    fn execute(&mut self, locality: u8, frame: &[u8], response: &mut ResponseBuffer) -> Result<()> {
+        self.emulator.execute(locality, frame, response);
+        self.commit().context("cannot commit emulator state")
     }
 }

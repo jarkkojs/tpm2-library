@@ -30,7 +30,7 @@ use tpm2_protocol::{
         tpm_marshal_response,
     },
 };
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 #[derive(Default)]
 enum Power {
@@ -70,30 +70,17 @@ impl Emulator {
     pub(crate) fn execute(&mut self, locality: u8, frame: &[u8], buf: &mut Zeroizing<Vec<u8>>) {
         let (response, auth) = match self.dispatch(locality, frame) {
             Ok(response) => response,
-            Err(rc) => return Self::error(rc, buf),
+            Err(rc) => return tpm2_service::error_response(rc, buf),
         };
         buf.resize(TPM_MAX_COMMAND_SIZE, 0);
         let mut writer = TpmWriter::new(buf);
         let rc = TpmRc::Fmt0(TpmRcBase::Success);
         if let Err(err) = tpm_marshal_response(&response, rc, auth.as_slice(), &mut writer) {
             log::error!("cannot marshal TPM response: {err}");
-            return Self::error(Self::FAILURE, buf);
+            return tpm2_service::error_response(Self::FAILURE, buf);
         }
         let len = writer.len();
         buf.truncate(len);
-    }
-
-    pub(crate) fn error(rc: TpmRc, response: &mut Zeroizing<Vec<u8>>) {
-        let tag = if rc.base() == TpmRcBase::BadTag {
-            TpmSt::RspCommand
-        } else {
-            TpmSt::NoSessions
-        };
-        response.as_mut_slice().zeroize();
-        response.clear();
-        response.extend(tag.value().to_be_bytes());
-        response.extend(10_u32.to_be_bytes());
-        response.extend(rc.value().to_be_bytes());
     }
 
     fn parameter_error(err: TpmError) -> TpmRc {

@@ -850,6 +850,18 @@ name = "tpm2-protocol"
 version = "1.5.2"
 
 [[package]]
+name = "tpm2-service"
+version = "1.5.2"
+dependencies = [
+ "log",
+ "rustix",
+ "thiserror",
+ "tpm2-device",
+ "tpm2-protocol",
+ "zeroize",
+]
+
+[[package]]
 name = "tpm2-tpmkey"
 version = "1.5.2"
 dependencies = [
@@ -892,6 +904,7 @@ dependencies = [
  "tpm2-device",
  "tpm2-policy-language",
  "tpm2-protocol",
+ "tpm2-service",
  "tpm2-tpmkey",
  "tpm2-vtpm",
  "windows-sys",

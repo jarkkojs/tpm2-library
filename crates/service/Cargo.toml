@@ -1,0 +1,26 @@
+[package]
+authors.workspace = true
+description = "TPM 2.0 command services and host interfaces"
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+name = "tpm2-service"
+readme = "README.md"
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[package.metadata.docs.rs]
+features = ["qemu"]
+
+[features]
+qemu = ["dep:log", "dep:rustix", "dep:thiserror", "dep:tpm2-device"]
+
+[dependencies]
+tpm2-protocol.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+log = { workspace = true, optional = true }
+rustix = { version = "1.1", features = ["event", "fs", "net"], optional = true }
+thiserror = { workspace = true, optional = true }
+tpm2-device = { workspace = true, optional = true }

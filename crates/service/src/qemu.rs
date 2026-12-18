@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 Jarkko Sakkinen
+
+//! QEMU TPM emulator control and command channels on Linux.
+
+use crate::{TpmBackend, error_response};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    fs::{Mode, fchmod},
+    net::{
+        AddressFamily, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+        SocketAddrUnix, SocketFlags, SocketType, bind, listen, recvmsg, socket_with,
+        sockopt::socket_type,
+    },
+};
+use std::{
+    fs,
+    io::{self, IoSliceMut, Read, Write},
+    mem::MaybeUninit,
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::{FileTypeExt, MetadataExt},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use tpm2_device::{TpmDeviceError, read_frame, write_frame};
+use tpm2_protocol::{
+    constant::TPM_MAX_COMMAND_SIZE,
+    data::{TpmRc, TpmRcBase},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+/// A failure serving a QEMU connection. TPM errors are sent on the wire instead.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum QemuError {
+    /// A socket or filesystem operation failed.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// The peer sent an invalid control message or descriptor.
+    #[error("{0}")]
+    InvalidControl(&'static str),
+    /// The control command is not supported.
+    #[error("unknown control command {0}")]
+    UnknownCommand(u32),
+    /// The command channel failed while transferring a frame.
+    #[error(transparent)]
+    Frame(#[from] TpmDeviceError),
+    /// The software TPM could not complete a command.
+    #[error("TPM backend failed: {0}")]
+    Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl From<rustix::io::Errno> for QemuError {
+    fn from(error: rustix::io::Errno) -> Self {
+        Self::Io(error.into())
+    }
+}
+
+type Result<T> = std::result::Result<T, QemuError>;
+
+/// One QEMU TPM emulator connection, initially stopped at locality zero.
+pub struct Qemu {
+    control: UnixStream,
+    data: Option<UnixStream>,
+    locality: u8,
+    stopped: bool,
+}
+
+impl Qemu {
+    /// Listen for one guest on an owner-only Unix socket, then [`run`](Self::run).
+    ///
+    /// Use a private directory. The listener is removed after accepting the
+    /// guest or when `shutdown` is set while waiting for a connection.
+    /// The peer passes the command socket over the control connection. The
+    /// service forwards complete commands to [`TpmBackend`] at the locality
+    /// selected by the guest. The caller retains the backend after disconnect.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QemuError::Io`] on listener or cleanup failure, or an error
+    /// from [`Self::run`]. An existing socket is never overwritten.
+    pub fn serve(
+        path: &Path,
+        backend: &mut (impl TpmBackend + ?Sized),
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
+        let listener = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )?;
+        fchmod(&listener, Mode::RUSR | Mode::WUSR)?;
+        bind(&listener, &SocketAddrUnix::new(path)?)?;
+        let listener = UnixListener::from(listener);
+        let socket = fs::symlink_metadata(path)?;
+        let connection = Self::accept(&listener, path, shutdown);
+        let current = fs::symlink_metadata(path)?;
+        if !current.file_type().is_socket()
+            || (socket.dev(), socket.ino()) != (current.dev(), current.ino())
+        {
+            return Err(io::Error::other("control socket was replaced").into());
+        }
+        fs::remove_file(path)?;
+        drop(listener);
+        if let Some(control) = connection? {
+            Self::from_stream(control)?.run(backend, shutdown)?;
+        }
+        Ok(())
+    }
+
+    fn accept(
+        listener: &UnixListener,
+        path: &Path,
+        shutdown: &AtomicBool,
+    ) -> Result<Option<UnixStream>> {
+        listen(listener, 1)?;
+        log::info!("listening on {}", path.display());
+        let mut fds = [PollFd::new(listener, PollFlags::IN)];
+        if Self::wait(&mut fds, shutdown)? {
+            return Ok(Some(listener.accept()?.0));
+        }
+        Ok(None)
+    }
+
+    fn wait(fds: &mut [PollFd<'_>], shutdown: &AtomicBool) -> Result<bool> {
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 250_000_000,
+        };
+        while !shutdown.load(Ordering::Relaxed) {
+            match poll(fds, Some(&timeout)) {
+                Ok(0) | Err(rustix::io::Errno::INTR) => (),
+                Ok(_) => return Ok(true),
+                Err(err) => return Err(err.into()),
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Debug)]
+enum Control {
+    GetCapability,
+    Init(u32),
+    Shutdown,
+    GetEstablished,
+    SetLocality(u8),
+    ResetEstablished(u8),
+    Stop,
+    SetDataFd(OwnedFd),
+    SetBufferSize,
+}
+
+impl Control {
+    const SET_DATA_FD: u32 = 16;
+    fn receive(stream: &mut UnixStream) -> Result<Option<Self>> {
+        let mut bytes = [0; 4];
+        let mut storage = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut control = RecvAncillaryBuffer::new(&mut storage);
+        let msg = recvmsg(
+            &*stream,
+            &mut [IoSliceMut::new(&mut bytes)],
+            &mut control,
+            RecvFlags::CMSG_CLOEXEC,
+        )?;
+        if msg.bytes == 0 {
+            return Ok(None);
+        }
+        if msg.flags.contains(ReturnFlags::CTRUNC) {
+            return Err(QemuError::InvalidControl("truncated control message"));
+        }
+        stream.read_exact(&mut bytes[msg.bytes..])?;
+        let code = u32::from_be_bytes(bytes);
+        let mut fd = None;
+        for message in control.drain() {
+            let RecvAncillaryMessage::ScmRights(rights) = message else {
+                return Err(QemuError::InvalidControl("unexpected ancillary message"));
+            };
+            for received in rights {
+                if code != Self::SET_DATA_FD || fd.is_some() {
+                    return Err(QemuError::InvalidControl("unexpected data descriptor"));
+                }
+                fd = Some(received);
+            }
+        }
+        let mut argument = || -> std::io::Result<[u8; 4]> {
+            let mut word = [0; 4];
+            stream.read_exact(&mut word)?;
+            Ok(word)
+        };
+        let command = match code {
+            1 => Self::GetCapability,
+            2 => Self::Init(u32::from_be_bytes(argument()?)),
+            3 => Self::Shutdown,
+            4 => Self::GetEstablished,
+            5 => Self::SetLocality(argument()?[0]),
+            11 => Self::ResetEstablished(argument()?[0]),
+            14 => Self::Stop,
+            Self::SET_DATA_FD => Self::SetDataFd(
+                fd.ok_or(QemuError::InvalidControl("missing QEMU data descriptor"))?,
+            ),
+            17 => {
+                argument()?;
+                Self::SetBufferSize
+            }
+            _ => return Err(QemuError::UnknownCommand(code)),
+        };
+        Ok(Some(command))
+    }
+}
+
+impl Qemu {
+    const CAPABILITIES: u32 = 0x348f;
+
+    /// Take ownership of a connected, blocking QEMU control stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QemuError::Io`] if configuring the stream fails.
+    pub fn from_stream(control: UnixStream) -> Result<Self> {
+        Self::configure(&control)?;
+        Ok(Self {
+            control,
+            data: None,
+            locality: 0,
+            stopped: true,
+        })
+    }
+
+    fn configure(stream: &UnixStream) -> Result<()> {
+        let timeout = Some(Duration::from_secs(2));
+        stream.set_read_timeout(timeout)?;
+        stream.set_write_timeout(timeout)?;
+        Ok(())
+    }
+
+    /// Serve `backend` until QEMU disconnects, requests shutdown, or `shutdown`
+    /// is set. The flag is checked between requests and while waiting for I/O.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`QemuError::InvalidControl`] or [`QemuError::UnknownCommand`]
+    /// for protocol violations, [`QemuError::Io`] or [`QemuError::Frame`] for
+    /// transport failures, or [`QemuError::Backend`] if execution fails.
+    pub fn run(
+        mut self,
+        backend: &mut (impl TpmBackend + ?Sized),
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
+        let mut frame = Zeroizing::new(Vec::with_capacity(TPM_MAX_COMMAND_SIZE));
+        let mut response = Zeroizing::new(Vec::with_capacity(TPM_MAX_COMMAND_SIZE));
+        loop {
+            let control = PollFd::new(&self.control, PollFlags::IN);
+            let fds: &mut [_] = match &self.data {
+                Some(data) => &mut [control, PollFd::new(data, PollFlags::IN)],
+                None => &mut [control],
+            };
+            if !Self::wait(fds, shutdown)? {
+                return Ok(());
+            }
+            if !fds[0].revents().is_empty() {
+                let Some(command) = Control::receive(&mut self.control)? else {
+                    return Ok(());
+                };
+                log::debug!("control: {command:?}");
+                let done = matches!(command, Control::Shutdown);
+                self.handle(command, backend)?;
+                if done {
+                    return Ok(());
+                }
+            } else if let Some(data) = &mut self.data {
+                match read_frame(data, &mut frame) {
+                    Ok(()) => (),
+                    Err(TpmDeviceError::InvalidFrameSize(_)) => {
+                        error_response(TpmRc::Fmt0(TpmRcBase::CommandSize), &mut response);
+                        write_frame(data, &response)?;
+                        response.zeroize();
+                        self.data = None;
+                        continue;
+                    }
+                    Err(TpmDeviceError::Io(err))
+                        if err.kind() == std::io::ErrorKind::UnexpectedEof =>
+                    {
+                        self.data = None;
+                        continue;
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+                if self.stopped {
+                    error_response(TpmRc::Fmt0(TpmRcBase::Initialize), &mut response);
+                } else {
+                    backend
+                        .execute(self.locality, &frame, &mut response)
+                        .map_err(|error| QemuError::Backend(error.into()))?;
+                }
+                frame.zeroize();
+                write_frame(data, &response)?;
+                response.zeroize();
+            }
+        }
+    }
+
+    fn handle(&mut self, command: Control, backend: &mut (impl TpmBackend + ?Sized)) -> Result<()> {
+        let mut reply = [0; 16];
+        let mut size = 4;
+        let mut rc = TpmRcBase::Success;
+        match command {
+            Control::GetCapability => {
+                reply[4..8].copy_from_slice(&Self::CAPABILITIES.to_be_bytes());
+                size = 8;
+            }
+            Control::SetDataFd(fd) => {
+                if self.data.is_some() {
+                    return Err(QemuError::InvalidControl("data channel already connected"));
+                }
+                if socket_type(&fd)? != SocketType::STREAM {
+                    return Err(QemuError::InvalidControl("expected a stream socket"));
+                }
+                let data = UnixStream::from(fd);
+                data.peer_addr()
+                    .map_err(|_| QemuError::InvalidControl("expected a connected Unix socket"))?;
+                Self::configure(&data)?;
+                self.data = Some(data);
+            }
+            Control::SetBufferSize => {
+                let limit = u32::try_from(TPM_MAX_COMMAND_SIZE)
+                    .map_err(io::Error::other)?
+                    .to_be_bytes();
+                reply[4..].as_chunks_mut::<4>().0.fill(limit);
+                size = 16;
+            }
+            Control::Init(flags) => {
+                if flags & !1 != 0 {
+                    rc = TpmRcBase::Value;
+                } else if let Err(error) = backend.reset() {
+                    self.stopped = true;
+                    rc = error.base();
+                } else {
+                    self.locality = 0;
+                    self.stopped = false;
+                }
+            }
+            Control::GetEstablished => size = 8,
+            Control::ResetEstablished(locality) => {
+                if !matches!(locality, 3 | 4) {
+                    rc = TpmRcBase::Locality;
+                }
+            }
+            Control::SetLocality(locality) => {
+                if locality <= 4 {
+                    self.locality = locality;
+                } else {
+                    rc = TpmRcBase::Locality;
+                }
+            }
+            Control::Stop | Control::Shutdown => self.stopped = true,
+        }
+        reply[..4].copy_from_slice(&rc.value().to_be_bytes());
+        self.control.write_all(&reply[..size])?;
+        Ok(())
+    }
+}

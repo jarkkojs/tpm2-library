@@ -5,6 +5,7 @@ members = [
     "crates/device",
     "crates/policy-language",
     "crates/protocol",
+    "crates/service",
     "crates/sh",
     "crates/tpmkey",
     "crates/vtpm",
@@ -28,6 +29,7 @@ tpm2-crypto = { version = "1.5.2", path = "crates/crypto" }
 tpm2-device = { version = "1.5.2", path = "crates/device" }
 tpm2-policy-language = { version = "1.5.2", path = "crates/policy-language" }
 tpm2-protocol = { version = "1.5.2", path = "crates/protocol" }
+tpm2-service = { version = "1.5.2", path = "crates/service" }
 tpm2-tpmkey = { version = "1.5.2", path = "crates/tpmkey" }
 tpm2-vtpm = { version = "1.5.2", path = "crates/vtpm" }
 zeroize = "1"
