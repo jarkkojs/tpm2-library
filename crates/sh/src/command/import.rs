@@ -114,12 +114,7 @@ impl Task for Import {
             Self::build_import_blob(&parent_public, &sensitive, &object_name)?;
         let public = Tpm2bPublic { inner: public };
         let (policy, paths) = task_state.save_key_policy(device, commands)?;
-        let mut file = TpmKeyFile::new()
-            .with_parent(parent_handle)
-            .with_empty_auth(user_auth.is_empty())
-            .with_policy(&policy)
-            .with_auth_policy(paths);
-        if self.loadable {
+        let mut file = if self.loadable {
             let private = task_state.import_key(
                 device,
                 parent_handle,
@@ -130,17 +125,23 @@ impl Task for Import {
                 &TpmtSymDefObject::default(),
                 &auth,
             )?;
-            file = file.with_kind(TpmKeyType::Loadable).with_private(private);
+            TpmKeyFile::from_parts(TpmKeyType::Loadable, parent_handle, &public, &private, None)?
         } else {
-            file = file
-                .with_kind(TpmKeyType::Importable)
-                .with_private(duplicate)
-                .with_secret(&in_sym_seed);
+            TpmKeyFile::from_parts(
+                TpmKeyType::Importable,
+                parent_handle,
+                &public,
+                &duplicate,
+                Some(&in_sym_seed),
+            )?
         }
+        .with_empty_auth(user_auth.is_empty())
+        .with_owned_policy(policy)
+        .with_auth_policy(paths);
         if let Some(description) = &self.description {
             file = file.with_description(description.clone());
         }
-        write_key_data(writer, &file.with_public(public), self.output.as_deref())
+        write_key_data(writer, &file, self.output.as_deref())
     }
 }
 
