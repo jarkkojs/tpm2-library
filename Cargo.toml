@@ -24,6 +24,7 @@ log = "0.4"
 openssl = "0.10"
 pem = "4.0"
 strum = { version = "0.28", features = ["derive"] }
+tempfile = "3.10"
 thiserror = "2"
 tpm2-crypto = { version = "1.6.0", path = "crates/crypto" }
 tpm2-device = { version = "1.6.0", path = "crates/device" }

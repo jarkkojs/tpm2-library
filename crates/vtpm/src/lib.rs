@@ -26,9 +26,9 @@ use std::{
     fs::{self, File},
     io::{self, Read, Write},
     mem::size_of,
-    path::{Path, PathBuf},
-    process,
+    path::Path,
 };
+use tempfile::NamedTempFile;
 use tpm2_crypto::{TpmCryptoError, tpm_make_name};
 use tpm2_protocol::{
     TpmError, TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
@@ -56,38 +56,6 @@ pub struct VtpmKey {
     parent: TpmtPublic,
     context: TpmsContext,
     policy: Vec<Box<dyn VtpmPolicyCommand>>,
-}
-
-/// Writes `bytes` to `path` atomically.
-///
-/// The data is written to a uniquely named temporary file in the same directory,
-/// flushed and synced to stable storage, and then renamed over `path`. A crash
-/// at any point therefore leaves either the previous contents or the complete
-/// new contents, never a partial record.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), VtpmError> {
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .map_or_else(|| "cache".into(), |name| name.to_string_lossy());
-    let temp_path: PathBuf = directory.join(format!(".{file_name}.{}.tmp", process::id()));
-
-    let write_result = (|| -> io::Result<()> {
-        let mut file = File::create(&temp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()
-    })();
-
-    if let Err(e) = write_result {
-        let _ = fs::remove_file(&temp_path);
-        return Err(e.into());
-    }
-
-    if let Err(e) = fs::rename(&temp_path, path) {
-        let _ = fs::remove_file(&temp_path);
-        return Err(e.into());
-    }
-
-    Ok(())
 }
 
 impl VtpmKey {
@@ -208,31 +176,31 @@ impl VtpmKey {
     }
 
     fn save(&self, path: &Path) -> Result<(), VtpmError> {
-        let mut buf = vec![0u8; self.serialized_len()?];
-        let len = {
-            let mut writer = TpmWriter::new(&mut buf);
-            self.version
-                .marshal(&mut writer)
-                .map_err(VtpmError::Marshal)?;
-            self.handle
-                .marshal(&mut writer)
-                .map_err(VtpmError::Marshal)?;
-            self.public
-                .marshal(&mut writer)
-                .map_err(VtpmError::Marshal)?;
-            self.parent
-                .marshal(&mut writer)
-                .map_err(VtpmError::Marshal)?;
-            self.context
-                .marshal(&mut writer)
-                .map_err(VtpmError::Marshal)?;
+        let mut buf = Zeroizing::new(vec![0; self.serialized_len()?]);
+        let mut writer = TpmWriter::new(&mut buf);
+        self.version
+            .marshal(&mut writer)
+            .map_err(VtpmError::Marshal)?;
+        self.handle
+            .marshal(&mut writer)
+            .map_err(VtpmError::Marshal)?;
+        self.public
+            .marshal(&mut writer)
+            .map_err(VtpmError::Marshal)?;
+        self.parent
+            .marshal(&mut writer)
+            .map_err(VtpmError::Marshal)?;
+        self.context
+            .marshal(&mut writer)
+            .map_err(VtpmError::Marshal)?;
+        vtpm_marshal_policy_list(&self.policy, &mut writer)?;
 
-            vtpm_marshal_policy_list(&self.policy, &mut writer)?;
-            writer.len()
-        };
-
-        buf.truncate(len);
-        write_atomic(path, &buf)
+        let directory = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut file = NamedTempFile::new_in(directory)?;
+        file.write_all(writer.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|err| err.error)?;
+        Ok(())
     }
 
     fn delete(&self, cache_dir: &Path) -> Result<(), VtpmError> {

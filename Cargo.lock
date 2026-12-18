@@ -877,6 +877,7 @@ name = "tpm2-vtpm"
 version = "1.6.0"
 dependencies = [
  "log",
+ "tempfile",
  "thiserror",
  "tpm2-crypto",
  "tpm2-protocol",
