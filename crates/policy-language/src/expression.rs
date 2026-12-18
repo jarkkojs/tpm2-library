@@ -233,120 +233,136 @@ impl TpmPolicyExpression {
         session_hash_alg: TpmAlgId,
         context: &TpmPolicyContext,
     ) -> Result<TpmCompiledPolicy, TpmPolicyError> {
-        let mut command_list: Vec<(TpmCommand, TpmAuthCommands)> = Vec::new();
-        let mut software_session = TpmPolicySession::new(session_hash_alg)?;
-
-        let expression = self.normalize();
-        let final_digest =
-            expression.compile_walk(&mut command_list, &mut software_session, context)?;
+        let session = TpmPolicySession::new(session_hash_alg)?;
+        let mut layout = CommandLayout::default();
+        layout.append(self)?;
+        let mut compiler = PolicyCompiler {
+            session,
+            context,
+            command_count: layout.len,
+            commands: Vec::new(),
+        };
+        compiler.emit(self)?;
         Ok(TpmCompiledPolicy {
-            commands: command_list,
-            digest: final_digest,
+            commands: compiler.commands,
+            digest: compiler.session.digest,
         })
     }
+}
 
-    /// Rewrites the expression so that an OR never follows other terms in an
-    /// AND chain.
-    ///
-    /// `TPM2_PolicyOR` resets the digest. Preserve earlier assertions by
-    /// putting them in each alternative. A chain
-    /// `p and (b1 or b2) and s` is therefore distributed into
-    /// `((p and b1) or (p and b2)) and s`.
-    fn normalize(&self) -> TpmPolicyExpression {
-        match self {
+#[derive(Clone, Copy, Default)]
+struct CommandLayout {
+    len: usize,
+    has_non_pcr: bool,
+}
+
+impl CommandLayout {
+    fn append(&mut self, expr: &TpmPolicyExpression) -> Result<(), TpmPolicyError> {
+        match expr {
             TpmPolicyExpression::And(terms) => {
-                let mut chain: Vec<TpmPolicyExpression> = Vec::new();
-                let flattened = terms.iter().flat_map(|term| match term.normalize() {
-                    TpmPolicyExpression::And(inner) => inner,
-                    other => vec![other],
-                });
-
-                for term in flattened {
-                    match term {
-                        TpmPolicyExpression::Or(branches) if !chain.is_empty() => {
-                            let prefix = std::mem::take(&mut chain);
-                            let branches = branches
-                                .into_iter()
-                                .map(|branch| {
-                                    let mut terms = prefix.clone();
-                                    terms.push(branch);
-                                    TpmPolicyExpression::And(terms).normalize()
-                                })
-                                .collect();
-                            chain.push(TpmPolicyExpression::Or(branches));
-                        }
-                        term => chain.push(term),
-                    }
+                for term in terms {
+                    self.append(term)?;
                 }
-
-                build_and_branch(chain)
             }
             TpmPolicyExpression::Or(branches) => {
-                TpmPolicyExpression::Or(branches.iter().map(Self::normalize).collect())
+                if branches.len() < 2 {
+                    return Err(TpmPolicyError::MissingBranches);
+                }
+                if branches.len() > MAX_OR_BRANCHES {
+                    return Err(TpmPolicyError::TooManyBranches);
+                }
+                if self.has_non_pcr {
+                    return Err(TpmPolicyError::InvalidExpression);
+                }
+                let mut len = 0;
+                for branch in branches {
+                    let mut path = *self;
+                    path.append(branch)?;
+                    if path.has_non_pcr || path.len == 0 {
+                        return Err(TpmPolicyError::InvalidExpression);
+                    }
+                    len += path.len + 1;
+                }
+                self.len = len;
+                self.has_non_pcr = true;
             }
-            expr => expr.clone(),
+            TpmPolicyExpression::Handle(_) => return Err(TpmPolicyError::InvalidExpression),
+            TpmPolicyExpression::Pcr { .. } => self.len += 1,
+            TpmPolicyExpression::AuthValue
+            | TpmPolicyExpression::CommandCode(_)
+            | TpmPolicyExpression::Secret { .. } => {
+                self.len += 1;
+                self.has_non_pcr = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct PolicyCompiler<'a> {
+    session: TpmPolicySession,
+    context: &'a TpmPolicyContext,
+    command_count: usize,
+    commands: Vec<(TpmCommand, TpmAuthCommands)>,
+}
+
+impl PolicyCompiler<'_> {
+    fn emit(&mut self, expr: &TpmPolicyExpression) -> Result<(), TpmPolicyError> {
+        match expr {
+            TpmPolicyExpression::And(terms) => {
+                for term in terms {
+                    self.emit(term)?;
+                }
+                Ok(())
+            }
+            TpmPolicyExpression::Or(branches) => self.emit_or(branches),
+            assertion => self.emit_assertion(assertion),
         }
     }
 
-    fn compile_walk<'a>(
-        &'a self,
-        command_list: &mut Vec<(TpmCommand, TpmAuthCommands)>,
-        software_session: &mut TpmPolicySession,
-        context: &'a TpmPolicyContext,
-    ) -> Result<Tpm2bDigest, TpmPolicyError> {
-        match self {
+    fn emit_assertion(&mut self, expr: &TpmPolicyExpression) -> Result<(), TpmPolicyError> {
+        let command = match expr {
             TpmPolicyExpression::AuthValue => {
-                let cmd = TpmPolicyAuthValueCommand {
+                self.session.policy_auth_value()?;
+                TpmCommand::PolicyAuthValue(TpmPolicyAuthValueCommand {
                     handles: [0.into()],
-                };
-                command_list.push((TpmCommand::PolicyAuthValue(cmd), TpmAuthCommands::new()));
-                software_session.policy_auth_value()?;
-                Ok(software_session.get_digest())
+                })
             }
             TpmPolicyExpression::CommandCode(code) => {
-                let cmd = TpmPolicyCommandCodeCommand {
+                self.session.policy_command_code(*code)?;
+                TpmCommand::PolicyCommandCode(TpmPolicyCommandCodeCommand {
                     handles: [0.into()],
                     code: *code,
-                };
-                command_list.push((TpmCommand::PolicyCommandCode(cmd), TpmAuthCommands::new()));
-                software_session.policy_command_code(cmd.code)?;
-                Ok(software_session.get_digest())
+                })
             }
-            TpmPolicyExpression::And(branches) => {
-                for branch in branches {
-                    branch.compile_walk(command_list, software_session, context)?;
-                }
-                Ok(software_session.get_digest())
+            TpmPolicyExpression::Pcr { selections, digest } => {
+                TpmCommand::PolicyPcr(self.pcr(selections, *digest)?)
             }
-            expr @ TpmPolicyExpression::Or { .. } => {
-                expr.compile_walk_or(command_list, software_session, context)
-            }
-            expr @ TpmPolicyExpression::Pcr { .. } => {
-                expr.compile_walk_pcr(command_list, software_session, context)
-            }
-            expr @ TpmPolicyExpression::Secret { .. } => {
-                expr.compile_walk_secret(command_list, software_session, context)
-            }
-            TpmPolicyExpression::Handle(_) => Err(TpmPolicyError::InvalidExpression),
+            TpmPolicyExpression::Secret {
+                auth_handle,
+                copy_ref,
+            } => TpmCommand::PolicySecret(self.secret(auth_handle, copy_ref.unwrap_or_default())?),
+            _ => return Err(TpmPolicyError::InvalidExpression),
+        };
+        if self.commands.is_empty() {
+            self.commands.reserve_exact(self.command_count);
         }
+        self.commands.push((command, TpmAuthCommands::new()));
+        Ok(())
     }
 
-    fn compile_walk_pcr(
-        &self,
-        command_list: &mut Vec<(TpmCommand, TpmAuthCommands)>,
-        software_session: &mut TpmPolicySession,
-        context: &TpmPolicyContext,
-    ) -> Result<Tpm2bDigest, TpmPolicyError> {
-        let TpmPolicyExpression::Pcr { selections, digest } = self else {
-            return Err(TpmPolicyError::InvalidExpression);
-        };
-
+    fn pcr(
+        &mut self,
+        selections: &TpmlPcrSelection,
+        digest: Option<Tpm2bDigest>,
+    ) -> Result<TpmPolicyPcrCommand, TpmPolicyError> {
         let pcr_digest = if let Some(digest) = digest {
-            *digest
+            digest
         } else {
-            let mut pcr_data = Vec::new();
+            let mut hasher = self.session.hash_alg.hasher()?;
             for selection in selections.iter() {
-                let bank_pcrs = context
+                let bank_pcrs = self
+                    .context
                     .pcrs
                     .get(&selection.hash)
                     .ok_or(TpmPolicyError::MissingPcrDigest)?;
@@ -355,13 +371,13 @@ impl TpmPolicyExpression {
                     let value = bank_pcrs
                         .get(&index)
                         .ok_or(TpmPolicyError::MissingPcrDigest)?;
-                    pcr_data.push(value.as_ref());
+                    hasher.update(value.as_ref())?;
                 }
             }
-            software_session.hash_alg.digest_tpm2b(&pcr_data)?
+            hasher.finish()?
         };
 
-        if pcr_digest.as_ref().len() != software_session.hash_alg.size() {
+        if pcr_digest.as_ref().len() != self.session.hash_alg.size() {
             return Err(TpmPolicyError::InvalidPcrDigest);
         }
 
@@ -371,27 +387,16 @@ impl TpmPolicyExpression {
             handles: [0.into()],
         };
 
-        command_list.push((TpmCommand::PolicyPcr(cmd), TpmAuthCommands::new()));
-        software_session.policy_pcr(&cmd)?;
-
-        Ok(software_session.get_digest())
+        self.session.policy_pcr(&cmd)?;
+        Ok(cmd)
     }
 
-    fn compile_walk_secret<'a>(
-        &'a self,
-        command_list: &mut Vec<(TpmCommand, TpmAuthCommands)>,
-        software_session: &mut TpmPolicySession,
-        context: &'a TpmPolicyContext,
-    ) -> Result<Tpm2bDigest, TpmPolicyError> {
-        let TpmPolicyExpression::Secret {
-            auth_handle,
-            copy_ref,
-        } = self
-        else {
-            return Err(TpmPolicyError::InvalidExpression);
-        };
-
-        let TpmPolicyExpression::Handle(handle) = &**auth_handle else {
+    fn secret(
+        &mut self,
+        auth_handle: &TpmPolicyExpression,
+        policy_ref: Tpm2bNonce,
+    ) -> Result<TpmPolicySecretCommand, TpmPolicyError> {
+        let TpmPolicyExpression::Handle(handle) = auth_handle else {
             return Err(TpmPolicyError::InvalidExpression);
         };
 
@@ -403,9 +408,8 @@ impl TpmPolicyExpression {
 
         let name = match ht {
             TpmHt::Persistent | TpmHt::Transient => Cow::Borrowed(
-                context
-                    .names
-                    .get(handle)
+                self.context
+                    .name(*handle)
                     .ok_or(TpmPolicyError::InvalidExpression)?,
             ),
             TpmHt::Permanent => {
@@ -424,66 +428,44 @@ impl TpmPolicyExpression {
             _ => return Err(TpmPolicyError::InvalidHandleType(ht_byte)),
         };
 
-        let policy_ref = copy_ref.unwrap_or_default();
-        let cmd = TpmPolicySecretCommand {
+        self.session.policy_secret(name.as_ref(), &policy_ref)?;
+        Ok(TpmPolicySecretCommand {
             nonce_tpm: Tpm2bNonce::default(),
             cp_hash_a: Tpm2bDigest::default(),
             policy_ref,
             expiration: TpmInt32::new(0),
             handles: [h_val.into(), 0.into()],
-        };
-
-        command_list.push((TpmCommand::PolicySecret(cmd), TpmAuthCommands::new()));
-        software_session.policy_secret(name.as_ref(), &policy_ref)?;
-        Ok(software_session.get_digest())
+        })
     }
 
-    fn compile_walk_or<'a>(
-        &'a self,
-        command_list: &mut Vec<(TpmCommand, TpmAuthCommands)>,
-        software_session: &mut TpmPolicySession,
-        context: &'a TpmPolicyContext,
-    ) -> Result<Tpm2bDigest, TpmPolicyError> {
-        let TpmPolicyExpression::Or(branches) = self else {
-            return Err(TpmPolicyError::InvalidExpression);
-        };
-
-        if branches.len() < 2 {
-            return Err(TpmPolicyError::MissingBranches);
-        }
-        if branches.len() > MAX_OR_BRANCHES {
-            return Err(TpmPolicyError::TooManyBranches);
-        }
-        let mut digest_list = TpmlDigest::new();
-        let mut paths = Vec::with_capacity(branches.len());
-        for branch in branches {
-            let mut path = Vec::new();
-            software_session.policy_restart()?;
-            let digest = branch.compile_walk(&mut path, software_session, context)?;
-            if path.is_empty()
-                || !path
-                    .iter()
-                    .all(|(cmd, _)| matches!(cmd, TpmCommand::PolicyPcr(_)))
-            {
-                return Err(TpmPolicyError::InvalidExpression);
+    fn emit_or(&mut self, branches: &[TpmPolicyExpression]) -> Result<(), TpmPolicyError> {
+        let prefix_len = self.commands.len();
+        let prefix_digest = self.session.digest;
+        let mut digests = TpmlDigest::new();
+        let mut ends = [0; MAX_OR_BRANCHES];
+        for (i, branch) in branches.iter().enumerate() {
+            if i != 0 {
+                self.commands.extend_from_within(..prefix_len);
+                self.session.digest = prefix_digest;
             }
-            paths.push(path);
-
-            digest_list
-                .try_push(digest)
+            self.emit(branch)?;
+            digests
+                .try_push(self.session.digest)
                 .map_err(|_| TpmPolicyError::TooManyBranches)?;
+            ends[i] = self.commands.len();
+            self.commands.push((
+                TpmCommand::PolicyOr(TpmPolicyOrCommand::default()),
+                TpmAuthCommands::new(),
+            ));
         }
 
-        let or_cmd = TpmPolicyOrCommand {
-            p_hash_list: digest_list,
+        let cmd = TpmPolicyOrCommand {
+            p_hash_list: digests,
             handles: [0.into()],
         };
-        for path in paths {
-            command_list.extend(path);
-            command_list.push((TpmCommand::PolicyOr(or_cmd), TpmAuthCommands::new()));
+        for &end in &ends[..branches.len()] {
+            self.commands[end].0 = TpmCommand::PolicyOr(cmd);
         }
-        software_session.policy_or(&or_cmd)?;
-
-        Ok(software_session.get_digest())
+        self.session.policy_or(&cmd)
     }
 }

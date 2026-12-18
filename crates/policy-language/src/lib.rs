@@ -569,16 +569,6 @@ impl TpmPolicySession {
             .digest_tpm2b(&[first.as_ref(), policy_ref.as_ref()])?;
         Ok(())
     }
-
-    fn policy_restart(&mut self) -> Result<(), TpmPolicyError> {
-        self.digest = Tpm2bDigest::try_from(&[0; MAX_DIGEST_SIZE][..self.hash_alg.size()])?;
-        Ok(())
-    }
-
-    /// Retrieves the final policy digest from the session.
-    fn get_digest(&self) -> Tpm2bDigest {
-        self.digest
-    }
 }
 
 /// Conditionally wraps a list of expressions in `Expression::And`.
