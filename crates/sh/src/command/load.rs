@@ -24,24 +24,31 @@ use tpm2_protocol::{
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand};
-use tpm2_vtpm::{VtpmPolicyCommand, vtpm_policy_command_from_parts};
+use tpm2_vtpm::{
+    MAX_POLICY_COMMANDS, VtpmError, VtpmPolicyCommand, vtpm_policy_command_from_parts,
+};
 
 pub(super) fn replay_policy(
     commands: &[TpmKeyPolicyCommand],
     paths: &[TpmKeyAuthPolicy],
 ) -> Result<Vec<Box<dyn VtpmPolicyCommand>>> {
-    let mut policy = Vec::new();
     let mut common = commands.iter();
-    if !paths.is_empty() {
+    let policy_or = if paths.is_empty() {
+        None
+    } else {
         let prefix = common.next().context("missing policy prefix")?;
-        let policy_or = (prefix.cc() == TpmCc::PolicyOr).then_some(prefix);
-        for path in paths {
-            for cmd in path.policy().iter().chain(policy_or) {
-                policy.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
-            }
-        }
+        (prefix.cc() == TpmCc::PolicyOr).then_some(prefix)
+    };
+    let replay = paths
+        .iter()
+        .flat_map(|path| path.policy().iter().chain(policy_or))
+        .chain(common);
+    let count = replay.clone().count();
+    if count > MAX_POLICY_COMMANDS {
+        return Err(VtpmError::TooManyPolicies(count).into());
     }
-    for cmd in common {
+    let mut policy = Vec::with_capacity(count);
+    for cmd in replay {
         policy.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
     }
     Ok(policy)

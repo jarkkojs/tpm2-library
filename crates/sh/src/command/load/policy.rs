@@ -11,15 +11,14 @@ use tpm2_protocol::{
     data::{Tpm2bDigest, TpmAlgId, TpmCc, TpmlDigest, TpmtPublic, TpmuSignature},
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyPolicyCommand};
-use tpm2_vtpm::VtpmPolicyAuthorizeCommand;
+use tpm2_vtpm::{MAX_POLICY_COMMANDS, VtpmPolicyAuthorizeCommand};
 
-const MAX_COMMANDS: usize = 24;
 const MAX_PCR_BANKS: u32 = 16;
 
 pub(in crate::command) fn check_limits(alg: TpmAlgId, count: usize) -> Result<()> {
     ensure!(
-        count <= MAX_COMMANDS,
-        "kernel TPMKey policies are limited to {MAX_COMMANDS} commands"
+        count <= MAX_POLICY_COMMANDS,
+        "kernel TPMKey policies are limited to {MAX_POLICY_COMMANDS} commands"
     );
     ensure!(
         matches!(

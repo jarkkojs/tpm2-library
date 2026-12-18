@@ -355,8 +355,8 @@ pub(crate) fn vtpm_marshal_policy_list(
     Ok(())
 }
 
-/// Maximum number of policy commands accepted in a cache record policy list.
-pub(crate) const MAX_POLICY_COUNT: usize = 16;
+/// Maximum number of policy commands in a cached replay sequence.
+pub const MAX_POLICY_COMMANDS: usize = 24;
 
 #[allow(clippy::type_complexity)]
 pub(crate) fn vtpm_unmarshal_policy_list(
@@ -365,11 +365,11 @@ pub(crate) fn vtpm_unmarshal_policy_list(
     let (count, mut tail) = TpmUint32::unmarshal(buffer).map_err(VtpmError::Unmarshal)?;
     let count = count.value() as usize;
 
-    if count > MAX_POLICY_COUNT {
+    if count > MAX_POLICY_COMMANDS {
         return Err(VtpmError::TooManyPolicies(count));
     }
 
-    let mut policy = Vec::new();
+    let mut policy = Vec::with_capacity(count);
 
     for _ in 0..count {
         let (cc, tail_next) = TpmCc::unmarshal(tail).map_err(VtpmError::Unmarshal)?;

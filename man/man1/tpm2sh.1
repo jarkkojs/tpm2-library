@@ -437,6 +437,15 @@ for consecutive requirements and
 .B or
 for two to eight alternative PCR branches.
 Put shared requirements after the parenthesized alternatives.
+.P
+When loading an object into the context cache,
+.B tpm2sh
+counts the commands needed to replay the policy.
+Each PCR alternative includes a copy of PolicyOR.
+Two single-PCR branches followed by a common PolicyCommandCode therefore
+occupy five commands in the cache.
+Each record can hold up to 24 replay commands and must fit in 16 KiB,
+including the saved context and public areas.
 .TP
 .B pcr(sha256:7,11)
 Require PCRs 7 and 11 in the SHA-256 bank to match their values at creation.

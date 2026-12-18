@@ -161,7 +161,7 @@ impl VtpmKey {
     /// Rejects records that [`VtpmKey::load`] would refuse, so that a cached key
     /// is never silently discarded on the next start.
     fn check_limits(&self) -> Result<(), VtpmError> {
-        if self.policy.len() > MAX_POLICY_COUNT {
+        if self.policy.len() > MAX_POLICY_COMMANDS {
             return Err(VtpmError::TooManyPolicies(self.policy.len()));
         }
 
