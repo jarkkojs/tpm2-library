@@ -11,9 +11,12 @@ use crate::{
     io::{read_key_input, write_key_data, write_object},
     task::TaskContext,
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use argh::FromArgs;
-use openssl::symm::{Cipher, encrypt};
+use openssl::{
+    pkey::{Id, PKey},
+    symm::{Cipher, encrypt},
+};
 use std::{path::PathBuf, str::FromStr};
 use tpm2_crypto::{
     KDF_LABEL_INTEGRITY, KDF_LABEL_STORAGE, TpmEccExternalKey, TpmExternalKey, TpmHash,
@@ -206,8 +209,8 @@ impl Import {
 
     /// Parses an external PEM private key and resolves its public-area template.
     ///
-    /// Attempts RSA first, then ECC. When `algorithm` is omitted, the template
-    /// is an unrestricted `:null` key of the imported type and size.
+    /// When `algorithm` is omitted, the template is an unrestricted `:null`
+    /// key of the imported type and size.
     ///
     /// # Errors
     ///
@@ -219,32 +222,43 @@ impl Import {
         name_alg: TpmAlgId,
     ) -> Result<(TpmtPublic, TpmuSensitiveComposite)> {
         let input = read_key_input(self.input.as_deref())?;
-        let key = pem::parse_many(&*input)
-            .map_err(|_| anyhow!("invalid input: Input is not valid PEM"))?
-            .into_iter()
-            .find(|p| {
-                matches!(
-                    p.tag(),
-                    "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
-                )
-            })
-            .ok_or_else(|| anyhow!("invalid input: No supported private key found in PEM"))?;
-        let der = Zeroizing::new(key.into_contents());
-        if let Ok((key, private)) = TpmRsaExternalKey::from_der(&der) {
-            let template =
-                self.resolve_import_template(&ImportKeyShape::Rsa(key.key_bits()), name_alg)?;
-            Ok((
-                key.to_public(&template),
-                TpmuSensitiveComposite::Rsa(private),
-            ))
-        } else {
-            let (key, private) = TpmEccExternalKey::from_der(&der)?;
-            let template =
-                self.resolve_import_template(&ImportKeyShape::Ecc(key.curve()), name_alg)?;
-            Ok((
-                key.to_public(&template),
-                TpmuSensitiveComposite::Ecc(private),
-            ))
+        let blocks = pem::parse_many(&*input).map_err(|_| anyhow!("invalid PEM input"))?;
+        drop(input);
+        // Scrub every decoded block, including unused keys in a PEM bundle.
+        let mut der = None;
+        for block in blocks {
+            let supported = matches!(
+                block.tag(),
+                "PRIVATE KEY" | "RSA PRIVATE KEY" | "EC PRIVATE KEY"
+            );
+            let contents = Zeroizing::new(block.into_contents());
+            if supported && der.is_none() {
+                der = Some(contents);
+            }
+        }
+        let der = der.ok_or_else(|| anyhow!("no supported private key found in PEM"))?;
+        let key = PKey::private_key_from_der(&der).context("invalid DER private key")?;
+        drop(der);
+        match key.id() {
+            Id::RSA | Id::RSA_PSS => {
+                let (key, private) = TpmRsaExternalKey::from_private_key(key.rsa()?.as_ref())?;
+                let template =
+                    self.resolve_import_template(&ImportKeyShape::Rsa(key.key_bits()), name_alg)?;
+                Ok((
+                    key.to_public(&template),
+                    TpmuSensitiveComposite::Rsa(private),
+                ))
+            }
+            Id::EC | Id::SM2 => {
+                let (key, private) = TpmEccExternalKey::from_private_key(key.ec_key()?.as_ref())?;
+                let template =
+                    self.resolve_import_template(&ImportKeyShape::Ecc(key.curve()), name_alg)?;
+                Ok((
+                    key.to_public(&template),
+                    TpmuSensitiveComposite::Ecc(private),
+                ))
+            }
+            _ => bail!("expected an RSA or EC private key"),
         }
     }
 
