@@ -56,7 +56,7 @@ pub const OID_SEALED_DATA: rasn::prelude::ObjectIdentifier =
 
 use std::convert::TryFrom;
 use tpm2_protocol::{
-    TpmMarshal, TpmSized, TpmWriter,
+    TpmError, TpmMarshal, TpmSized, TpmWriter,
     basic::{Tpm2b, TpmHandle, TpmUint32},
     constant::{MAX_PRIVATE_SIZE, MAX_RSA_KEY_BYTES, TPM_MAX_COMMAND_SIZE},
     data::{Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, Tpm2bPublicWire, TpmAlgId},
@@ -74,17 +74,73 @@ pub enum TpmKeyType {
     SealedData,
 }
 
+impl TpmKeyType {
+    fn validate_algorithm(self, alg: TpmAlgId) -> Result<(), TpmKeyError> {
+        match alg {
+            TpmAlgId::KeyedHash => Ok(()),
+            TpmAlgId::Rsa | TpmAlgId::Ecc if self != Self::SealedData => Ok(()),
+            _ => Err(TpmKeyError::InvalidKeyAlgorithm(self, alg)),
+        }
+    }
+}
+
+/// The infallible builder reports field errors when the file is encoded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EncodedField {
+    Bytes(Vec<u8>),
+    Failed(Box<TpmError>),
+}
+
+impl EncodedField {
+    fn marshal<T: TpmMarshal + TpmSized>(obj: &T) -> Self {
+        let mut buf = vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)];
+        let mut writer = TpmWriter::new(&mut buf);
+        if let Err(error) = obj.marshal(&mut writer) {
+            return Self::Failed(Box::new(error));
+        }
+        let len = writer.len();
+        buf.truncate(len);
+        Self::Bytes(buf)
+    }
+
+    fn checked(&self) -> Result<&[u8], TpmKeyError> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes),
+            Self::Failed(error) => Err(TpmKeyError::Marshal(**error)),
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::Failed(_) => &[],
+        }
+    }
+
+    fn replace(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Bytes(buf) => bytes.clone_into(buf),
+            Self::Failed(_) => *self = Self::Bytes(bytes.to_vec()),
+        }
+    }
+}
+
 /// High-level runtime representation of a TPM key.
+///
+/// [`Self::from_parts`] reports encoding errors immediately. The infallible
+/// builder retains a failed field's error until the field is replaced. Its
+/// byte accessor returns an empty slice, and [`Self::to_der`] and
+/// [`Self::to_pem`] return the error instead of writing an incomplete key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TpmKeyFile {
     kind: TpmKeyType,
     empty_auth: bool,
     policy: Vec<TpmKeyPolicyCommand>,
-    secret: Vec<u8>,
+    secret: Option<EncodedField>,
     auth_policy: Option<Vec<TpmKeyAuthPolicy>>,
     description: Option<String>,
-    public: Vec<u8>,
-    private: Vec<u8>,
+    public: EncodedField,
+    private: EncodedField,
     public_alg: TpmAlgId,
     parent: TpmHandle,
     rsa_parent: bool,
@@ -105,28 +161,17 @@ fn tpm_private(buf: &[u8]) -> tpm2_protocol::TpmResult<()> {
 /// presence marks the object as importable.
 ///
 /// `secret` stores a fully marshaled `TPM2B_ENCRYPTED_SECRET`: a two-byte
-/// big-endian size prefix followed by exactly that many payload bytes. An empty
-/// payload is not a valid encoding: it cannot be distinguished from an absent
-/// field and would be dropped on the next serialization.
-fn tpm_validate_secret(kind: TpmKeyType, secret: &[u8]) -> Result<(), TpmKeyError> {
-    match kind {
-        TpmKeyType::Loadable if !secret.is_empty() => return Err(TpmKeyError::UnexpectedSecret),
-        TpmKeyType::Loadable => return Ok(()),
-        TpmKeyType::Importable if secret.is_empty() => return Err(TpmKeyError::MissingSecret),
-        TpmKeyType::SealedData if secret.is_empty() => return Ok(()),
-        TpmKeyType::Importable | TpmKeyType::SealedData => {}
+/// big-endian size prefix followed by a nonempty payload.
+fn tpm_validate_secret(kind: TpmKeyType, secret: Option<&[u8]>) -> Result<(), TpmKeyError> {
+    match (kind, secret) {
+        (TpmKeyType::Loadable, Some(_)) => Err(TpmKeyError::UnexpectedSecret),
+        (TpmKeyType::Importable, None) => Err(TpmKeyError::MissingSecret),
+        (_, None) => Ok(()),
+        (_, Some(bytes)) => match Tpm2b::<MAX_RSA_KEY_BYTES>::cast(bytes) {
+            Ok(seed) if !seed.is_empty() => Ok(()),
+            _ => Err(TpmKeyError::InvalidSecret),
+        },
     }
-
-    let Some(payload_len) = secret.first_chunk::<2>() else {
-        return Err(TpmKeyError::InvalidSecret);
-    };
-    let payload_len = usize::from(u16::from_be_bytes(*payload_len));
-
-    if secret.len() != payload_len + 2 || payload_len > MAX_RSA_KEY_BYTES {
-        return Err(TpmKeyError::InvalidSecret);
-    }
-
-    Ok(())
 }
 
 impl Default for TpmKeyFile {
@@ -136,32 +181,69 @@ impl Default for TpmKeyFile {
 }
 
 impl TpmKeyFile {
-    fn marshal_field<T: TpmMarshal + TpmSized>(obj: &T) -> Result<Vec<u8>, TpmKeyError> {
-        let mut buf = vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)];
-        let mut writer = TpmWriter::new(&mut buf);
-        obj.marshal(&mut writer).map_err(TpmKeyError::Marshal)?;
-        let len = writer.len();
-        buf.truncate(len);
-        Ok(buf)
-    }
-
-    /// Creates an empty file with the loadable key type and parent handle zero.
+    /// Creates an empty loadable key. Prefer [`Self::from_parts`] for new keys.
     #[must_use]
     pub fn new() -> Self {
-        let public = Tpm2bPublic::default();
-        TpmKeyFile {
-            kind: TpmKeyType::Loadable,
+        Self::from_fields(
+            TpmKeyType::Loadable,
+            TpmHandle::from(0),
+            &Tpm2bPublic::default(),
+            &Tpm2bPrivate::default(),
+            None,
+        )
+    }
+
+    /// Constructs a key from its TPM areas and optional encrypted import seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TpmKeyError::Marshal`] if a field cannot be encoded, or a
+    /// validation error if the algorithm or seed does not match `kind`.
+    pub fn from_parts(
+        kind: TpmKeyType,
+        parent: TpmHandle,
+        public: &Tpm2bPublic,
+        private: &Tpm2bPrivate,
+        secret: Option<&Tpm2bEncryptedSecret>,
+    ) -> Result<Self, TpmKeyError> {
+        let key = Self::from_fields(kind, parent, public, private, secret);
+        key.validate_fields()?;
+        Ok(key)
+    }
+
+    fn from_fields(
+        kind: TpmKeyType,
+        parent: TpmHandle,
+        public: &Tpm2bPublic,
+        private: &Tpm2bPrivate,
+        secret: Option<&Tpm2bEncryptedSecret>,
+    ) -> Self {
+        Self {
+            kind,
+            parent,
+            public_alg: public.inner.object_type,
+            public: EncodedField::marshal(public),
+            private: EncodedField::marshal(private),
+            secret: secret.map(EncodedField::marshal),
             empty_auth: false,
             policy: Vec::new(),
-            secret: Vec::new(),
             auth_policy: None,
             description: None,
-            public_alg: public.inner.object_type,
-            public: Self::marshal_field(&public).unwrap_or_default(),
-            private: Self::marshal_field(&Tpm2bPrivate::default()).unwrap_or_default(),
-            parent: TpmHandle::from(0),
             rsa_parent: false,
         }
+    }
+
+    fn validate_fields(&self) -> Result<(), TpmKeyError> {
+        self.public.checked()?;
+        self.private.checked()?;
+        self.kind.validate_algorithm(self.public_alg)?;
+        tpm_validate_secret(
+            self.kind,
+            self.secret
+                .as_ref()
+                .map(EncodedField::checked)
+                .transpose()?,
+        )
     }
 
     /// Sets the key type used to select the ASN.1 object identifier.
@@ -176,14 +258,14 @@ impl TpmKeyFile {
     #[allow(clippy::needless_pass_by_value)]
     pub fn with_public(mut self, public: Tpm2bPublic) -> Self {
         self.public_alg = public.inner.object_type;
-        self.public = Self::marshal_field(&public).unwrap_or_default();
+        self.public = EncodedField::marshal(&public);
         self
     }
 
     /// Marshals the private area for storage in the file.
     #[must_use]
     pub fn with_private(mut self, private: Tpm2bPrivate) -> Self {
-        self.private = Self::marshal_field(&private).unwrap_or_default();
+        self.private = EncodedField::marshal(&private);
         self
     }
 
@@ -195,8 +277,7 @@ impl TpmKeyFile {
     /// valid `TPM2B_PUBLIC` envelope or its object type is invalid.
     pub fn with_public_bytes(mut self, public: &[u8]) -> Result<Self, TpmKeyError> {
         self.public_alg = tpm_public_alg(public).map_err(TpmKeyError::Unmarshal)?;
-        self.public.clear();
-        self.public.extend_from_slice(public);
+        self.public.replace(public);
         Ok(self)
     }
 
@@ -208,8 +289,7 @@ impl TpmKeyFile {
     /// valid `TPM2B_PRIVATE` envelope.
     pub fn with_private_bytes(mut self, private: &[u8]) -> Result<Self, TpmKeyError> {
         tpm_private(private).map_err(TpmKeyError::Unmarshal)?;
-        self.private.clear();
-        self.private.extend_from_slice(private);
+        self.private.replace(private);
         Ok(self)
     }
 
@@ -227,12 +307,19 @@ impl TpmKeyFile {
         self
     }
 
+    /// Takes ownership of the policy commands and their encoded bodies.
+    #[must_use]
+    pub fn with_owned_policy(mut self, policy: Vec<TpmKeyPolicyCommand>) -> Self {
+        self.policy = policy;
+        self
+    }
+
     /// Sets the `secret` field, storing it as a fully marshaled
     /// `TPM2B_ENCRYPTED_SECRET` (two-byte size prefix followed by the payload)
     /// as required by section 3.1.4 of the TPMKEY draft.
     #[must_use]
     pub fn with_secret(mut self, secret: &Tpm2bEncryptedSecret) -> Self {
-        self.secret = Self::marshal_field(secret).unwrap_or_default();
+        self.secret = Some(EncodedField::marshal(secret));
         self
     }
 
@@ -294,7 +381,7 @@ impl TpmKeyFile {
     /// field, or an empty slice when the field is absent.
     #[must_use]
     pub fn secret(&self) -> &[u8] {
-        &self.secret
+        self.secret.as_ref().map_or(&[], EncodedField::bytes)
     }
 
     /// Borrows the optional `authPolicy` entries.
@@ -324,13 +411,13 @@ impl TpmKeyFile {
     /// Borrows the marshaled `TPM2B_PUBLIC`, including its size prefix.
     #[must_use]
     pub fn public(&self) -> &[u8] {
-        &self.public
+        self.public.bytes()
     }
 
     /// Borrows the marshaled `TPM2B_PRIVATE`, including its size prefix.
     #[must_use]
     pub fn private(&self) -> &[u8] {
-        &self.private
+        self.private.bytes()
     }
 
     /// Returns the object type from the public area, not the Name algorithm.
@@ -343,6 +430,8 @@ impl TpmKeyFile {
     ///
     /// # Errors
     ///
+    /// Returns [`TpmKeyError::Marshal`] for a failed builder operation or
+    /// [`TpmKeyError::InvalidKeyAlgorithm`] for a mismatched public area.
     /// Returns [`Asn1Encode`](TpmKeyError::Asn1Encode) when ASN.1
     /// DER encoding fails.
     /// Returns [`MissingSecret`](TpmKeyError::MissingSecret),
@@ -393,6 +482,8 @@ impl TpmKeyFile {
     ///
     /// # Errors
     ///
+    /// Returns [`TpmKeyError::Marshal`] for a failed builder operation or
+    /// [`TpmKeyError::InvalidKeyAlgorithm`] for a mismatched public area.
     /// Returns [`Asn1Encode`](TpmKeyError::Asn1Encode) when ASN.1
     /// DER encoding fails.
     /// Returns [`MissingSecret`](TpmKeyError::MissingSecret),
@@ -404,7 +495,7 @@ impl TpmKeyFile {
     /// Returns [`InvalidParent`](TpmKeyError::InvalidParent) when `rsaParent`
     /// is set for a non-permanent parent handle.
     pub fn to_der(&self) -> Result<Vec<u8>, TpmKeyError> {
-        tpm_validate_secret(self.kind, &self.secret)?;
+        self.validate_fields()?;
 
         if self.rsa_parent && (self.parent.value() >> 24) != 0x40 {
             return Err(TpmKeyError::InvalidParent(self.parent.value()));
@@ -470,11 +561,10 @@ impl TpmKeyFile {
 
         let empty_auth = if self.empty_auth { Some(true) } else { None };
         let rsa_parent = if self.rsa_parent { Some(true) } else { None };
-        let secret = if self.secret.is_empty() {
-            None
-        } else {
-            Some(OctetString::from_slice(&self.secret))
-        };
+        let secret = self
+            .secret
+            .as_ref()
+            .map(|field| OctetString::from_slice(field.bytes()));
 
         TpmKeyAsn1 {
             key_type: oid,
@@ -485,8 +575,8 @@ impl TpmKeyFile {
             description: self.description.as_deref().map(Utf8String::from),
             rsa_parent,
             parent: self.parent.into(),
-            pubkey: OctetString::from_slice(&self.public),
-            privkey: OctetString::from_slice(&self.private),
+            pubkey: OctetString::from_slice(self.public()),
+            privkey: OctetString::from_slice(self.private()),
         }
     }
 
@@ -494,41 +584,23 @@ impl TpmKeyFile {
         let public_alg = tpm_public_alg(&asn1.pubkey).map_err(TpmKeyError::Unmarshal)?;
         tpm_private(&asn1.privkey).map_err(TpmKeyError::Unmarshal)?;
 
-        let kind = if asn1.key_type == OID_LOADABLE_KEY || asn1.key_type == OID_IMPORTABLE_KEY {
-            let key_type = if asn1.key_type == OID_LOADABLE_KEY {
-                TpmKeyType::Loadable
-            } else {
-                TpmKeyType::Importable
-            };
-            if public_alg != TpmAlgId::Rsa
-                && public_alg != TpmAlgId::Ecc
-                && public_alg != TpmAlgId::KeyedHash
-            {
-                return Err(TpmKeyError::InvalidKeyAlgorithm(key_type, public_alg));
-            }
-            key_type
+        let kind = if asn1.key_type == OID_LOADABLE_KEY {
+            TpmKeyType::Loadable
+        } else if asn1.key_type == OID_IMPORTABLE_KEY {
+            TpmKeyType::Importable
         } else if asn1.key_type == OID_SEALED_DATA {
-            if public_alg != TpmAlgId::KeyedHash {
-                return Err(TpmKeyError::InvalidKeyAlgorithm(
-                    TpmKeyType::SealedData,
-                    public_alg,
-                ));
-            }
             TpmKeyType::SealedData
         } else {
             return Err(TpmKeyError::InvalidOid(asn1.key_type));
         };
+        kind.validate_algorithm(public_alg)?;
 
         if asn1.rsa_parent == Some(true) && (asn1.parent >> 24) != 0x40 {
             return Err(TpmKeyError::InvalidParent(asn1.parent));
         }
 
-        let secret = asn1
-            .secret
-            .as_ref()
-            .map_or_else(Vec::new, |secret| secret.to_vec());
-
-        tpm_validate_secret(kind, &secret)?;
+        tpm_validate_secret(kind, asn1.secret.as_deref())?;
+        let secret = asn1.secret.map(|bytes| EncodedField::Bytes(bytes.to_vec()));
 
         let policy = asn1
             .policy
@@ -552,8 +624,8 @@ impl TpmKeyFile {
 
         Ok(Self {
             kind,
-            public: asn1.pubkey.to_vec(),
-            private: asn1.privkey.to_vec(),
+            public: EncodedField::Bytes(asn1.pubkey.to_vec()),
+            private: EncodedField::Bytes(asn1.privkey.to_vec()),
             public_alg,
             parent: TpmUint32::new(asn1.parent),
             empty_auth,

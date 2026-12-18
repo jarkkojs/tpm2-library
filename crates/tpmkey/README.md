@@ -29,6 +29,15 @@ values, including their two-byte length fields.
 | Importable key | Import the duplicate with its encrypted seed, then load. |
 | Sealed data    | Load the object and authorize `TPM2_Unseal`.             |
 
+Use `TpmKeyFile::from_parts` to build a file from typed public and private
+areas. Supply the encrypted seed for an importable key or importable sealed
+object only. Construction returns an error if a field cannot be marshaled or
+if the algorithm or seed does not match the key type. The older `new` builder
+reports field errors at `to_der` or `to_pem` instead.
+
+Use `with_owned_policy` to move a command vector into the file. `with_policy`
+copies the commands and their bodies from a borrowed slice.
+
 ## Policy commands
 
 Each policy command consists of a command code and a TPMKey policy body.
