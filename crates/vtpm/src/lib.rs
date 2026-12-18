@@ -16,6 +16,7 @@ mod policy;
 pub use policy::*;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     fs::{self, File},
     io::{self, Write},
@@ -158,38 +159,47 @@ impl VtpmKey {
         })
     }
 
-    /// Rejects records that [`VtpmKey::load`] would refuse, so that a cached key
-    /// is never silently discarded on the next start.
-    fn check_limits(&self) -> Result<(), VtpmError> {
-        if self.policy.len() > MAX_POLICY_COMMANDS {
-            return Err(VtpmError::TooManyPolicies(self.policy.len()));
+    fn new(
+        handle: TpmHandle,
+        public: &TpmtPublic,
+        parent: &TpmtPublic,
+        context: TpmsContext,
+        policy: Cow<'_, [Box<dyn VtpmPolicyCommand>]>,
+    ) -> Result<Self, VtpmError> {
+        if policy.len() > MAX_POLICY_COMMANDS {
+            return Err(VtpmError::TooManyPolicies(policy.len()));
         }
-
-        let len = self.serialized_len();
-        if len > MAX_RECORD_SIZE {
-            return Err(VtpmError::RecordTooLarge(len));
-        }
-
-        Ok(())
+        let key = Self {
+            version: TpmUint32::new(VERSION),
+            handle,
+            public: public.clone(),
+            parent: parent.clone(),
+            context,
+            policy: policy.into_owned(),
+        };
+        key.serialized_len()?;
+        Ok(key)
     }
 
     /// Returns the exact serialized length of this cache record.
-    fn serialized_len(&self) -> usize {
-        TpmSized::len(&self.version)
+    fn serialized_len(&self) -> Result<usize, VtpmError> {
+        let mut len = TpmSized::len(&self.version)
             + TpmSized::len(&self.handle)
             + TpmSized::len(&self.public)
             + TpmSized::len(&self.parent)
             + TpmSized::len(&self.context)
-            + size_of::<u32>()
-            + self
-                .policy
-                .iter()
-                .map(|command| command.len())
-                .sum::<usize>()
+            + size_of::<u32>();
+        for command in &self.policy {
+            len = len.saturating_add(command.len());
+        }
+        if len > MAX_RECORD_SIZE {
+            return Err(VtpmError::RecordTooLarge(len));
+        }
+        Ok(len)
     }
 
     fn save(&self, path: &Path) -> Result<(), VtpmError> {
-        let mut buf = vec![0u8; self.serialized_len()];
+        let mut buf = vec![0u8; self.serialized_len()?];
         let len = {
             let mut writer = TpmWriter::new(&mut buf);
             self.version
@@ -579,15 +589,33 @@ impl<'a> VtpmCache<'a> {
         parent_public: &TpmtPublic,
         policy: Option<&[Box<dyn VtpmPolicyCommand>]>,
     ) -> Result<TpmHandle, VtpmError> {
-        let mut key = VtpmKey {
-            version: TpmUint32::new(VERSION),
-            handle: TpmUint32::new(TRANSIENT_START),
-            public: public.clone(),
-            parent: parent_public.clone(),
+        self.save_transient_with_policy(
             context,
-            policy: policy.map(<[_]>::to_vec).unwrap_or_default(),
-        };
-        key.check_limits()?;
+            public,
+            parent_public,
+            Cow::Borrowed(policy.unwrap_or_default()),
+        )
+    }
+
+    /// Like [`Self::save_transient`], but accepts an owned policy without cloning it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::save_transient`].
+    pub fn save_transient_with_policy(
+        &mut self,
+        context: TpmsContext,
+        public: &TpmtPublic,
+        parent_public: &TpmtPublic,
+        policy: Cow<'_, [Box<dyn VtpmPolicyCommand>]>,
+    ) -> Result<TpmHandle, VtpmError> {
+        let mut key = VtpmKey::new(
+            TpmUint32::new(TRANSIENT_START),
+            public,
+            parent_public,
+            context,
+            policy,
+        )?;
         let name = tpm_make_name(&key.public)?;
 
         for i in 0..TRANSIENT_COUNT {
@@ -640,22 +668,40 @@ impl<'a> VtpmCache<'a> {
         parent_public: &TpmtPublic,
         policy: Option<&[Box<dyn VtpmPolicyCommand>]>,
     ) -> Result<(), VtpmError> {
+        self.save_persistent_with_policy(
+            handle,
+            public,
+            parent_public,
+            Cow::Borrowed(policy.unwrap_or_default()),
+        )
+    }
+
+    /// Like [`Self::save_persistent`], but accepts an owned policy without cloning it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::save_persistent`].
+    pub fn save_persistent_with_policy(
+        &mut self,
+        handle: TpmHandle,
+        public: &TpmtPublic,
+        parent_public: &TpmtPublic,
+        policy: Cow<'_, [Box<dyn VtpmPolicyCommand>]>,
+    ) -> Result<(), VtpmError> {
         Self::check_persistent(handle)?;
 
-        let key = VtpmKey {
-            version: TpmUint32::new(VERSION),
+        let key = VtpmKey::new(
             handle,
-            public: public.clone(),
-            parent: parent_public.clone(),
-            context: TpmsContext {
+            public,
+            parent_public,
+            TpmsContext {
                 sequence: TpmUint64::new(0),
                 saved_handle: TpmHandle::default(),
                 hierarchy: TpmRh::Owner,
                 context_blob: TpmBuffer::default(),
             },
-            policy: policy.map(<[_]>::to_vec).unwrap_or_default(),
-        };
-        key.check_limits()?;
+            policy,
+        )?;
 
         let name = tpm_make_name(&key.public)?;
 

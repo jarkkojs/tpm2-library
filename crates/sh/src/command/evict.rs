@@ -71,7 +71,13 @@ impl Task for Evict {
         if let Some(cache) = task_state.cache.as_mut()
             && let Some((public, parent, policy)) = cached
         {
-            cache.save_persistent(persistent_handle, &public, &parent, Some(&policy))?;
+            cache.save_persistent_with_policy(
+                persistent_handle,
+                &public,
+                &parent,
+                policy.into(),
+            )?;
+            cache.flush()?;
             cache.remove(TpmUint32::new(input_handle))?;
         }
         Ok(())

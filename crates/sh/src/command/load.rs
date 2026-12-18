@@ -192,7 +192,7 @@ impl Task for Load {
             object_handle,
             &cmd.in_public.inner,
             &parent_public.inner,
-            (!policy_blob.is_empty()).then_some(policy_blob.as_slice()),
+            policy_blob,
         )?;
 
         writeln!(writer, "{vhandle:08x}")?;

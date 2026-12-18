@@ -138,7 +138,7 @@ impl CreatePrimary {
             object_handle,
             &resp.out_public.inner,
             &Tpm2bPublic::default().inner,
-            Some(policy_blob).as_deref(),
+            policy_blob,
         )?;
         writeln!(writer, "{vhandle:08x}")?;
         Ok(())

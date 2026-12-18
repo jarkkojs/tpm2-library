@@ -166,14 +166,17 @@ impl TaskState<'_> {
         handle: TpmHandle,
         public: &TpmtPublic,
         parent_public: &TpmtPublic,
-        policy: Option<&[Box<dyn VtpmPolicyCommand>]>,
+        policy: Vec<Box<dyn VtpmPolicyCommand>>,
     ) -> Result<TpmHandle> {
         let Some(cache) = self.cache.as_mut() else {
             self.untrack(handle);
             return Ok(handle);
         };
         let context = device.save_context(handle).map_err(device_err)?;
-        Ok(cache.save_transient(context, public, parent_public, policy)?)
+        let handle =
+            cache.save_transient_with_policy(context, public, parent_public, policy.into())?;
+        cache.flush()?;
+        Ok(handle)
     }
 
     /// Returns the authorization for a handle, or the default empty password.
