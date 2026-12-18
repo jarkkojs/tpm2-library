@@ -60,13 +60,14 @@ pub const OID_SEALED_DATA: rasn::prelude::ObjectIdentifier =
         2, 23, 133, 10, 1, 5,
     ]));
 
-use std::convert::TryFrom;
+use std::fmt;
 use tpm2_protocol::{
     TpmError, TpmMarshal, TpmSized, TpmWriter,
     basic::{Tpm2b, TpmHandle},
     constant::{MAX_PRIVATE_SIZE, MAX_RSA_KEY_BYTES, TPM_MAX_COMMAND_SIZE},
     data::{Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, Tpm2bPublicWire, TpmAlgId, TpmHt},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 /// The type of the TPM key as defined by the OID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,15 +92,24 @@ impl TpmKeyType {
 }
 
 /// The infallible builder reports field errors when the file is encoded.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum EncodedField {
-    Bytes(Vec<u8>),
+    Bytes(Zeroizing<Vec<u8>>),
     Failed(Box<TpmError>),
+}
+
+impl fmt::Debug for EncodedField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bytes(bytes) => write!(f, "[{} bytes]", bytes.len()),
+            Self::Failed(error) => f.debug_tuple("Failed").field(error).finish(),
+        }
+    }
 }
 
 impl EncodedField {
     fn marshal<T: TpmMarshal + TpmSized>(obj: &T) -> Self {
-        let mut buf = vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)];
+        let mut buf = Zeroizing::new(vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)]);
         let mut writer = TpmWriter::new(&mut buf);
         if let Err(error) = obj.marshal(&mut writer) {
             return Self::Failed(Box::new(error));
@@ -125,8 +135,11 @@ impl EncodedField {
 
     fn replace(&mut self, bytes: &[u8]) {
         match self {
-            Self::Bytes(buf) => bytes.clone_into(buf),
-            Self::Failed(_) => *self = Self::Bytes(bytes.to_vec()),
+            Self::Bytes(buf) => {
+                buf.zeroize();
+                buf.extend_from_slice(bytes);
+            }
+            Self::Failed(_) => *self = Self::Bytes(Zeroizing::new(bytes.to_vec())),
         }
     }
 }
@@ -455,7 +468,9 @@ impl TpmKeyFile {
         let der = self.to_der()?;
         let pem = Pem::new("TSS2 PRIVATE KEY", der);
         let cfg = EncodeConfig::new().set_line_ending(LineEnding::LF);
-        Ok(pem::encode_config(&pem, cfg))
+        let encoded = pem::encode_config(&pem, cfg);
+        pem.into_contents().zeroize();
+        Ok(encoded)
     }
 
     /// Decodes a PEM-encoded `TPMKey` file.
@@ -482,11 +497,13 @@ impl TpmKeyFile {
     /// unknown or non-policy TPM command code.
     pub fn from_pem(pem_bytes: &[u8]) -> Result<Self, TpmKeyError> {
         let pem = pem::parse(pem_bytes).map_err(TpmKeyError::Pem)?;
-        if pem.tag() == "TSS2 PRIVATE KEY" {
+        let result = if pem.tag() == "TSS2 PRIVATE KEY" {
             Self::from_der(pem.contents())
         } else {
             Err(TpmKeyError::InvalidPemTag(pem.tag().to_string()))
-        }
+        };
+        pem.into_contents().zeroize();
+        result
     }
 
     /// Encodes the key as DER bytes.
@@ -611,7 +628,9 @@ impl TpmKeyFile {
         }
 
         tpm_validate_secret(kind, asn1.secret.as_deref())?;
-        let secret = asn1.secret.map(|bytes| EncodedField::Bytes(bytes.to_vec()));
+        let secret = asn1
+            .secret
+            .map(|bytes| EncodedField::Bytes(Zeroizing::new(bytes.to_vec())));
 
         let policy = asn1
             .policy
@@ -635,8 +654,8 @@ impl TpmKeyFile {
 
         Ok(Self {
             kind,
-            public: EncodedField::Bytes(asn1.pubkey.to_vec()),
-            private: EncodedField::Bytes(asn1.privkey.to_vec()),
+            public: EncodedField::Bytes(Zeroizing::new(asn1.pubkey.to_vec())),
+            private: EncodedField::Bytes(Zeroizing::new(asn1.privkey.to_vec())),
             public_alg,
             parent: TpmHandle::new(asn1.parent),
             empty_auth,

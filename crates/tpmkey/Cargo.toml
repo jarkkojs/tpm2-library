@@ -14,3 +14,4 @@ pem.workspace = true
 rasn = "0.30"
 thiserror.workspace = true
 tpm2-protocol.workspace = true
+zeroize.workspace = true
