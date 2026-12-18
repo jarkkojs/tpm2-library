@@ -379,7 +379,7 @@ impl Read {
         }
     }
 
-    fn read_nv_index(
+    pub(super) fn read_nv_index(
         session: &mut TaskState,
         device: &mut TpmDevice,
         handle: u32,

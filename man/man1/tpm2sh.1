@@ -148,7 +148,7 @@ Specify a decimal number or a hexadecimal number prefixed with
 .BR 0x .
 .SS Keys and sealed data
 .TP
-.B create\-primary \fR[\fB\-H\fI hierarchy\fR] \fIalgorithm
+.B create\-primary \fR[\fB\-H\fI hierarchy\fR] [\fB\-\-ek\fR] \fIalgorithm
 Create a primary key and print its handle.
 The argument to
 .BR \-H " or " \-\-hierarchy
@@ -159,11 +159,39 @@ is
 .BR platform ,
 or
 .BR null .
+.IP
+.B \-\-ek
+selects the endorsement hierarchy and a TCG low-range EK template:
+.B rsa\-2048:sha256
+(NV index 01c00002) or
+.B ecc\-nist\-p256:sha256
+(NV index 01c0000a).
+The template uses AES-128-CFB and PolicySecret for the endorsement hierarchy.
+Do not specify
+.BR \-\-password ,
+.BR \-\-policy ,
+.BR \-\-lock
+or a different hierarchy.
+Supply any endorsement hierarchy authorization with
+.B \-A
+for handle 4000000b.
+.IP
+The command returns a handle only if the generated EK matches the template
+and the public key in the NV certificate.
+This local comparison does not authenticate the certificate.
 .TP
-.BI "create " "parent algorithm"
+.B create \fR[\fB\-\-ak\fR] \fIparent algorithm
 Create a child object under
 .I parent
 and write a PEM-encoded TPMKey file.
+With
+.BR \-\-ak ,
+create a restricted signing key for attestation.
+Use RSA-2048, RSA-3072 or RSA-4096 with RSASSA or RSA-PSS, or NIST P-256,
+P-384 or P-521 with ECDSA.
+Select SHA-256, SHA-384 or SHA-512 for the Name and signature hash.
+The key is fixed to this TPM and parent and cannot be used with
+.BR sign .
 .TP
 .B import \fR[\fB\-\-loadable\fR] \fIparent\fR [\fIalgorithm\fR]
 Read an RSA or EC private key in PEM format and write an importable TPMKey
@@ -691,6 +719,25 @@ and
 $ tpm2sh return\-code 0x101
 TPM_RC_FAILURE
 .EE
+.SS Provision an endorsement key and an attestation key
+On the client, use a private cache directory so that
+.B create
+and
+.B load
+can replay the endorsement policy across invocations.
+This example assumes empty hierarchy authorization.
+.P
+.EX
+export TPM2SH_VTPM=./cache
+ek=$(tpm2sh create\-primary \-\-ek rsa\-2048:sha256)
+tpm2sh create \-\-ak "$ek" ecc\-nist\-p256:sha256:ecdsa \-O ak.tpm
+ak=$(tpm2sh load "$ek" \-I ak.tpm)
+tpm2sh read \-\-public "$ak" > ak.pub
+tpm2sh read 01c00002 > ek.pem
+.EE
+.P
+Send ak.pub and ek.pem to the verifier.
+Keep ak.tpm and the cache on the client.
 .SS Query the TPM on Windows
 In PowerShell, run these commands from the extracted directory:
 .P

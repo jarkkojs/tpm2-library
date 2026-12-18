@@ -35,6 +35,7 @@ tpm2-policy-language.workspace = true
 tpm2-protocol.workspace = true
 tpm2-tpmkey.workspace = true
 tpm2-vtpm.workspace = true
+x509-cert = { version = "0.2.5", default-features = false, features = ["pem", "std"] }
 zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

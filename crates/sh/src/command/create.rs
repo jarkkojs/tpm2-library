@@ -7,6 +7,7 @@
 use crate::{
     cli::Task,
     command::common::{Password, parse_creation_attributes, resolve_public_template},
+    command::credential::AttestationKey,
     command::policy::{self, ObjectPolicy, PolicyArg},
     io::write_key_data,
     task::{TaskContext, TaskState},
@@ -21,7 +22,7 @@ use tpm2_protocol::{
     basic::TpmHandle,
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmCc,
-        TpmlPcrSelection, TpmsSensitiveCreate,
+        TpmaObject, TpmlPcrSelection, TpmsSensitiveCreate,
     },
     frame::{TpmCreateCommand, TpmCreateResponse},
 };
@@ -38,6 +39,10 @@ pub struct Create {
     /// object algorithm, e.g., ecc-nist-p256:sha256 or rsa-2048:sha256:rsassa
     #[argh(positional)]
     pub algorithm: TpmPublicTemplate,
+
+    /// create a restricted RSA or ECC attestation key
+    #[argh(switch)]
+    ak: bool,
 
     /// description to store in the TPMKey file
     #[argh(option, short = 'd')]
@@ -62,6 +67,12 @@ pub struct Create {
 
 impl Task for Create {
     fn validate(&self) -> Result<()> {
+        if self.ak {
+            AttestationKey::validate_parameters(
+                self.algorithm.name_alg(),
+                self.algorithm.public_parms(),
+            )?;
+        }
         policy::validate(&self.policy)
     }
 
@@ -89,12 +100,15 @@ impl Create {
         parent_handle: TpmHandle,
     ) -> Result<(TpmCreateCommand, ObjectPolicy, bool)> {
         let user_auth = Tpm2bAuth::try_from(self.password.as_deref().unwrap_or_default())?;
-        let object_attributes = parse_creation_attributes(
+        let mut object_attributes = parse_creation_attributes(
             self.password.is_some(),
             !self.policy.is_empty(),
             self.lock,
             &self.algorithm,
         )?;
+        if self.ak {
+            object_attributes |= TpmaObject::RESTRICTED;
+        }
 
         let policy =
             ObjectPolicy::compile(&self.policy, task_state, device, self.algorithm.name_alg())?;

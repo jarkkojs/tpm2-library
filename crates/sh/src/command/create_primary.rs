@@ -5,21 +5,24 @@
 use crate::{
     cli::{Hierarchy, Task},
     command::{
+        Read,
         common::{Password, parse_creation_attributes, resolve_public_template},
+        ek::EndorsementKey,
         load::replay_policy,
         policy::{self, ObjectPolicy, PolicyArg},
     },
     task::{TaskContext, TaskState},
 };
-use anyhow::Result;
+use anyhow::{Context, Result, bail, ensure};
 use argh::FromArgs;
 use tpm2_crypto::TpmPublicTemplate;
 use tpm2_device::TpmDevice;
+use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
 use tpm2_protocol::{
-    basic::TpmUint32,
     data::{
-        Tpm2bAuth, Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmRh,
-        TpmlPcrSelection, TpmsSensitiveCreate,
+        Tpm2bAuth, Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmAlgId,
+        TpmEccCurve, TpmRh, TpmlPcrSelection, TpmsEccPoint, TpmsSensitiveCreate, TpmuPublicId,
+        TpmuPublicParms,
     },
     frame::{TpmCreatePrimaryCommand, TpmCreatePrimaryResponse},
 };
@@ -32,9 +35,13 @@ use tpm2_protocol::{
     help_triggers("-h", "--help", "help")
 )]
 pub struct CreatePrimary {
-    /// hierarchy: owner (default), endorsement, platform, or null
-    #[argh(option, short = 'H', default = "Hierarchy::Owner")]
-    pub hierarchy: Hierarchy,
+    /// hierarchy: owner (default), endorsement (default for --ek), platform, or null
+    #[argh(option, short = 'H')]
+    pub hierarchy: Option<Hierarchy>,
+
+    /// create a TCG RSA-2048 or P-256 EK and match its NV certificate
+    #[argh(switch)]
+    ek: bool,
 
     /// key algorithm, e.g., ecc-nist-p256:sha256 or rsa-2048:sha256:rsassa
     #[argh(positional)]
@@ -55,6 +62,26 @@ pub struct CreatePrimary {
 
 impl Task for CreatePrimary {
     fn validate(&self) -> Result<()> {
+        if self.ek {
+            ensure!(
+                matches!(self.hierarchy, None | Some(Hierarchy::Endorsement))
+                    && self.password.is_none()
+                    && self.policy.is_empty()
+                    && !self.lock,
+                "--ek requires the endorsement hierarchy and forbids --password, --policy and --lock"
+            );
+            let supported = match self.algorithm.public_parms() {
+                TpmuPublicParms::Rsa(rsa) => rsa.key_bits.value() == 2048,
+                TpmuPublicParms::Ecc(ecc) => ecc.curve_id == TpmEccCurve::NistP256,
+                _ => false,
+            };
+            ensure!(
+                supported
+                    && self.algorithm.is_storage_parent()
+                    && self.algorithm.name_alg() == TpmAlgId::Sha256,
+                "--ek requires rsa-2048:sha256 or ecc-nist-p256:sha256"
+            );
+        }
         policy::validate(&self.policy)
     }
 
@@ -70,6 +97,42 @@ impl Task for CreatePrimary {
 }
 
 impl CreatePrimary {
+    pub(super) fn ek_policy(
+        task_state: &TaskState,
+        device: &mut TpmDevice,
+    ) -> Result<ObjectPolicy> {
+        let expression = TpmPolicyExpression::Secret {
+            auth_handle: Box::new(TpmPolicyExpression::Handle(
+                TpmRh::Endorsement.value().into(),
+            )),
+            copy_ref: None,
+        };
+        let (commands, digest) = expression
+            .compile(TpmAlgId::Sha256, &TpmPolicyContext::builder().build()?)?
+            .into_parts();
+        let (common, paths) = task_state.save_key_policy(device, commands)?;
+        Ok(ObjectPolicy {
+            digest,
+            common,
+            paths,
+        })
+    }
+
+    fn certified_id(
+        task_state: &mut TaskState,
+        device: &mut TpmDevice,
+        kind: TpmAlgId,
+    ) -> Result<TpmuPublicId> {
+        let index = match kind {
+            TpmAlgId::Rsa => 0x01c0_0002,
+            TpmAlgId::Ecc => 0x01c0_000a,
+            _ => bail!("unsupported EK type"),
+        };
+        let der = Read::read_nv_index(task_state, device, index)
+            .with_context(|| format!("reading EK certificate at {index:08x}"))?;
+        EndorsementKey::certified_id(&der)
+    }
+
     /// Builds the TPM2_CreatePrimary command.
     ///
     /// # Errors
@@ -80,24 +143,41 @@ impl CreatePrimary {
         task_state: &mut TaskState,
         device: &mut TpmDevice,
     ) -> Result<(TpmCreatePrimaryCommand, ObjectPolicy)> {
-        let primary_handle: TpmRh = self.hierarchy.into();
+        let primary_handle = if self.ek {
+            TpmRh::Endorsement
+        } else {
+            self.hierarchy.unwrap_or_default().into()
+        };
 
         let user_auth = Tpm2bAuth::try_from(self.password.as_deref().unwrap_or_default())?;
         let object_attributes = parse_creation_attributes(
             self.password.is_some(),
-            !self.policy.is_empty(),
-            self.lock,
+            self.ek || !self.policy.is_empty(),
+            self.ek || self.lock,
             &self.algorithm,
         )?;
 
-        let policy =
-            ObjectPolicy::compile(&self.policy, task_state, device, self.algorithm.name_alg())?;
-        anyhow::ensure!(
+        let policy = if self.ek {
+            Self::ek_policy(task_state, device)?
+        } else {
+            ObjectPolicy::compile(&self.policy, task_state, device, self.algorithm.name_alg())?
+        };
+        ensure!(
             policy.auth_value().is_none(),
             "authvalue() is supported only by seal"
         );
-        let public_area =
+        let mut public_area =
             resolve_public_template(&self.algorithm, object_attributes, policy.digest)?;
+        if self.ek {
+            public_area.unique = match public_area.object_type {
+                TpmAlgId::Rsa => TpmuPublicId::Rsa([0; 256].as_slice().try_into()?),
+                TpmAlgId::Ecc => TpmuPublicId::Ecc(TpmsEccPoint {
+                    x: [0; 32].as_slice().try_into()?,
+                    y: [0; 32].as_slice().try_into()?,
+                }),
+                _ => bail!("unsupported EK type"),
+            };
+        }
 
         let cmd = TpmCreatePrimaryCommand {
             in_sensitive: Tpm2bSensitiveCreate {
@@ -123,15 +203,22 @@ impl CreatePrimary {
     ) -> Result<()> {
         let (cmd, policy) = self.build_command(task_state, device)?;
         let policy_blob = replay_policy(&policy.common, &policy.paths)?;
-        let primary_handle: TpmRh = self.hierarchy.into();
-
-        let auth = task_state.auth_for(TpmUint32::new(primary_handle as u32));
+        let auth = task_state.auth_for(cmd.handles[0]);
 
         let resp = task_state.execute(device, &cmd, Some(&auth))?;
         let resp = resp.unmarshal::<TpmCreatePrimaryResponse>()?;
 
         let object_handle = resp.handles[0];
         task_state.track(device, object_handle)?;
+        if self.ek {
+            let mut expected = cmd.in_public.inner;
+            expected.unique = Self::certified_id(task_state, device, expected.object_type)?;
+            ensure!(
+                resp.out_public.inner == expected,
+                "generated EK does not match the template and NV certificate"
+            );
+            task_state.remember_object_name(object_handle, &resp.out_public.inner, resp.name)?;
+        }
 
         let vhandle = task_state.save_transient(
             device,
