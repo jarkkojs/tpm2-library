@@ -240,10 +240,15 @@ impl<'a> Iterator for Tokens<'a> {
 fn parse_or(
     tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
+    depth: usize,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
-    let mut expr = parse_and(tokens, context)?;
+    // Only grouping and secret arguments recurse. Flat chains are iterative.
+    if depth > 32 {
+        return Err(TpmPolicyError::InvalidExpression);
+    }
+    let mut expr = parse_and(tokens, context, depth)?;
     while tokens.next_if_eq(&Token::Or).is_some() {
-        let rhs = parse_and(tokens, context)?;
+        let rhs = parse_and(tokens, context, depth)?;
         if let TpmPolicyExpression::Or(terms) = &mut expr {
             terms.push(rhs);
         } else {
@@ -256,10 +261,11 @@ fn parse_or(
 fn parse_and(
     tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
+    depth: usize,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
-    let mut expr = parse_primary(tokens, context)?;
+    let mut expr = parse_primary(tokens, context, depth)?;
     while tokens.next_if_eq(&Token::And).is_some() {
-        let rhs = parse_primary(tokens, context)?;
+        let rhs = parse_primary(tokens, context, depth)?;
         if let TpmPolicyExpression::And(factors) = &mut expr {
             factors.push(rhs);
         } else {
@@ -280,12 +286,13 @@ fn command_name(code: TpmCc) -> impl Iterator<Item = char> {
 fn parse_primary(
     tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
+    depth: usize,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
     let token = tokens.next().ok_or(TpmPolicyError::UnexpectedEnd)?;
 
     match token {
         Token::LParen => {
-            let expr = parse_or(tokens, context)?;
+            let expr = parse_or(tokens, context, depth + 1)?;
             if tokens.next() != Some(Token::RParen) {
                 return Err(TpmPolicyError::ParenthesisMismatch);
             }
@@ -317,7 +324,7 @@ fn parse_primary(
                 Ok(TpmPolicyExpression::CommandCode(code))
             }
             "pcr" => parse_pcr_call(tokens, context),
-            "secret" => parse_secret_call(tokens, context),
+            "secret" => parse_secret_call(tokens, context, depth + 1),
             _ => parse_literal(name),
         },
         _ => Err(TpmPolicyError::InvalidToken(token.to_string())),
@@ -392,6 +399,7 @@ fn parse_pcr_call(
 fn parse_secret_call(
     tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
+    depth: usize,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
     match tokens.next() {
         Some(Token::LParen) => {}
@@ -403,8 +411,8 @@ fn parse_secret_call(
         }
     }
 
-    let auth_handle =
-        parse_or(tokens, context).map_err(|e| TpmPolicyError::InvalidToken(e.to_string()))?;
+    let auth_handle = parse_or(tokens, context, depth)
+        .map_err(|e| TpmPolicyError::InvalidToken(e.to_string()))?;
 
     let copy_ref = if tokens.next_if_eq(&Token::Comma).is_some() {
         let ident = match tokens.next() {

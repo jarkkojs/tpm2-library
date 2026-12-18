@@ -41,6 +41,8 @@ and run the commands before the operation they authorize.
 Spell command names in lowercase without underscores, as in `cc(pcrread)`.
 For `secret`, supply the object's Name through `with_name` before compiling.
 The authorization itself is needed when running the policy.
+The parser allows up to 32 nested groups and `secret` calls. Flat `and` and
+`or` chains do not consume nesting levels.
 
 ## Allow either of two boot states
 

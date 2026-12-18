@@ -142,13 +142,14 @@ impl TpmPolicyExpression {
     /// # Errors
     ///
     /// Returns a [`TpmPolicyError`] for invalid syntax, malformed handles,
-    /// invalid PCR selections, or trailing tokens.
+    /// invalid PCR selections, trailing tokens, or more than 32 nested
+    /// groups and `secret` calls.
     pub fn parse(
         input: &str,
         context: &TpmPolicyContext,
     ) -> Result<TpmPolicyExpression, TpmPolicyError> {
         let mut iter = crate::Tokens(input).peekable();
-        let expr = crate::parse_or(&mut iter, context)?;
+        let expr = crate::parse_or(&mut iter, context, 0)?;
 
         match iter.next() {
             None => Ok(expr),
