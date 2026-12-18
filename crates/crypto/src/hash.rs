@@ -7,6 +7,8 @@
 use crate::TpmCryptoError;
 use openssl::{
     hash::{Hasher, MessageDigest},
+    md::Md,
+    md_ctx::MdCtx,
     memcmp,
     pkey::PKey,
     sign::Signer,
@@ -16,6 +18,7 @@ use tpm2_protocol::{
     constant::MAX_DIGEST_SIZE,
     data::{Tpm2bDigest, TpmAlgId},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 /// TPM 2.0 hash algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, Display)]
@@ -242,14 +245,16 @@ impl TpmHash {
     ) -> Result<Vec<u8>, TpmCryptoError> {
         let (key_bytes, _) = checked_kdf_key_bits(key_bits)?;
         let mut key_stream = vec![0; key_bytes];
-        let len = self.kdfa_into(
-            hmac_key,
-            label,
-            context_a,
-            context_b,
-            key_bits,
-            &mut key_stream,
-        )?;
+        let len = self
+            .kdfa_into(
+                hmac_key,
+                label,
+                context_a,
+                context_b,
+                key_bits,
+                &mut key_stream,
+            )
+            .inspect_err(|_| key_stream.zeroize())?;
         key_stream.truncate(len);
         Ok(key_stream)
     }
@@ -290,7 +295,7 @@ impl TpmHash {
         let md = (*self).into();
         let pkey = PKey::hmac(hmac_key).map_err(TpmCryptoError::Openssl)?;
         let mut offset = 0;
-        let mut block = [0u8; MAX_DIGEST_SIZE];
+        let mut block = Zeroizing::new([0; MAX_DIGEST_SIZE]);
         let block_len = self.size();
 
         while offset < key_bytes {
@@ -345,7 +350,9 @@ impl TpmHash {
     ) -> Result<Vec<u8>, TpmCryptoError> {
         let (key_bytes, _) = checked_kdf_key_bits(key_bits)?;
         let mut key_stream = vec![0; key_bytes];
-        let len = self.kdfe_into(z, label, context_u, context_v, key_bits, &mut key_stream)?;
+        let len = self
+            .kdfe_into(z, label, context_u, context_v, key_bits, &mut key_stream)
+            .inspect_err(|_| key_stream.zeroize())?;
         key_stream.truncate(len);
         Ok(key_stream)
     }
@@ -372,11 +379,17 @@ impl TpmHash {
     ) -> Result<usize, TpmCryptoError> {
         let (key_bytes, _) = checked_kdf_key_bits(key_bits)?;
         check_output_len(output, key_bytes)?;
+        if key_bytes == 0 {
+            return Ok(0);
+        }
 
         let (label_data, terminator) = split_label_and_terminator(label);
 
         let mut counter: u32 = 1;
-        let md = (*self).into();
+        let nid = MessageDigest::from(*self).type_();
+        let md = Md::from_nid(nid).ok_or(TpmCryptoError::InvalidMessageDigestNid(nid))?;
+        let mut hasher = MdCtx::new().map_err(TpmCryptoError::Openssl)?;
+        let mut block = Zeroizing::new([0; MAX_DIGEST_SIZE]);
         let mut offset = 0;
 
         while offset < key_bytes {
@@ -390,15 +403,19 @@ impl TpmHash {
                 context_v,
             ];
 
-            let mut hasher = Hasher::new(md).map_err(TpmCryptoError::Openssl)?;
+            hasher.digest_init(md).map_err(TpmCryptoError::Openssl)?;
             for chunk in &digest_payload {
-                hasher.update(chunk).map_err(TpmCryptoError::Openssl)?;
+                hasher
+                    .digest_update(chunk)
+                    .map_err(TpmCryptoError::Openssl)?;
             }
-            let result = hasher.finish().map_err(TpmCryptoError::Openssl)?;
+            let len = hasher
+                .digest_final(&mut *block)
+                .map_err(TpmCryptoError::Openssl)?;
 
             let remaining = key_bytes - offset;
-            let to_take = remaining.min(result.len());
-            output[offset..offset + to_take].copy_from_slice(&result[..to_take]);
+            let to_take = remaining.min(len);
+            output[offset..offset + to_take].copy_from_slice(&block[..to_take]);
             offset += to_take;
 
             counter += 1;

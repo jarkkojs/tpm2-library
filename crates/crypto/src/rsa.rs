@@ -22,6 +22,7 @@ use tpm2_protocol::{
         TpmsRsaParms, TpmtPublic, TpmuPublicId, TpmuPublicParms,
     },
 };
+use zeroize::Zeroizing;
 
 /// RSA public key parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,16 +200,13 @@ impl TpmExternalKey for TpmRsaExternalKey {
         &self,
         name_alg: TpmHash,
     ) -> Result<(Tpm2bDigest, Tpm2bEncryptedSecret), TpmCryptoError> {
-        let seed_size = name_alg.size();
-        let mut seed_buf = [0u8; MAX_DIGEST_SIZE];
-        rand_bytes(&mut seed_buf[..seed_size]).map_err(TpmCryptoError::Openssl)?;
-        let seed =
-            Tpm2bDigest::try_from(&seed_buf[..seed_size]).map_err(TpmCryptoError::Unmarshal)?;
-
-        let encrypted_seed_bytes = self.oaep(name_alg, seed.as_ref())?;
-
+        let mut seed_buf = Zeroizing::new([0; MAX_DIGEST_SIZE]);
+        let seed = &mut seed_buf[..name_alg.size()];
+        rand_bytes(seed).map_err(TpmCryptoError::Openssl)?;
+        let encrypted_seed_bytes = self.oaep(name_alg, seed)?;
         let encrypted_seed = Tpm2bEncryptedSecret::try_from(encrypted_seed_bytes.as_slice())
             .map_err(TpmCryptoError::Unmarshal)?;
+        let seed = Tpm2bDigest::try_from(&*seed).map_err(TpmCryptoError::Unmarshal)?;
 
         Ok((seed, encrypted_seed))
     }
