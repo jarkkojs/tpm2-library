@@ -10,12 +10,14 @@ rust-version.workspace = true
 version.workspace = true
 
 [package.metadata.docs.rs]
-features = ["qemu"]
+features = ["in-process", "qemu"]
 
 [features]
+in-process = ["dep:tpm2-device"]
 qemu = ["dep:log", "dep:rustix", "dep:thiserror", "dep:tpm2-device"]
 
 [dependencies]
+tpm2-device = { workspace = true, optional = true }
 tpm2-protocol.workspace = true
 zeroize.workspace = true
 
@@ -23,4 +25,3 @@ zeroize.workspace = true
 log = { workspace = true, optional = true }
 rustix = { version = "1.1", features = ["event", "fs", "net"], optional = true }
 thiserror = { workspace = true, optional = true }
-tpm2-device = { workspace = true, optional = true }

@@ -52,6 +52,30 @@ was malformed. `TpmServiceError::Backend` means execution failed, for example
 when saving state. Neither error sends a reply. The service wipes the buffer
 on failure or when the reply is dropped, then reuses the allocation.
 
+## Use a software TPM in process
+
+Enable the `in-process` feature to connect a `TpmService` directly to a
+`tpm2-device` client. No socket, worker thread, or `TpmReset` is required.
+
+```rust
+use std::error::Error;
+use tpm2_device::TpmDevice;
+use tpm2_service::{TpmBackend, TpmService, in_process::InProcess};
+
+fn device<B: TpmBackend + 'static>(backend: B) -> TpmDevice
+where
+    B::Error: Into<Box<dyn Error + Send + Sync>>,
+{
+    let service = TpmService::new(backend);
+    TpmDevice::new(Box::new(InProcess::new(service)))
+}
+```
+
+When using `InProcess` as a `TpmTransport` directly, pair each successful
+`send` with one `recv`. TPM rejections arrive as replies. Backend failures
+and invalid replies fail `send` with `TpmDeviceError::Io` and
+`TpmDeviceError::Unmarshal`, respectively, and leave no pending reply.
+
 ## Host-controlled reset
 
 For a backend implementing `TpmReset`, `stop` blocks command dispatch with

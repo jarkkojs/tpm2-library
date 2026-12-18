@@ -11,6 +11,8 @@
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 
+#[cfg(feature = "in-process")]
+pub mod in_process;
 #[cfg(all(target_os = "linux", feature = "qemu"))]
 pub mod qemu;
 

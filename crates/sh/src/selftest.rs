@@ -29,19 +29,18 @@ use crate::{TEARDOWN, cli::TopLevel, emulator::Emulator, error::device_err, run_
 use anyhow::{Context, Result, anyhow, ensure};
 use argh::FromArgs;
 use std::{
-    io::{self, Write},
+    io::Write,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
     time::Instant,
 };
-use tpm2_device::{TpmDevice, TpmDeviceError, TpmTransport};
+use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     data::TpmSu,
     frame::{TpmStartupCommand, TpmStartupResponse},
 };
-use tpm2_service::TpmService;
-use zeroize::{Zeroize, Zeroizing};
+use tpm2_service::{TpmService, in_process::InProcess};
 
 /// The PCR extended by the model and reset by the rollback.
 const PCR: u32 = 16;
@@ -85,32 +84,6 @@ pub(crate) fn catch_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
             .unwrap_or("unknown payload");
         Err(anyhow!("panicked: {message}"))
     })
-}
-
-struct EmulatorTransport {
-    service: TpmService<Emulator>,
-    response: Zeroizing<Vec<u8>>,
-}
-
-impl TpmTransport for EmulatorTransport {
-    fn send(&mut self, frame: &[u8]) -> Result<(), TpmDeviceError> {
-        if !self.response.is_empty() {
-            return Err(io::Error::other("unread TPM response").into());
-        }
-        let reply = self.service.execute(frame).map_err(io::Error::other)?;
-        self.response.extend_from_slice(&reply);
-        Ok(())
-    }
-
-    fn recv(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError> {
-        if self.response.is_empty() {
-            return Err(io::Error::other("no pending TPM response").into());
-        }
-        buf.as_mut_slice().zeroize();
-        buf.clear();
-        std::mem::swap(buf, &mut self.response);
-        Ok(())
-    }
 }
 
 /// Runs shell commands in-process against the emulator.
@@ -186,10 +159,7 @@ impl Selftest {
         };
 
         let service = TpmService::new(Emulator::default());
-        let mut device = TpmDevice::new(Box::new(EmulatorTransport {
-            service,
-            response: Zeroizing::default(),
-        }));
+        let mut device = TpmDevice::new(Box::new(InProcess::new(service)));
         let startup = TpmStartupCommand {
             handles: [],
             startup_type: TpmSu::Clear,

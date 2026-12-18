@@ -14,7 +14,7 @@ name = "tpm2sh"
 path = "src/main.rs"
 
 [features]
-selftest = ["dep:rand"]
+selftest = ["dep:rand", "tpm2-service/in-process"]
 
 [dependencies]
 anyhow = "1.0"

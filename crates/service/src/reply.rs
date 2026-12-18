@@ -62,6 +62,13 @@ impl<'a> TpmReply<'a> {
         self.0
     }
 
+    #[cfg(feature = "in-process")]
+    pub(super) fn into_pending(self) -> Zeroizing<Vec<u8>> {
+        // A backend may have used the rest of the buffer as scratch space.
+        self.0.spare_capacity_mut().zeroize();
+        std::mem::take(self.0)
+    }
+
     fn error_frame(rc: TpmRc) -> [u8; TPM_HEADER_SIZE as usize] {
         let tag = if rc.base() == TpmRcBase::BadTag {
             TpmSt::RspCommand
