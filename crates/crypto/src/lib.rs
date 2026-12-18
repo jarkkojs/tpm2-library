@@ -77,6 +77,19 @@ where
     >;
 }
 
+fn private_component<const N: usize>(
+    value: &openssl::bn::BigNumRef,
+) -> Result<tpm2_protocol::basic::TpmBuffer<N>, TpmCryptoError> {
+    let bytes = zeroize::Zeroizing::new(value.to_vec());
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| TpmCryptoError::InvalidPrivateKeySize {
+            len: bytes.len(),
+            max: N,
+        })
+}
+
 /// Computes an object's Name from its public area.
 ///
 /// The Name consists of the big-endian hash algorithm identifier followed

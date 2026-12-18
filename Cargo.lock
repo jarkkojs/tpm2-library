@@ -817,6 +817,7 @@ dependencies = [
  "strum",
  "thiserror",
  "tpm2-protocol",
+ "zeroize",
 ]
 
 [[package]]

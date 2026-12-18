@@ -12,11 +12,11 @@ use openssl::{
     pkey::{PKey, Private},
     pkey_ctx::PkeyCtx,
     rand::rand_bytes,
-    rsa::{Padding, Rsa},
+    rsa::{Padding, Rsa, RsaRef},
 };
 use tpm2_protocol::{
     basic::{TpmUint16, TpmUint32},
-    constant::{MAX_DIGEST_SIZE, MAX_RSA_KEY_BYTES},
+    constant::MAX_DIGEST_SIZE,
     data::{
         Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bPrivateKeyRsa, Tpm2bPublicKeyRsa, TpmAlgId,
         TpmsRsaParms, TpmtPublic, TpmuPublicId, TpmuPublicParms,
@@ -131,7 +131,26 @@ impl TryFrom<&PKey<Private>> for TpmRsaExternalKey {
     type Error = TpmCryptoError;
 
     fn try_from(pkey: &PKey<Private>) -> Result<Self, Self::Error> {
-        let rsa = pkey.rsa().map_err(TpmCryptoError::Openssl)?;
+        Self::from_rsa(pkey.rsa()?.as_ref())
+    }
+}
+
+impl TpmRsaExternalKey {
+    /// Extracts the public parameters and private prime from a decoded RSA key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the public parameters are invalid or the private
+    /// prime is missing or too large for the TPM.
+    pub fn from_private_key(
+        rsa: &RsaRef<Private>,
+    ) -> Result<(Self, Tpm2bPrivateKeyRsa), TpmCryptoError> {
+        let public = Self::from_rsa(rsa)?;
+        let prime = rsa.p().ok_or(TpmCryptoError::MissingRsaPrivatePrime)?;
+        Ok((public, crate::private_component(prime)?))
+    }
+
+    fn from_rsa(rsa: &RsaRef<Private>) -> Result<Self, TpmCryptoError> {
         let n_bytes = rsa.n().to_vec();
         let n = Tpm2bPublicKeyRsa::try_from(n_bytes.as_slice())
             .map_err(|_| TpmCryptoError::InvalidRsaModulus(n_bytes))?;
@@ -156,20 +175,8 @@ impl TpmExternalKey for TpmRsaExternalKey {
     type Sensitive = Tpm2bPrivateKeyRsa;
 
     fn from_der(bytes: &[u8]) -> Result<(Self, Self::Sensitive), TpmCryptoError> {
-        let pkey = PKey::private_key_from_der(bytes).map_err(TpmCryptoError::Openssl)?;
-        let public_key = TpmRsaExternalKey::try_from(&pkey)?;
-        let rsa = pkey.rsa().map_err(TpmCryptoError::Openssl)?;
-        let p = rsa
-            .p()
-            .ok_or(TpmCryptoError::MissingRsaPrivatePrime)?
-            .to_vec();
-        let sensitive = Tpm2bPrivateKeyRsa::try_from(p.as_slice()).map_err(|_| {
-            TpmCryptoError::InvalidPrivateKeySize {
-                len: p.len(),
-                max: MAX_RSA_KEY_BYTES / 2,
-            }
-        })?;
-        Ok((public_key, sensitive))
+        let key = PKey::private_key_from_der(bytes)?;
+        Self::from_private_key(key.rsa()?.as_ref())
     }
 
     fn to_public(&self, template: &TpmPublicTemplate) -> TpmtPublic {

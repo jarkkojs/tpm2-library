@@ -9,14 +9,14 @@ use crate::{KDF_LABEL_DUPLICATE, TpmCryptoError, TpmExternalKey, TpmHash, TpmPub
 use openssl::{
     bn::{BigNum, BigNumContext},
     derive::Deriver,
-    ec::{EcGroup, EcGroupRef, EcKey, EcPointRef, PointConversionForm},
+    ec::{EcGroup, EcGroupRef, EcKey, EcKeyRef, EcPointRef, PointConversionForm},
     nid::Nid,
     pkey::{PKey, Private},
 };
 use strum::{Display, EnumString};
 use tpm2_protocol::{
     TpmMarshal, TpmWriter,
-    constant::{MAX_DIGEST_SIZE, MAX_ECC_KEY_BYTES, TPM_MAX_COMMAND_SIZE},
+    constant::{MAX_DIGEST_SIZE, TPM_MAX_COMMAND_SIZE},
     data::{
         Tpm2bDigest, Tpm2bEccParameter, Tpm2bEncryptedSecret, TpmAlgId, TpmEccCurve, TpmsEccParms,
         TpmsEccPoint, TpmtKdfScheme, TpmtPublic, TpmuPublicId, TpmuPublicParms,
@@ -212,7 +212,25 @@ impl TryFrom<&PKey<Private>> for TpmEccExternalKey {
     type Error = TpmCryptoError;
 
     fn try_from(pkey: &PKey<Private>) -> Result<Self, Self::Error> {
-        let ec_key = pkey.ec_key().map_err(TpmCryptoError::Openssl)?;
+        Self::from_ec_key(pkey.ec_key()?.as_ref())
+    }
+}
+
+impl TpmEccExternalKey {
+    /// Extracts the public point and private scalar from a decoded EC key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the curve or point is unsupported or the private
+    /// scalar is too large for the TPM.
+    pub fn from_private_key(
+        ec_key: &EcKeyRef<Private>,
+    ) -> Result<(Self, Tpm2bEccParameter), TpmCryptoError> {
+        let public = Self::from_ec_key(ec_key)?;
+        Ok((public, crate::private_component(ec_key.private_key())?))
+    }
+
+    fn from_ec_key(ec_key: &EcKeyRef<Private>) -> Result<Self, TpmCryptoError> {
         let group = ec_key.group();
         let nid = group
             .curve_name()
@@ -230,17 +248,8 @@ impl TpmExternalKey for TpmEccExternalKey {
     type Sensitive = Tpm2bEccParameter;
 
     fn from_der(bytes: &[u8]) -> Result<(Self, Self::Sensitive), TpmCryptoError> {
-        let pkey = PKey::private_key_from_der(bytes).map_err(TpmCryptoError::Openssl)?;
-        let public_key = TpmEccExternalKey::try_from(&pkey)?;
-        let ec_key = pkey.ec_key().map_err(TpmCryptoError::Openssl)?;
-        let private_key = ec_key.private_key().to_vec();
-        let sensitive = Tpm2bEccParameter::try_from(private_key.as_slice()).map_err(|_| {
-            TpmCryptoError::InvalidPrivateKeySize {
-                len: private_key.len(),
-                max: MAX_ECC_KEY_BYTES,
-            }
-        })?;
-        Ok((public_key, sensitive))
+        let key = PKey::private_key_from_der(bytes)?;
+        Self::from_private_key(key.ec_key()?.as_ref())
     }
 
     fn to_public(&self, template: &TpmPublicTemplate) -> TpmtPublic {
