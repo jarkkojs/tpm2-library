@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use std::{error::Error, fmt, mem};
+use alloc::vec::Vec;
+use core::{error::Error, fmt, mem};
 use tpm2_protocol::{
     TpmError,
     constant::TPM_MAX_COMMAND_SIZE,

@@ -3,6 +3,8 @@
 
 //! QEMU TPM emulator control and command channels on Linux.
 
+extern crate std;
+
 use crate::{Action, DispatchError, TpmLocality, TpmReset, TpmService, TpmServiceError};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -14,6 +16,7 @@ use rustix::{
     },
 };
 use std::{
+    boxed::Box,
     fs,
     io::{self, IoSliceMut, Read, Write},
     mem::MaybeUninit,
@@ -27,6 +30,7 @@ use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
+    vec::Vec,
 };
 use tpm2_device::{TpmDeviceError, read_frame, write_frame};
 use tpm2_protocol::{constant::TPM_MAX_COMMAND_SIZE, data::TpmRcBase};

@@ -3,8 +3,10 @@
 
 //! Connect a software TPM directly to a [`TpmDevice`](tpm2_device::TpmDevice).
 
+extern crate std;
+
 use crate::{Action, DispatchError, TpmBackend, TpmService, TpmServiceError};
-use std::{error::Error, io};
+use std::{boxed::Box, error::Error, io, vec::Vec};
 use tpm2_device::{TpmDeviceError, TpmTransport};
 
 /// A synchronous transport with room for one unread TPM reply.

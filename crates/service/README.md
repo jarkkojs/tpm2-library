@@ -4,6 +4,11 @@
 transport and scheduling. The service owns locality, lifecycle and two bounded
 buffers. It does not open sockets, wait for readiness or require a runtime.
 
+The default build is `no_std` and depends only on [tpm2-protocol] and
+`zeroize`. Provide a global allocator for `alloc`. `TpmService::new` reserves
+one command buffer and one reply buffer, each `TPM_MAX_COMMAND_SIZE` bytes.
+The optional `in-process` and `qemu` adapters require `std`.
+
 ## Drive the service
 
 Create a `TpmService` at locality zero. Submit one complete frame with

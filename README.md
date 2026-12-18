@@ -77,7 +77,9 @@ implement `TpmBackend`. The QEMU adapter also requires `TpmReset`.
 | [tpm2-vtpm]            | Virtual handles for saved object contexts           |
 
 `tpm2-protocol` uses `core` and caller-supplied storage. It can run on targets
-without a heap allocator. The cryptographic operations use OpenSSL.
+without a heap allocator. The `tpm2-service` core also runs without `std`,
+but requires an allocator for its command and reply buffers. The optional
+host adapters require `std`. The cryptographic operations use OpenSSL.
 
 ## Build and test
 

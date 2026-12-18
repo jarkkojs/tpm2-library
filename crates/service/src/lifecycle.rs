@@ -5,8 +5,9 @@ mod reply;
 
 pub use reply::{TpmOutcome, TpmServiceError};
 
+use alloc::vec::Vec;
+use core::{error::Error, fmt};
 use reply::Reply;
-use std::{error::Error, fmt};
 use tpm2_protocol::{
     TpmError,
     constant::TPM_MAX_COMMAND_SIZE,
