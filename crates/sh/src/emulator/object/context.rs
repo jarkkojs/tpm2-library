@@ -1,39 +1,55 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Emulator, Object, ObjectStore, Primary, wrapping::WrappingKey};
-use crate::io::write_object;
+use super::{Emulator, Object, ObjectStore, Primary, PrimaryId, wrapping::WrappingKey};
 use std::rc::Rc;
+use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
-    TpmSized, TpmUnmarshal,
+    TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
     constant::MAX_BUFFER_SIZE,
-    data::{Tpm2b, Tpm2bPublic, TpmRc, TpmRcBase, TpmsContext},
+    data::{Tpm2b, Tpm2bPublic, TpmRc, TpmRcBase, TpmRh, TpmsContext, TpmtPublic},
     frame::{
         TpmContextLoadCommand, TpmContextLoadResponse, TpmContextSaveCommand,
         TpmContextSaveResponse,
     },
 };
 
+impl PrimaryId {
+    pub(super) fn read(hierarchy: TpmRh, bytes: &[u8]) -> Result<(Self, &[u8]), TpmRc> {
+        let (template, rest) = TpmtPublic::unmarshal(bytes).map_err(|_| WrappingKey::INTEGRITY)?;
+        Ok((Self::new(hierarchy, &template)?, rest))
+    }
+}
+
 impl Object {
-    pub(super) fn payload(&self) -> Result<Vec<u8>, TpmRc> {
-        match self {
-            Self::Primary(primary) => {
-                write_object(&primary.public()?.out_public).map_err(|_| Emulator::FAILURE)
-            }
-            Self::Sealed(child) => {
-                let mut payload =
-                    write_object(&child.public.out_public).map_err(|_| Emulator::FAILURE)?;
-                payload.extend_from_slice(&child.private);
-                Ok(payload)
-            }
+    pub(super) fn payload<'a>(&self, buffer: &'a mut [u8]) -> Result<&'a [u8], TpmRc> {
+        let mut writer = TpmWriter::new(buffer);
+        let parent = match self {
+            Self::Primary(primary) => primary.id,
+            Self::Sealed(child) => child.parent,
+        };
+        parent
+            .template()
+            .marshal(&mut writer)
+            .map_err(|_| Emulator::FAILURE)?;
+        self.public()
+            .out_public
+            .marshal(&mut writer)
+            .map_err(|_| Emulator::FAILURE)?;
+        if let Self::Sealed(child) = self {
+            writer
+                .write_bytes(&child.private)
+                .map_err(|_| Emulator::FAILURE)?;
         }
+        let len = writer.len();
+        Ok(&buffer[..len])
     }
 
     pub(super) fn restore(primary: &Rc<Primary>, payload: &[u8]) -> Result<Self, TpmRc> {
         let (public, private) =
             Tpm2bPublic::unmarshal(payload).map_err(|_| WrappingKey::INTEGRITY)?;
         if private.is_empty() {
-            if public != primary.public()?.out_public {
+            if public != primary.public.out_public {
                 return Err(WrappingKey::INTEGRITY);
             }
             Ok(Self::Primary(Rc::clone(primary)))
@@ -69,9 +85,11 @@ impl ObjectStore {
             hierarchy: object.hierarchy(),
             context_blob: Tpm2b::default(),
         };
-        let payload = object.payload()?;
+        let mut buffer = [0; MAX_BUFFER_SIZE];
+        let payload = object.payload(&mut buffer)?;
         let binding = Self::context_binding(&context);
-        let wrapped = WrappingKey::derive(self.context_seed.as_ref(), &binding)?.wrap(&payload)?;
+        let wrapped = WrappingKey::derive(TpmHash::Sha256, self.context_seed.as_ref(), &binding)?
+            .wrap(payload)?;
         context.context_blob =
             Tpm2b::try_from(wrapped.as_slice()).map_err(|_| Emulator::FAILURE)?;
         if context.len() > MAX_BUFFER_SIZE {
@@ -93,14 +111,14 @@ impl ObjectStore {
             return Err(Emulator::SIZE);
         }
         let binding = Self::context_binding(context);
-        let payload = WrappingKey::derive(self.context_seed.as_ref(), &binding)?
+        let payload = WrappingKey::derive(TpmHash::Sha256, self.context_seed.as_ref(), &binding)?
             .unwrap(&context.context_blob)?;
-        let primary = self
-            .primaries
-            .get(&context.hierarchy)
-            .ok_or(WrappingKey::INTEGRITY)?;
+        let (template, rest) =
+            TpmtPublic::unmarshal(&payload).map_err(|_| WrappingKey::INTEGRITY)?;
         let handle = self.vacant_handle()?;
-        let object = Object::restore(primary, &payload)?;
+        let id = PrimaryId::new(context.hierarchy, &template)?;
+        let primary = self.primaries.get(&id).ok_or(WrappingKey::INTEGRITY)?;
+        let object = Object::restore(primary, rest)?;
         self.transient.insert(handle, object);
         Ok(TpmContextLoadResponse {
             handles: [handle.into()],

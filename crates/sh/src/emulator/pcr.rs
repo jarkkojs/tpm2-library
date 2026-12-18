@@ -3,6 +3,7 @@
 
 use super::Emulator;
 use openssl::sha::{Sha256, sha256};
+use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
     basic::TpmHandle,
     data::{
@@ -66,15 +67,17 @@ impl PcrBank {
         &self,
         selections: &TpmlPcrSelection,
         parameter: u8,
+        algorithm: TpmHash,
     ) -> Result<Tpm2bDigest, TpmRc> {
-        let mut hash = Sha256::new();
+        let mut hash = algorithm.hasher().map_err(|_| Emulator::FAILURE)?;
         for selection in selections.iter() {
             Self::validate(*selection, parameter)?;
             for index in selection.pcr_select.indices() {
-                hash.update(&self.values[index as usize]);
+                hash.update(&self.values[index as usize])
+                    .map_err(|_| Emulator::FAILURE)?;
             }
         }
-        Tpm2bDigest::try_from(hash.finish().as_slice()).map_err(|_| Emulator::FAILURE)
+        hash.finish().map_err(|_| Emulator::FAILURE)
     }
 
     pub(super) fn read(&self, request: &TpmPcrReadCommand) -> Result<TpmPcrReadResponse, TpmRc> {

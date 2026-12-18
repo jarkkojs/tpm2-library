@@ -59,7 +59,11 @@ impl PersistentEmulator {
                     .read_to_end(&mut bytes)?;
                 ObjectStore::decode(&bytes).context("invalid emulator state")?
             }
-            Err(Errno::NOENT) => ObjectStore::initialize()?,
+            Err(Errno::NOENT) => {
+                let mut store = ObjectStore::default();
+                store.dirty = true;
+                store
+            }
             Err(error) => return Err(error.into()),
         };
         let mut server = Self {

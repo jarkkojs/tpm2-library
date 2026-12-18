@@ -16,11 +16,12 @@ use self::{
 };
 
 use openssl::{hash, rand};
+use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
     TpmError, TpmUnmarshal, TpmWriter,
     constant::TPM_MAX_COMMAND_SIZE,
     data::{
-        Tpm2bDigest, TpmCc, TpmRc, TpmRcBase, TpmRcFmt1, TpmRcIndex, TpmRh, TpmSt, TpmSu,
+        Tpm2bDigest, TpmAlgId, TpmCc, TpmRc, TpmRcBase, TpmRcFmt1, TpmRcIndex, TpmRh, TpmSt, TpmSu,
         TpmaSession, TpmsAuthCommand, TpmsAuthResponse,
     },
     frame::{
@@ -50,6 +51,7 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     const DIGEST_SIZE: usize = 32;
+    const MAX_DIGEST_SIZE: usize = tpm2_protocol::constant::MAX_DIGEST_SIZE;
     const FAILURE: TpmRc = TpmRc::Fmt0(TpmRcBase::Failure);
     const VALUE: TpmRc = Self::indexed(TpmRcBase::Value, TpmRcIndex::Parameter(1));
     const SIZE: TpmRc = Self::indexed(TpmRcBase::Size, TpmRcIndex::Parameter(1));
@@ -59,6 +61,19 @@ impl Emulator {
             base,
             index: Some(index),
         })
+    }
+
+    fn hash(alg: TpmAlgId, parameter: u8) -> Result<TpmHash, TpmRc> {
+        match alg {
+            TpmAlgId::Sha1 => Ok(TpmHash::Sha1),
+            TpmAlgId::Sha256 => Ok(TpmHash::Sha256),
+            TpmAlgId::Sha384 => Ok(TpmHash::Sha384),
+            TpmAlgId::Sha512 => Ok(TpmHash::Sha512),
+            _ => Err(Self::indexed(
+                TpmRcBase::Hash,
+                TpmRcIndex::Parameter(parameter),
+            )),
+        }
     }
 
     pub(crate) fn reset(&mut self, startup_clear: bool) -> Result<(), TpmRc> {
@@ -342,7 +357,7 @@ impl Emulator {
     }
 
     fn get_random(request: TpmGetRandomCommand) -> Result<TpmGetRandomResponse, TpmRc> {
-        let mut bytes = [0; Self::DIGEST_SIZE];
+        let mut bytes = [0; Self::MAX_DIGEST_SIZE];
         let len = usize::from(request.bytes_requested.value()).min(bytes.len());
         rand::rand_bytes(&mut bytes[..len]).map_err(|_| Self::FAILURE)?;
         Ok(TpmGetRandomResponse {
@@ -362,6 +377,6 @@ impl Emulator {
         if digest.as_ref() != SHA256_ABC {
             return Err(Self::FAILURE);
         }
-        rand::rand_bytes(&mut [0; Self::DIGEST_SIZE]).map_err(|_| Self::FAILURE)
+        rand::rand_bytes(&mut [0; Self::MAX_DIGEST_SIZE]).map_err(|_| Self::FAILURE)
     }
 }

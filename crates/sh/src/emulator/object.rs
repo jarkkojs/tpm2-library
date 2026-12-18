@@ -9,12 +9,16 @@ mod wrapping;
 use self::sealed::Sealed;
 
 use super::{Authorization, Emulator, PcrBank};
-use crate::{command::storage_primary_template, handle::handle_type};
+use crate::{
+    command::{default_symmetric, storage_primary_template},
+    handle::handle_type,
+};
 use openssl::{
     ec::{EcGroup, EcKey},
     nid::Nid,
     pkey::{PKey, Private},
     rand::rand_bytes,
+    rsa::Rsa,
 };
 use std::{
     collections::{BTreeMap, HashMap, hash_map::Entry},
@@ -23,11 +27,11 @@ use std::{
 use tpm2_crypto::{TpmEccExternalKey, TpmHash, tpm_make_name};
 use tpm2_protocol::{
     TpmMarshal, TpmSized, TpmWriter,
-    basic::TpmHandle,
+    basic::{TpmBuffer, TpmHandle},
     data::{
         Tpm2bCreationData, Tpm2bDigest, Tpm2bName, Tpm2bPublic, TpmAlgId, TpmHt, TpmRc, TpmRcBase,
-        TpmRcIndex, TpmRh, TpmSt, TpmSu, TpmaLocality, TpmsCreationData, TpmtPublic,
-        TpmtTkCreation, TpmuPublicId,
+        TpmRcIndex, TpmRh, TpmSt, TpmSu, TpmaLocality, TpmaObject, TpmsCreationData, TpmsRsaParms,
+        TpmtPublic, TpmtTkCreation, TpmuPublicId, TpmuPublicParms,
     },
     frame::{
         TpmCreateCommand, TpmCreatePrimaryCommand, TpmCreatePrimaryResponse, TpmCreateResponse,
@@ -37,42 +41,116 @@ use tpm2_protocol::{
 };
 use zeroize::Zeroizing;
 
-struct Primary {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum StorageKey {
+    EccP256,
+    Rsa2048,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PrimaryId {
     hierarchy: TpmRh,
+    algorithm: StorageKey,
+    hash: TpmHash,
+    no_da: bool,
+}
+
+impl PrimaryId {
+    fn new(hierarchy: TpmRh, public: &TpmtPublic) -> Result<Self, TpmRc> {
+        let id = Self {
+            hierarchy,
+            algorithm: match public.object_type {
+                TpmAlgId::Ecc => StorageKey::EccP256,
+                TpmAlgId::Rsa => StorageKey::Rsa2048,
+                _ => return Err(Object::PUBLIC),
+            },
+            hash: Emulator::hash(public.name_alg, 2)?,
+            no_da: public.object_attributes.contains(TpmaObject::NO_DA),
+        };
+        if *public != id.template() {
+            return Err(Object::PUBLIC);
+        }
+        Ok(id)
+    }
+
+    fn template(self) -> TpmtPublic {
+        let mut template = storage_primary_template();
+        template.name_alg = self.hash.into();
+        if !self.no_da {
+            template.object_attributes &= !TpmaObject::NO_DA;
+        }
+        if self.algorithm == StorageKey::Rsa2048 {
+            template.object_type = TpmAlgId::Rsa;
+            template.parameters = TpmuPublicParms::Rsa(TpmsRsaParms {
+                symmetric: default_symmetric(),
+                key_bits: 2048.into(),
+                ..Default::default()
+            });
+            template.unique = TpmuPublicId::Rsa(TpmBuffer::default());
+        }
+        template
+    }
+}
+
+struct Primary {
+    id: PrimaryId,
+    public: TpmReadPublicResponse,
     key: PKey<Private>,
     proof: Zeroizing<[u8; Emulator::DIGEST_SIZE]>,
     seed: Zeroizing<[u8; Emulator::DIGEST_SIZE]>,
 }
 
 impl Primary {
-    fn generate(hierarchy: TpmRh) -> Result<Self, TpmRc> {
-        let group =
-            EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).map_err(|_| Emulator::FAILURE)?;
-        let key = EcKey::generate(&group)
-            .and_then(PKey::from_ec_key)
-            .map_err(|_| Emulator::FAILURE)?;
+    fn generate(id: PrimaryId) -> Result<Self, TpmRc> {
+        let key = match id.algorithm {
+            StorageKey::EccP256 => EcGroup::from_curve_name(Nid::X9_62_PRIME256V1)
+                .and_then(|group| EcKey::generate(&group))
+                .and_then(PKey::from_ec_key),
+            StorageKey::Rsa2048 => Rsa::generate(2048).and_then(PKey::from_rsa),
+        }
+        .map_err(|_| Emulator::FAILURE)?;
         let mut proof = Zeroizing::new([0; Emulator::DIGEST_SIZE]);
         rand_bytes(proof.as_mut()).map_err(|_| Emulator::FAILURE)?;
         let mut seed = Zeroizing::new([0; Emulator::DIGEST_SIZE]);
         rand_bytes(seed.as_mut()).map_err(|_| Emulator::FAILURE)?;
+        Self::new(id, key, proof, seed)
+    }
+
+    fn new(
+        id: PrimaryId,
+        key: PKey<Private>,
+        proof: Zeroizing<[u8; Emulator::DIGEST_SIZE]>,
+        seed: Zeroizing<[u8; Emulator::DIGEST_SIZE]>,
+    ) -> Result<Self, TpmRc> {
+        let mut public = id.template();
+        public.unique = match id.algorithm {
+            StorageKey::EccP256 => {
+                let ecc = TpmEccExternalKey::try_from(&key).map_err(|_| Emulator::FAILURE)?;
+                TpmuPublicId::Ecc(*ecc.unique())
+            }
+            StorageKey::Rsa2048 => {
+                let modulus = key.rsa().map_err(|_| Emulator::FAILURE)?.n().to_vec();
+                TpmuPublicId::Rsa(
+                    modulus
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| Emulator::FAILURE)?,
+                )
+            }
+        };
+        let public = Object::describe(public, &id.hierarchy.value().to_be_bytes())?;
         Ok(Self {
-            hierarchy,
+            id,
+            public,
             key,
             proof,
             seed,
         })
     }
 
-    fn public(&self) -> Result<TpmReadPublicResponse, TpmRc> {
-        let key = TpmEccExternalKey::try_from(&self.key).map_err(|_| Emulator::FAILURE)?;
-        let mut public = storage_primary_template();
-        public.unique = TpmuPublicId::Ecc(*key.unique());
-        Object::describe(public, &self.hierarchy.value().to_be_bytes())
-    }
-
     fn ticket(&self, name: &Tpm2bName, hash: &Tpm2bDigest) -> Result<TpmtTkCreation, TpmRc> {
         let tag = TpmSt::Creation;
-        let digest = if self.hierarchy == TpmRh::Null {
+        let digest = if self.id.hierarchy == TpmRh::Null {
             Tpm2bDigest::default()
         } else {
             let mac = TpmHash::Sha256
@@ -85,7 +163,7 @@ impl Primary {
         };
         Ok(TpmtTkCreation {
             tag,
-            hierarchy: self.hierarchy,
+            hierarchy: self.id.hierarchy,
             digest,
         })
     }
@@ -98,25 +176,34 @@ enum Object {
 }
 
 impl Object {
+    const PUBLIC: TpmRc = Emulator::indexed(TpmRcBase::Value, TpmRcIndex::Parameter(2));
+
     fn hierarchy(&self) -> TpmRh {
         match self {
-            Self::Primary(primary) => primary.hierarchy,
-            Self::Sealed(child) => child.hierarchy,
+            Self::Primary(primary) => primary.id.hierarchy,
+            Self::Sealed(child) => child.parent.hierarchy,
+        }
+    }
+
+    fn public(&self) -> &TpmReadPublicResponse {
+        match self {
+            Self::Primary(primary) => &primary.public,
+            Self::Sealed(child) => &child.public,
         }
     }
 
     fn describe(public: TpmtPublic, parent: &[u8]) -> Result<TpmReadPublicResponse, TpmRc> {
         let name = tpm_make_name(&public).map_err(|_| Emulator::FAILURE)?;
-        let mut qualified = [0; 2 + Emulator::DIGEST_SIZE];
+        let mut qualified = [0; 2 + Emulator::MAX_DIGEST_SIZE];
         qualified[..2].copy_from_slice(&public.name_alg.value().to_be_bytes());
-        TpmHash::Sha256
+        let len = Emulator::hash(public.name_alg, 2)?
             .digest_into(&[parent, &name], &mut qualified[2..])
             .map_err(|_| Emulator::FAILURE)?;
         Ok(TpmReadPublicResponse {
             handles: [],
             out_public: Tpm2bPublic { inner: public },
             name,
-            qualified_name: Tpm2bName::try_from(qualified.as_slice())
+            qualified_name: Tpm2bName::try_from(&qualified[..2 + len])
                 .map_err(|_| Emulator::FAILURE)?,
         })
     }
@@ -124,7 +211,7 @@ impl Object {
 
 #[derive(Default)]
 pub(super) struct ObjectStore {
-    primaries: HashMap<TpmRh, Rc<Primary>>,
+    primaries: HashMap<PrimaryId, Rc<Primary>>,
     transient: BTreeMap<u32, Object>,
     persistent: BTreeMap<u32, Object>,
     pub(super) dirty: bool,
@@ -144,7 +231,7 @@ impl ObjectStore {
             rand_bytes(seed.as_mut()).map_err(|_| Emulator::FAILURE)?;
             self.context_seed = seed;
             self.sequence = 0;
-            self.primaries.remove(&TpmRh::Null);
+            self.primaries.retain(|id, _| id.hierarchy != TpmRh::Null);
         }
         self.transient.clear();
         Ok(())
@@ -188,14 +275,13 @@ impl ObjectStore {
         }
     }
 
-    fn creation_hash(creation: &TpmsCreationData) -> Result<Tpm2bDigest, TpmRc> {
+    fn creation_hash(creation: &TpmsCreationData, hash: TpmHash) -> Result<Tpm2bDigest, TpmRc> {
         let mut bytes = [0; TpmsCreationData::SIZE];
         let mut writer = TpmWriter::new(&mut bytes);
         creation
             .marshal(&mut writer)
             .map_err(|_| Emulator::FAILURE)?;
-        TpmHash::Sha256
-            .digest_tpm2b(&[writer.as_bytes()])
+        hash.digest_tpm2b(&[writer.as_bytes()])
             .map_err(|_| Emulator::FAILURE)
     }
     pub(super) fn create_primary(
@@ -212,36 +298,35 @@ impl ObjectStore {
         if request.in_sensitive != tpm2_protocol::data::Tpm2bSensitiveCreate::default() {
             return Err(Emulator::VALUE);
         }
-        if request.in_public.inner != storage_primary_template() {
-            return Err(Emulator::indexed(
-                TpmRcBase::Value,
-                TpmRcIndex::Parameter(2),
-            ));
-        }
+        let id = PrimaryId::new(hierarchy, &request.in_public)?;
         let handle = self.vacant_handle()?;
         let parent = Tpm2bName::try_from(hierarchy.value().to_be_bytes().as_slice())
             .map_err(|_| Emulator::FAILURE)?;
         let creation = TpmsCreationData {
             pcr_select: request.creation_pcr,
-            pcr_digest: pcrs.digest(&request.creation_pcr, 4)?,
+            pcr_digest: pcrs.digest(&request.creation_pcr, 4, id.hash)?,
             locality: TpmaLocality::from_bits_truncate(1 << locality),
             parent_name_alg: TpmAlgId::Null,
             parent_name: parent,
             parent_qualified_name: parent,
             outside_info: request.outside_info,
         };
-        let creation_hash = Self::creation_hash(&creation)?;
-        let primary = match self.primaries.entry(hierarchy) {
+        let creation_hash = Self::creation_hash(&creation, id.hash)?;
+        let primary = match self.primaries.entry(id) {
             Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(Rc::new(Primary::generate(hierarchy)?)),
+            Entry::Vacant(entry) => {
+                let primary = Primary::generate(id)?;
+                self.dirty |= hierarchy != TpmRh::Null;
+                entry.insert(Rc::new(primary))
+            }
         };
-        let public = primary.public()?;
+        let public = &primary.public;
         let creation_ticket = primary.ticket(&public.name, &creation_hash)?;
         self.transient
             .insert(handle, Object::Primary(Rc::clone(primary)));
         Ok(TpmCreatePrimaryResponse {
             handles: [handle.into()],
-            out_public: public.out_public,
+            out_public: public.out_public.clone(),
             creation_data: Tpm2bCreationData { inner: creation },
             creation_hash,
             creation_ticket,
@@ -288,10 +373,7 @@ impl ObjectStore {
         &self,
         request: TpmReadPublicCommand,
     ) -> Result<TpmReadPublicResponse, TpmRc> {
-        match self.get(request.handles[0])? {
-            Object::Primary(primary) => primary.public(),
-            Object::Sealed(child) => Ok(child.public.clone()),
-        }
+        Ok(self.get(request.handles[0])?.public().clone())
     }
 
     fn authority(target: u32) -> Result<TpmRh, TpmRc> {

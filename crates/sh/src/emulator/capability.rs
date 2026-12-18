@@ -57,7 +57,7 @@ impl Emulator {
     fn properties(&self) -> Result<impl Iterator<Item = (u32, TpmsTaggedProperty)>, TpmRc> {
         let frame = u32::try_from(TPM_MAX_COMMAND_SIZE).map_err(|_| Self::FAILURE)?;
         let buffer = u32::try_from(MAX_BUFFER_SIZE).map_err(|_| Self::FAILURE)?;
-        let digest = u32::try_from(Self::DIGEST_SIZE).map_err(|_| Self::FAILURE)?;
+        let digest = u32::try_from(Self::MAX_DIGEST_SIZE).map_err(|_| Self::FAILURE)?;
         let count = u32::try_from(Self::COMMANDS.len()).map_err(|_| Self::FAILURE)?;
         let persistent = self.objects.persistent_count()?;
         let loaded = self.sessions.count()?;
@@ -126,6 +126,11 @@ impl Emulator {
             }
             TpmCap::Algs => {
                 let algorithms = [
+                    (
+                        TpmAlgId::Rsa,
+                        TpmaAlgorithm::ASYMMETRIC | TpmaAlgorithm::OBJECT,
+                    ),
+                    (TpmAlgId::Sha1, TpmaAlgorithm::HASH),
                     (TpmAlgId::Aes, TpmaAlgorithm::SYMMETRIC),
                     (
                         TpmAlgId::KeyedHash,
@@ -135,6 +140,8 @@ impl Emulator {
                             | TpmaAlgorithm::ENCRYPTING,
                     ),
                     (TpmAlgId::Sha256, TpmaAlgorithm::HASH),
+                    (TpmAlgId::Sha384, TpmaAlgorithm::HASH),
+                    (TpmAlgId::Sha512, TpmaAlgorithm::HASH),
                     (
                         TpmAlgId::Ecc,
                         TpmaAlgorithm::ASYMMETRIC | TpmaAlgorithm::OBJECT,

@@ -15,6 +15,7 @@ use tpm2_protocol::{
 use zeroize::Zeroizing;
 
 pub(super) struct WrappingKey<'a> {
+    hash: TpmHash,
     binding: &'a [u8],
     storage: Zeroizing<Vec<u8>>,
     integrity: Zeroizing<Vec<u8>>,
@@ -24,17 +25,17 @@ impl<'a> WrappingKey<'a> {
     pub(super) const INTEGRITY: TpmRc =
         Emulator::indexed(TpmRcBase::Integrity, TpmRcIndex::Parameter(1));
 
-    pub(super) fn derive(seed: &[u8], binding: &'a [u8]) -> Result<Self, TpmRc> {
+    pub(super) fn derive(hash: TpmHash, seed: &[u8], binding: &'a [u8]) -> Result<Self, TpmRc> {
         let derive = |label, context: &[u8], bits| {
-            TpmHash::Sha256
-                .kdfa(seed, label, context, &[], bits)
+            hash.kdfa(seed, label, context, &[], bits)
                 .map(Zeroizing::new)
                 .map_err(|_| Emulator::FAILURE)
         };
         Ok(Self {
+            hash,
             binding,
             storage: derive(KDF_LABEL_STORAGE, binding, 128)?,
-            integrity: derive(KDF_LABEL_INTEGRITY, &[], 256)?,
+            integrity: derive(KDF_LABEL_INTEGRITY, &[], hash.size() * 8)?,
         })
     }
 
@@ -50,7 +51,8 @@ impl<'a> WrappingKey<'a> {
         .map_err(|_| Emulator::FAILURE)?;
         let iv = Tpm2bIv::try_from(iv.as_slice()).map_err(|_| Emulator::FAILURE)?;
         let iv = write_object(&iv).map_err(|_| Emulator::FAILURE)?;
-        let mac = TpmHash::Sha256
+        let mac = self
+            .hash
             .hmac(&self.integrity, &[&iv, &ciphertext, self.binding])
             .map_err(|_| Emulator::FAILURE)?;
         let mac = Tpm2bDigest::try_from(mac.as_slice()).map_err(|_| Emulator::FAILURE)?;
@@ -62,7 +64,7 @@ impl<'a> WrappingKey<'a> {
 
     pub(super) fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, TpmRc> {
         let (mac, body) = Tpm2bDigest::unmarshal(wrapped).map_err(|_| Self::INTEGRITY)?;
-        TpmHash::Sha256
+        self.hash
             .hmac_verify(&self.integrity, &[body, self.binding], &mac)
             .map_err(|err| match err {
                 TpmCryptoError::MacMismatch => Self::INTEGRITY,

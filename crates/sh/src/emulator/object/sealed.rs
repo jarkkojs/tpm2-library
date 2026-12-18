@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{
-    Authorization, Emulator, Object, ObjectStore, PcrBank, Primary, wrapping::WrappingKey,
+    Authorization, Emulator, Object, ObjectStore, PcrBank, Primary, PrimaryId,
+    wrapping::WrappingKey,
 };
 use crate::io::write_object;
 use openssl::{memcmp, rand::rand_bytes};
@@ -12,8 +13,8 @@ use tpm2_protocol::{
     constant::MAX_DIGEST_SIZE,
     data::{
         Tpm2bAuth, Tpm2bCreationData, Tpm2bDigest, Tpm2bPrivate, Tpm2bPublic, Tpm2bSensitive,
-        Tpm2bSensitiveData, TpmAlgId, TpmRc, TpmRcBase, TpmRcIndex, TpmRh, TpmaLocality,
-        TpmaObject, TpmsCreationData, TpmtPublic, TpmtSensitive, TpmuPublicId, TpmuPublicParms,
+        Tpm2bSensitiveData, TpmAlgId, TpmRc, TpmRcBase, TpmRcIndex, TpmaLocality, TpmaObject,
+        TpmsCreationData, TpmtPublic, TpmtSensitive, TpmuPublicId, TpmuPublicParms,
         TpmuSensitiveComposite,
     },
     frame::{TpmCreateCommand, TpmCreateResponse, TpmReadPublicResponse, TpmUnsealResponse},
@@ -21,7 +22,7 @@ use tpm2_protocol::{
 use zeroize::Zeroizing;
 
 pub(super) struct Sealed {
-    pub(super) hierarchy: TpmRh,
+    pub(super) parent: PrimaryId,
     pub(super) public: TpmReadPublicResponse,
     pub(super) private: Box<[u8]>,
     auth: Zeroizing<[u8; MAX_DIGEST_SIZE]>,
@@ -29,25 +30,28 @@ pub(super) struct Sealed {
 }
 
 impl Sealed {
-    fn validate(public: &TpmtPublic) -> Result<(), TpmRc> {
-        let mut attributes = TpmaObject::FIXED_TPM | TpmaObject::FIXED_PARENT | TpmaObject::NO_DA;
-        if public.auth_policy.is_empty() {
-            attributes |= TpmaObject::USER_WITH_AUTH;
+    fn validate(public: &TpmtPublic) -> Result<TpmHash, TpmRc> {
+        let hash = Emulator::hash(public.name_alg, 2)?;
+        let fixed = TpmaObject::FIXED_TPM | TpmaObject::FIXED_PARENT;
+        let attrs = public.object_attributes;
+        let (kernel, shell) = if public.auth_policy.is_empty() {
+            (TpmaObject::USER_WITH_AUTH, TpmaObject::USER_WITH_AUTH)
         } else {
-            attributes |= TpmaObject::ADMIN_WITH_POLICY
-                | (public.object_attributes & TpmaObject::USER_WITH_AUTH);
-        }
-        if public.name_alg != TpmAlgId::Sha256
-            || public.object_attributes != attributes
-            || (!public.auth_policy.is_empty() && public.auth_policy.len() != Emulator::DIGEST_SIZE)
+            if public.auth_policy.len() != hash.size() {
+                return Err(Object::PUBLIC);
+            }
+            (
+                TpmaObject::empty(),
+                TpmaObject::ADMIN_WITH_POLICY | (attrs & TpmaObject::USER_WITH_AUTH),
+            )
+        };
+        if ![kernel, kernel | fixed, shell | fixed | TpmaObject::NO_DA].contains(&attrs)
+            || public.object_type != TpmAlgId::KeyedHash
             || !matches!(&public.parameters, TpmuPublicParms::KeyedHash(parms) if parms.scheme.scheme == TpmAlgId::Null)
         {
-            return Err(Emulator::indexed(
-                TpmRcBase::Value,
-                TpmRcIndex::Parameter(2),
-            ));
+            return Err(Object::PUBLIC);
         }
-        Ok(())
+        Ok(hash)
     }
 
     fn password(value: &Tpm2bAuth) -> Zeroizing<[u8; MAX_DIGEST_SIZE]> {
@@ -93,32 +97,30 @@ impl Primary {
         locality: u8,
     ) -> Result<TpmCreateResponse, TpmRc> {
         let input = &request.in_sensitive.inner;
-        if input.user_auth.len() > Emulator::DIGEST_SIZE || input.data.is_empty() {
+        let mut out_public = request.in_public.clone();
+        let hash = Sealed::validate(&out_public)?;
+        if input.user_auth.len() > hash.size() || input.data.is_empty() {
             return Err(Emulator::SIZE);
         }
-        let mut out_public = request.in_public.clone();
-        Sealed::validate(&out_public)?;
         if !matches!(&out_public.unique, TpmuPublicId::KeyedHash(digest) if digest.is_empty()) {
-            return Err(Emulator::indexed(
-                TpmRcBase::Value,
-                TpmRcIndex::Parameter(2),
-            ));
+            return Err(Object::PUBLIC);
         }
-        let parent = self.public()?;
+        let parent = &self.public;
         let creation = TpmsCreationData {
             pcr_select: request.creation_pcr,
-            pcr_digest: pcrs.digest(&request.creation_pcr, 4)?,
+            pcr_digest: pcrs.digest(&request.creation_pcr, 4, hash)?,
             locality: TpmaLocality::from_bits_truncate(1 << locality),
             parent_name_alg: parent.out_public.name_alg,
             parent_name: parent.name,
             parent_qualified_name: parent.qualified_name,
             outside_info: request.outside_info,
         };
-        let creation_hash = ObjectStore::creation_hash(&creation)?;
-        let mut seed = Zeroizing::new([0; Emulator::DIGEST_SIZE]);
-        rand_bytes(seed.as_mut()).map_err(|_| Emulator::FAILURE)?;
-        let unique = TpmHash::Sha256
-            .digest_tpm2b(&[seed.as_ref(), &input.data])
+        let creation_hash = ObjectStore::creation_hash(&creation, hash)?;
+        let mut seed = Zeroizing::new([0; Emulator::MAX_DIGEST_SIZE]);
+        let seed = &mut seed[..hash.size()];
+        rand_bytes(seed).map_err(|_| Emulator::FAILURE)?;
+        let unique = hash
+            .digest_tpm2b(&[seed, &input.data])
             .map_err(|_| Emulator::FAILURE)?;
         out_public.unique = TpmuPublicId::KeyedHash(unique);
         let name = tpm_make_name(&out_public).map_err(|_| Emulator::FAILURE)?;
@@ -126,13 +128,13 @@ impl Primary {
             inner: TpmtSensitive {
                 sensitive_type: TpmAlgId::KeyedHash,
                 auth_value: input.user_auth,
-                seed_value: Tpm2bDigest::try_from(seed.as_slice())
-                    .map_err(|_| Emulator::FAILURE)?,
+                seed_value: Tpm2bDigest::try_from(&*seed).map_err(|_| Emulator::FAILURE)?,
                 sensitive: TpmuSensitiveComposite::Bits(input.data),
             },
         };
         let plaintext = Zeroizing::new(write_object(&sensitive).map_err(|_| Emulator::FAILURE)?);
-        let wrapped = WrappingKey::derive(self.seed.as_ref(), &name)?.wrap(&plaintext)?;
+        let wrapped =
+            WrappingKey::derive(self.id.hash, self.seed.as_ref(), &name)?.wrap(&plaintext)?;
         Ok(TpmCreateResponse {
             handles: [],
             out_private: Tpm2bPrivate::try_from(wrapped.as_slice())
@@ -145,9 +147,10 @@ impl Primary {
     }
 
     pub(super) fn load(&self, public: Tpm2bPublic, private: &[u8]) -> Result<Sealed, TpmRc> {
-        Sealed::validate(&public)?;
-        let public = Object::describe(public.inner, &self.public()?.qualified_name)?;
-        let plaintext = WrappingKey::derive(self.seed.as_ref(), &public.name)?.unwrap(private)?;
+        let hash = Sealed::validate(&public)?;
+        let public = Object::describe(public.inner, &self.public.qualified_name)?;
+        let plaintext =
+            WrappingKey::derive(self.id.hash, self.seed.as_ref(), &public.name)?.unwrap(private)?;
         let (sensitive, rest) =
             Tpm2bSensitive::unmarshal(&plaintext).map_err(|_| WrappingKey::INTEGRITY)?;
         if !rest.is_empty() {
@@ -157,14 +160,17 @@ impl Primary {
         let TpmuSensitiveComposite::Bits(data) = sensitive.sensitive else {
             return Err(WrappingKey::INTEGRITY);
         };
-        let unique = TpmHash::Sha256
+        if sensitive.seed_value.len() != hash.size() || sensitive.auth_value.len() > hash.size() {
+            return Err(WrappingKey::INTEGRITY);
+        }
+        let unique = hash
             .digest_tpm2b(&[&sensitive.seed_value, &data])
             .map_err(|_| Emulator::FAILURE)?;
         if public.out_public.unique != TpmuPublicId::KeyedHash(unique) {
             return Err(WrappingKey::INTEGRITY);
         }
         Ok(Sealed {
-            hierarchy: self.hierarchy,
+            parent: self.id,
             public,
             private: private.into(),
             auth: Sealed::password(&sensitive.auth_value),

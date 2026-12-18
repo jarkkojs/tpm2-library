@@ -142,7 +142,7 @@ impl SessionStore {
             .get_mut(&request.handles[0].value())
             .ok_or(Self::HANDLE)?;
         session.check_pcrs(pcrs)?;
-        let current = pcrs.digest(&request.pcrs, 2)?;
+        let current = pcrs.digest(&request.pcrs, 2, TpmHash::Sha256)?;
         let expected = if request.pcr_digest.is_empty() {
             current
         } else {

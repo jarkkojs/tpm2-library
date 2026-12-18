@@ -1,51 +1,46 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Emulator, Object, ObjectStore, Primary};
+use super::{Emulator, Object, ObjectStore, Primary, PrimaryId, StorageKey};
+use crate::{command::storage_primary_template, io::write_object};
 use anyhow::{Context, Result, anyhow, ensure};
-use openssl::{ec::EcKey, nid::Nid, pkey::PKey, sha::sha256};
+use openssl::{nid::Nid, pkey::PKey, sha::sha256};
 use std::{io::Read, rc::Rc};
-use tpm2_protocol::data::TpmRh;
+use tpm2_protocol::{TpmUnmarshal, constant::MAX_BUFFER_SIZE, data::TpmRh};
 use zeroize::Zeroizing;
 
 impl ObjectStore {
-    pub(in crate::emulator) const MAX_STATE: usize = 16 * 1024;
-    const HEADER: &[u8] = b"TPM2SH\0\x01";
+    pub(in crate::emulator) const MAX_STATE: usize = 48 * 1024;
+    const LEGACY_HEADER: &[u8] = b"TPM2SH\0\x01";
+    const TEMPLATE_HEADER: &[u8] = b"TPM2SH\0\x02";
     const HIERARCHIES: [TpmRh; 3] = [TpmRh::Owner, TpmRh::Endorsement, TpmRh::Platform];
-
-    pub(in crate::emulator) fn initialize() -> Result<Self> {
-        let mut store = Self::default();
-        for hierarchy in Self::HIERARCHIES {
-            let primary = Primary::generate(hierarchy)
-                .map_err(|rc| anyhow!("cannot generate hierarchy key: {rc}"))?;
-            store.primaries.insert(hierarchy, Rc::new(primary));
-        }
-        store.dirty = true;
-        Ok(store)
-    }
 
     pub(in crate::emulator) fn encode(&self) -> Result<Zeroizing<Vec<u8>>> {
         let mut bytes = Zeroizing::new(Vec::with_capacity(Self::MAX_STATE));
-        bytes.extend_from_slice(Self::HEADER);
-        for hierarchy in Self::HIERARCHIES {
-            let primary = self
-                .primaries
-                .get(&hierarchy)
-                .context("missing hierarchy key")?;
-            let key = Zeroizing::new(primary.key.ec_key()?.private_key_to_der()?);
+        bytes.extend_from_slice(Self::TEMPLATE_HEADER);
+        let primaries = self
+            .primaries
+            .values()
+            .filter(|p| p.id.hierarchy != TpmRh::Null);
+        bytes.push(u8::try_from(primaries.clone().count())?);
+        for primary in primaries {
+            bytes.extend(primary.id.hierarchy.value().to_be_bytes());
+            bytes.extend(write_object(&primary.id.template())?);
+            let key = Zeroizing::new(primary.key.private_key_to_der()?);
             bytes.extend(u16::try_from(key.len())?.to_be_bytes());
             bytes.extend_from_slice(&key);
             bytes.extend_from_slice(primary.proof.as_ref());
             bytes.extend_from_slice(primary.seed.as_ref());
         }
+        let mut buffer = [0; MAX_BUFFER_SIZE];
         for (handle, object) in &self.persistent {
             let payload = object
-                .payload()
+                .payload(&mut buffer)
                 .map_err(|rc| anyhow!("cannot save object: {rc}"))?;
             bytes.extend(handle.to_be_bytes());
             bytes.extend(object.hierarchy().value().to_be_bytes());
             bytes.extend(u16::try_from(payload.len())?.to_be_bytes());
-            bytes.extend(payload);
+            bytes.extend_from_slice(payload);
         }
         let digest = sha256(&bytes);
         bytes.extend(digest);
@@ -65,18 +60,51 @@ impl ObjectStore {
         ensure!(bytes.len() <= Self::MAX_STATE, "emulator state too large");
         let (body, digest) = bytes.split_last_chunk::<32>().context("truncated state")?;
         ensure!(sha256(body) == *digest, "state checksum mismatch");
-        let mut input = body
-            .strip_prefix(Self::HEADER)
-            .context("unsupported state format")?;
         let mut store = Self::default();
-        for hierarchy in Self::HIERARCHIES {
+        let legacy = body.starts_with(Self::LEGACY_HEADER);
+        let (count, mut input) = if legacy {
+            (Self::HIERARCHIES.len(), &body[Self::LEGACY_HEADER.len()..])
+        } else {
+            let records = body
+                .strip_prefix(Self::TEMPLATE_HEADER)
+                .context("unsupported state format")?;
+            let (count, input) = records.split_first().context("truncated state")?;
+            (usize::from(*count), input)
+        };
+        for index in 0..count {
+            let id = if legacy {
+                PrimaryId::new(Self::HIERARCHIES[index], &storage_primary_template())
+                    .map_err(|rc| anyhow!("invalid legacy template: {rc}"))?
+            } else {
+                let (hierarchy, rest) = TpmRh::unmarshal(input)?;
+                ensure!(Self::HIERARCHIES.contains(&hierarchy), "unknown hierarchy");
+                let (id, rest) = PrimaryId::read(hierarchy, rest)
+                    .map_err(|rc| anyhow!("invalid primary: {rc}"))?;
+                input = rest;
+                id
+            };
+            ensure!(!store.primaries.contains_key(&id), "duplicate primary");
             let der = Self::record(&mut input)?;
-            let key = EcKey::private_key_from_der(der)?;
-            ensure!(
-                key.group().curve_name() == Some(Nid::X9_62_PRIME256V1),
-                "unexpected primary curve"
-            );
-            key.check_key()?;
+            let key = PKey::private_key_from_der(der)?;
+            match id.algorithm {
+                StorageKey::EccP256 => {
+                    let ec = key.ec_key()?;
+                    ensure!(
+                        ec.group().curve_name() == Some(Nid::X9_62_PRIME256V1),
+                        "unexpected primary curve"
+                    );
+                    ec.check_key()?;
+                }
+                StorageKey::Rsa2048 => {
+                    let rsa = key.rsa()?;
+                    ensure!(
+                        rsa.n().num_bits() == 2048
+                            && rsa.e().to_vec() == [1, 0, 1]
+                            && rsa.check_key()?,
+                        "invalid RSA primary"
+                    );
+                }
+            }
             ensure!(
                 Zeroizing::new(key.private_key_to_der()?).as_slice() == der,
                 "invalid primary encoding"
@@ -85,13 +113,9 @@ impl ObjectStore {
             let mut seed = Zeroizing::new([0; Emulator::DIGEST_SIZE]);
             input.read_exact(proof.as_mut())?;
             input.read_exact(seed.as_mut())?;
-            let primary = Primary {
-                hierarchy,
-                key: PKey::from_ec_key(key)?,
-                proof,
-                seed,
-            };
-            store.primaries.insert(hierarchy, Rc::new(primary));
+            let primary = Primary::new(id, key, proof, seed)
+                .map_err(|rc| anyhow!("cannot restore primary: {rc}"))?;
+            store.primaries.insert(id, Rc::new(primary));
         }
         while !input.is_empty() {
             ensure!(
@@ -103,17 +127,22 @@ impl ObjectStore {
             let handle = u32::from_be_bytes(word);
             let authority =
                 Self::authority(handle).map_err(|rc| anyhow!("invalid persistent handle: {rc}"))?;
-            input.read_exact(&mut word)?;
-            let hierarchy = TpmRh::try_from(u32::from_be_bytes(word))?;
-            let primary = store
-                .primaries
-                .get(&hierarchy)
-                .context("unknown hierarchy")?;
+            let (hierarchy, rest) = TpmRh::unmarshal(input)?;
+            input = rest;
+            let payload = Self::record(&mut input)?;
+            let (id, payload) = if legacy {
+                let id = PrimaryId::new(hierarchy, &storage_primary_template())
+                    .map_err(|rc| anyhow!("invalid legacy template: {rc}"))?;
+                (id, payload)
+            } else {
+                PrimaryId::read(hierarchy, payload).map_err(|rc| anyhow!("invalid parent: {rc}"))?
+            };
+            let primary = store.primaries.get(&id).context("unknown parent")?;
             ensure!(
                 (hierarchy == TpmRh::Platform) == (authority == TpmRh::Platform),
                 "wrong hierarchy for persistent handle"
             );
-            let object = Object::restore(primary, Self::record(&mut input)?)
+            let object = Object::restore(primary, payload)
                 .map_err(|rc| anyhow!("invalid object {handle:08x}: {rc}"))?;
             ensure!(
                 store.persistent.insert(handle, object).is_none(),
