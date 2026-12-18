@@ -63,9 +63,9 @@ pub const OID_SEALED_DATA: rasn::prelude::ObjectIdentifier =
 use std::convert::TryFrom;
 use tpm2_protocol::{
     TpmError, TpmMarshal, TpmSized, TpmWriter,
-    basic::{Tpm2b, TpmHandle, TpmUint32},
+    basic::{Tpm2b, TpmHandle},
     constant::{MAX_PRIVATE_SIZE, MAX_RSA_KEY_BYTES, TPM_MAX_COMMAND_SIZE},
-    data::{Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, Tpm2bPublicWire, TpmAlgId},
+    data::{Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, Tpm2bPublicWire, TpmAlgId, TpmHt},
 };
 
 /// The type of the TPM key as defined by the OID.
@@ -508,7 +508,7 @@ impl TpmKeyFile {
     pub fn to_der(&self) -> Result<Vec<u8>, TpmKeyError> {
         self.validate_fields()?;
 
-        if self.rsa_parent && (self.parent.value() >> 24) != 0x40 {
+        if self.rsa_parent && (self.parent.value() >> 24) != TpmHt::Permanent as u32 {
             return Err(TpmKeyError::InvalidParent(self.parent.value()));
         }
 
@@ -565,13 +565,13 @@ impl TpmKeyFile {
             .map(|list| list.iter().map(TpmAuthPolicyAsn1::from).collect::<Vec<_>>());
 
         let oid = match self.kind {
-            TpmKeyType::Loadable => OID_LOADABLE_KEY.clone(),
-            TpmKeyType::Importable => OID_IMPORTABLE_KEY.clone(),
-            TpmKeyType::SealedData => OID_SEALED_DATA.clone(),
+            TpmKeyType::Loadable => OID_LOADABLE_KEY,
+            TpmKeyType::Importable => OID_IMPORTABLE_KEY,
+            TpmKeyType::SealedData => OID_SEALED_DATA,
         };
 
-        let empty_auth = if self.empty_auth { Some(true) } else { None };
-        let rsa_parent = if self.rsa_parent { Some(true) } else { None };
+        let empty_auth = self.empty_auth.then_some(true);
+        let rsa_parent = self.rsa_parent.then_some(true);
         let secret = self
             .secret
             .as_ref()
@@ -606,7 +606,7 @@ impl TpmKeyFile {
         };
         kind.validate_algorithm(public_alg)?;
 
-        if asn1.rsa_parent == Some(true) && (asn1.parent >> 24) != 0x40 {
+        if asn1.rsa_parent == Some(true) && (asn1.parent >> 24) != TpmHt::Permanent as u32 {
             return Err(TpmKeyError::InvalidParent(asn1.parent));
         }
 
@@ -638,7 +638,7 @@ impl TpmKeyFile {
             public: EncodedField::Bytes(asn1.pubkey.to_vec()),
             private: EncodedField::Bytes(asn1.privkey.to_vec()),
             public_alg,
-            parent: TpmUint32::new(asn1.parent),
+            parent: TpmHandle::new(asn1.parent),
             empty_auth,
             policy,
             auth_policy,
