@@ -9,7 +9,7 @@ use crate::{
     },
     error::device_err,
     io::{read_file_input, write_key_data, write_object},
-    task::TaskState,
+    task::TaskContext,
 };
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
@@ -19,7 +19,6 @@ use tpm2_crypto::{
     KDF_LABEL_INTEGRITY, KDF_LABEL_STORAGE, TpmEccExternalKey, TpmExternalKey, TpmHash,
     TpmPublicTemplate, TpmRsaExternalKey, tpm_make_name,
 };
-use tpm2_device::with_device;
 use tpm2_protocol::{
     TpmMarshal, TpmWriter,
     basic::TpmUint32,
@@ -82,7 +81,7 @@ enum ImportKeyShape {
 impl Task for Import {
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
@@ -91,55 +90,54 @@ impl Task for Import {
             .require_value()
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
 
-        with_device(task_state.device.clone().as_ref(), |device| {
-            let (parent_handle, name_alg, auth) =
-                task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Import)?;
+        let (device, task_state) = context.parts()?;
+        let (parent_handle, name_alg, auth) =
+            task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Import)?;
 
-            let user_auth = parse_password(self.password.as_deref())?;
-            let (mut public, sensitive) = self.parse_external_key(name_alg)?;
-            let (auth_policy, commands) =
-                build_policy_command_list(&self.policy, task_state, device, public.name_alg)?;
-            public.auth_policy = auth_policy;
-            let object_name = tpm_make_name(&public)?;
-            let sensitive = Tpm2bSensitive::from(TpmtSensitive {
-                sensitive_type: public.object_type,
-                auth_value: user_auth,
-                seed_value: Tpm2bDigest::default(),
-                sensitive,
-            });
-            let (parent_public, _) = device.read_public(parent_handle).map_err(device_err)?;
-            let (duplicate, in_sym_seed) =
-                Self::build_import_blob(&parent_public, &sensitive, &object_name)?;
-            let public = Tpm2bPublic { inner: public };
-            let (policy, paths) = task_state.save_key_policy(device, commands)?;
-            let mut file = TpmKeyFile::new()
-                .with_parent(parent_handle)
-                .with_empty_auth(user_auth.is_empty())
-                .with_policy(&policy)
-                .with_auth_policy(paths);
-            if self.loadable {
-                let private = task_state.import_key(
-                    device,
-                    parent_handle,
-                    &public,
-                    &duplicate,
-                    &in_sym_seed,
-                    &Tpm2bData::default(),
-                    &TpmtSymDefObject::default(),
-                    &auth,
-                )?;
-                file = file.with_kind(TpmKeyType::Loadable).with_private(private);
-            } else {
-                file = file
-                    .with_kind(TpmKeyType::Importable)
-                    .with_private(duplicate)
-                    .with_secret(&in_sym_seed);
-            }
-            if let Some(description) = &self.description {
-                file = file.with_description(description.clone());
-            }
-            write_key_data(writer, &file.with_public(public), self.output.as_deref())
-        })
+        let user_auth = parse_password(self.password.as_deref())?;
+        let (mut public, sensitive) = self.parse_external_key(name_alg)?;
+        let (auth_policy, commands) =
+            build_policy_command_list(&self.policy, task_state, device, public.name_alg)?;
+        public.auth_policy = auth_policy;
+        let object_name = tpm_make_name(&public)?;
+        let sensitive = Tpm2bSensitive::from(TpmtSensitive {
+            sensitive_type: public.object_type,
+            auth_value: user_auth,
+            seed_value: Tpm2bDigest::default(),
+            sensitive,
+        });
+        let (parent_public, _) = device.read_public(parent_handle).map_err(device_err)?;
+        let (duplicate, in_sym_seed) =
+            Self::build_import_blob(&parent_public, &sensitive, &object_name)?;
+        let public = Tpm2bPublic { inner: public };
+        let (policy, paths) = task_state.save_key_policy(device, commands)?;
+        let mut file = TpmKeyFile::new()
+            .with_parent(parent_handle)
+            .with_empty_auth(user_auth.is_empty())
+            .with_policy(&policy)
+            .with_auth_policy(paths);
+        if self.loadable {
+            let private = task_state.import_key(
+                device,
+                parent_handle,
+                &public,
+                &duplicate,
+                &in_sym_seed,
+                &Tpm2bData::default(),
+                &TpmtSymDefObject::default(),
+                &auth,
+            )?;
+            file = file.with_kind(TpmKeyType::Loadable).with_private(private);
+        } else {
+            file = file
+                .with_kind(TpmKeyType::Importable)
+                .with_private(duplicate)
+                .with_secret(&in_sym_seed);
+        }
+        if let Some(description) = &self.description {
+            file = file.with_description(description.clone());
+        }
+        write_key_data(writer, &file.with_public(public), self.output.as_deref())
     }
 }
 

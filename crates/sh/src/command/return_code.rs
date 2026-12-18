@@ -2,7 +2,7 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 // Copyright (c) 2025 Opinsys Oy
 
-use crate::{cli::Task, io::parse_u32, task::TaskState};
+use crate::{cli::Task, io::parse_u32, task::TaskContext};
 use anyhow::Result;
 use argh::FromArgs;
 use tpm2_protocol::data::TpmRc;
@@ -28,7 +28,7 @@ pub struct ReturnCode {
 impl Task for ReturnCode {
     fn run(
         &self,
-        _task_state: &mut TaskState,
+        _context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {

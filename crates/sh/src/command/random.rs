@@ -4,12 +4,11 @@
 use crate::{
     cli::{Hierarchy, Task},
     error::device_err,
-    task::{Auth, TaskState},
+    task::{Auth, TaskContext},
 };
 use anyhow::{Result, bail, ensure};
 use argh::FromArgs;
 use std::{io::Write, num::NonZeroU16, path::PathBuf};
-use tpm2_device::with_device;
 use tpm2_protocol::data::TpmRh;
 use zeroize::Zeroizing;
 
@@ -39,7 +38,8 @@ impl Task for Random {
         Ok(())
     }
 
-    fn run(&self, state: &mut TaskState, writer: &mut dyn Write, _: bool) -> Result<()> {
+    fn run(&self, context: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
+        let (device, state) = context.parts()?;
         let bind = if let Some(hierarchy) = self.bind {
             let rh = TpmRh::from(hierarchy);
             let Some(Auth::Hmac(auth)) = state.auth_map.get(&(rh as u32).into()) else {
@@ -52,10 +52,7 @@ impl Task for Random {
             None
         };
         let mut bytes = Zeroizing::new(vec![0; usize::from(self.count.get())]);
-        with_device(state.device.as_ref(), |device| {
-            device.get_random(&mut bytes, bind)
-        })
-        .map_err(device_err)?;
+        device.get_random(&mut bytes, bind).map_err(device_err)?;
         if let Some(path) = &self.output {
             crate::io::create_private(path)?.write_all(&bytes)?;
         } else {

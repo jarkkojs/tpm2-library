@@ -2,12 +2,12 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use crate::{cli::Task, error::device_err, task::TaskState};
+use crate::{cli::Task, error::device_err, task::TaskContext};
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
 use std::collections::HashSet;
 use tpm2_crypto::{TpmEllipticCurve, TpmHash};
-use tpm2_device::{TpmDevice, TpmDeviceError, with_device};
+use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_protocol::{
     basic::TpmUint16,
     data::{
@@ -207,18 +207,16 @@ impl Algorithm {
 impl Task for Algorithm {
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        with_device(task_state.device.clone().as_ref(), |device| {
-            let mut results: Vec<String> = Vec::new();
-            results.extend(Self::fetch_key_algorithms(device)?);
-            results.sort();
-            for alg in results {
-                writeln!(writer, "{alg}")?;
-            }
-            Ok(())
-        })
+        let (device, _) = context.parts()?;
+        let mut results = Self::fetch_key_algorithms(device)?;
+        results.sort();
+        for alg in results {
+            writeln!(writer, "{alg}")?;
+        }
+        Ok(())
     }
 }

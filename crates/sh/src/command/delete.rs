@@ -2,10 +2,14 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 // Copyright (c) 2025 Opinsys Oy
 
-use crate::{cli::Task, error::device_err, task::TaskState};
+use crate::{
+    cli::Task,
+    error::device_err,
+    task::{TaskContext, TaskState},
+};
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
-use tpm2_device::with_device;
+use tpm2_device::TpmDevice;
 use tpm2_protocol::{basic::TpmUint32, data::TpmHt};
 
 /// Delete matching objects, sessions, and cache entries.
@@ -20,11 +24,12 @@ pub struct Delete {
 impl Task for Delete {
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        let tpm_result = delete_tpm_handles(task_state, writer, self.handle);
+        let (device, task_state) = context.parts()?;
+        let tpm_result = delete_tpm_handles(task_state, device, writer, self.handle);
         let vtpm_result = delete_vtpm_handles(task_state, writer, self.handle);
 
         tpm_result.and(vtpm_result)
@@ -34,64 +39,63 @@ impl Task for Delete {
 /// Flushes matching sessions and transient objects and evicts persistent ones.
 fn delete_tpm_handles(
     task_state: &mut TaskState,
+    dev: &mut TpmDevice,
     writer: &mut dyn std::io::Write,
     pattern: crate::handle::Handle,
 ) -> Result<()> {
-    with_device(task_state.device.clone().as_ref(), |dev| {
-        let mut failed = false;
+    let mut failed = false;
 
-        for class in [
-            TpmHt::HmacSession,
-            TpmHt::PolicySession,
-            TpmHt::Transient,
-            TpmHt::Persistent,
-        ] {
-            let Ok(handles) = dev.fetch_handles(class) else {
+    for class in [
+        TpmHt::HmacSession,
+        TpmHt::PolicySession,
+        TpmHt::Transient,
+        TpmHt::Persistent,
+    ] {
+        let Ok(handles) = dev.fetch_handles(class) else {
+            continue;
+        };
+
+        for handle in handles {
+            let handle = handle.into();
+            if !pattern.matches(handle) {
                 continue;
+            }
+
+            let result = match class {
+                TpmHt::HmacSession | TpmHt::PolicySession | TpmHt::Transient => dev
+                    .flush_context(TpmUint32::new(handle))
+                    .map_err(device_err)
+                    .map(|()| {
+                        if class == TpmHt::Transient {
+                            task_state.untrack(TpmUint32::new(handle));
+                        }
+                    }),
+                TpmHt::Persistent => {
+                    let persistent_handle = TpmUint32::new(handle);
+                    task_state.evict_control(dev, persistent_handle, persistent_handle)
+                }
+                _ => Ok(()),
             };
 
-            for handle in handles {
-                let handle = handle.into();
-                if !pattern.matches(handle) {
-                    continue;
+            match result {
+                Ok(()) => {
+                    if let Err(e) = writeln!(writer, "{handle:08x}") {
+                        return Err(e.into());
+                    }
                 }
-
-                let result = match class {
-                    TpmHt::HmacSession | TpmHt::PolicySession | TpmHt::Transient => dev
-                        .flush_context(TpmUint32::new(handle))
-                        .map_err(device_err)
-                        .map(|()| {
-                            if class == TpmHt::Transient {
-                                task_state.untrack(TpmUint32::new(handle));
-                            }
-                        }),
-                    TpmHt::Persistent => {
-                        let persistent_handle = TpmUint32::new(handle);
-                        task_state.evict_control(dev, persistent_handle, persistent_handle)
-                    }
-                    _ => Ok(()),
-                };
-
-                match result {
-                    Ok(()) => {
-                        if let Err(e) = writeln!(writer, "{handle:08x}") {
-                            return Err(e.into());
-                        }
-                    }
-                    Err(e) => {
-                        log::error!("{handle:08x}: {e}");
-                        failed = true;
-                    }
+                Err(e) => {
+                    log::error!("{handle:08x}: {e}");
+                    failed = true;
                 }
             }
         }
+    }
 
-        if failed {
-            Err(anyhow!("delete failed"))
-        } else {
-            Ok(())
-        }
-    })
+    if failed {
+        Err(anyhow!("delete failed"))
+    } else {
+        Ok(())
+    }
 }
 
 /// Removes matching entries from the context cache.

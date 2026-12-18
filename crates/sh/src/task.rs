@@ -4,10 +4,8 @@
 
 mod authorize;
 use std::{
-    cell::RefCell,
     collections::{HashMap, HashSet},
     path::Path,
-    rc::Rc,
 };
 
 use crate::{command::common::fetch_device_names, error::device_err, handle::handle_type};
@@ -56,8 +54,13 @@ impl Default for Auth {
     }
 }
 
+pub struct TaskContext<'a> {
+    device: Option<&'a mut TpmDevice>,
+    state: TaskState<'a>,
+}
+
+#[derive(Default)]
 pub struct TaskState<'a> {
-    pub device: Option<Rc<RefCell<TpmDevice>>>,
     /// The vTPM cache. When `None`, transient handles are physical handles.
     pub cache: Option<VtpmCache<'a>>,
     pub progress: Option<Box<dyn TaskStateProgress>>,
@@ -73,8 +76,8 @@ pub struct TaskState<'a> {
     pub auth_map: HashMap<TpmHandle, Auth>,
 }
 
-impl<'a> TaskState<'a> {
-    /// Creates a new `TaskState` and performs initial cache sanitization.
+impl<'a> TaskContext<'a> {
+    /// Creates a task context and validates cached persistent handles.
     ///
     /// If a TPM device is available, this scans persistent entries in the vTPM
     /// cache and drops those that no longer exist in the TPM or whose public
@@ -84,33 +87,39 @@ impl<'a> TaskState<'a> {
     ///
     /// Returns an error if reading public areas from the TPM fails, computing a
     /// name for a cached key fails, or a cache operation fails.
-    pub fn new(
-        device: Option<Rc<RefCell<TpmDevice>>>,
+    pub(crate) fn new(
+        mut device: Option<&'a mut TpmDevice>,
         cache_dir: Option<&'a Path>,
         progress: Option<Box<dyn TaskStateProgress>>,
         auth_map: HashMap<TpmHandle, Auth>,
     ) -> Result<Self> {
-        let cache = match (cache_dir, device.as_ref()) {
+        let cache = match (cache_dir, device.as_deref_mut()) {
             (Some(dir), Some(dev)) => {
-                let names = fetch_device_names(&mut dev.borrow_mut(), TpmHt::Persistent)?;
+                let names = fetch_device_names(dev, TpmHt::Persistent)?;
                 Some(VtpmCache::from_snapshot(dir, names)?)
             }
             (Some(dir), None) => Some(VtpmCache::new(dir, HashMap::new())?),
             (None, _) => None,
         };
-        Ok(Self {
-            device,
+        let state = TaskState {
             cache,
             progress,
-            sessions: HashMap::new(),
-            hmac: None,
-            names: HashMap::new(),
-            virt_handles: HashMap::new(),
-            phys_handles: HashSet::new(),
             auth_map,
-        })
+            ..TaskState::default()
+        };
+        Ok(Self { device, state })
     }
 
+    pub(crate) fn parts(&mut self) -> Result<(&mut TpmDevice, &mut TaskState<'a>)> {
+        let device = self
+            .device
+            .as_deref_mut()
+            .ok_or(TpmDeviceError::MissingDevice)?;
+        Ok((device, &mut self.state))
+    }
+}
+
+impl TaskState<'_> {
     /// Removes a session from the task's state and flushes it from the TPM.
     ///
     /// # Errors
@@ -684,25 +693,24 @@ impl<'a> TaskState<'a> {
     }
 }
 
-impl Drop for TaskState<'_> {
+impl Drop for TaskContext<'_> {
     fn drop(&mut self) {
-        if let Some(device_rc) = &self.device
-            && let Ok(mut dev) = device_rc.try_borrow_mut()
+        let Some(dev) = self.device.as_deref_mut() else {
+            return;
+        };
+        for handle in self.state.phys_handles.drain() {
+            if let Err(err) = dev.flush_context(handle) {
+                log::error!("{handle}: {err}");
+            }
+        }
+        if let Some(session) = &self.state.hmac
+            && let Err(e) = session.flush(dev)
         {
-            for handle in self.phys_handles.drain() {
-                if let Err(err) = dev.flush_context(handle) {
-                    log::error!("{handle}: {err}");
-                }
-            }
-            if let Some(session) = &self.hmac
-                && let Err(e) = session.flush(&mut dev)
-            {
+            log::error!("{:08x}: {e}", session.handle());
+        }
+        for session in self.state.sessions.values() {
+            if let Err(e) = session.flush(dev) {
                 log::error!("{:08x}: {e}", session.handle());
-            }
-            for session in self.sessions.values() {
-                if let Err(e) = session.flush(&mut dev) {
-                    log::error!("{:08x}: {e}", session.handle());
-                }
             }
         }
     }

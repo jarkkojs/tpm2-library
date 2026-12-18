@@ -9,12 +9,12 @@ use crate::{
     error::device_err,
     handle::handle_type,
     io::read_file_input,
-    task::{Auth, TaskState},
+    task::{Auth, TaskContext, TaskState},
 };
 use anyhow::{Context, Result, anyhow};
 use argh::FromArgs;
 use std::path::PathBuf;
-use tpm2_device::{TpmDevice, with_device};
+use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     TpmUnmarshal,
     basic::{TpmHandle, TpmUint32},
@@ -89,7 +89,7 @@ impl Task for Load {
 
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
@@ -121,76 +121,75 @@ impl Task for Load {
 
         let private = Self::parse_private(tpm_key.private())?;
 
-        with_device(task_state.device.clone().as_ref(), |device| -> Result<()> {
-            let (parent_public, parent_handle, mut auth) =
-                if let Some(hierarchy) = parent_hierarchy(parent) {
-                    // The hierarchy names the parent in the cache.
-                    let handle = create_storage_primary(task_state, device, hierarchy)?;
-                    (Tpm2bPublic::default(), handle, Auth::default())
-                } else {
-                    let (parent_public, parent_handle_ref) =
-                        Self::parent_from_handle(task_state, device, TpmUint32::new(parent))?;
-                    let (parent_handle, _, auth) = task_state.resolve_auth(
-                        device,
-                        parent_handle_ref,
-                        if tpm_key.secret().is_empty() {
-                            TpmCc::Load
-                        } else {
-                            TpmCc::Import
-                        },
-                    )?;
-                    (parent_public, parent_handle, auth)
-                };
-
-            let object_private = if tpm_key.secret().is_empty() {
-                private
+        let (device, task_state) = context.parts()?;
+        let (parent_public, parent_handle, mut auth) =
+            if let Some(hierarchy) = parent_hierarchy(parent) {
+                // The hierarchy names the parent in the cache.
+                let handle = create_storage_primary(task_state, device, hierarchy)?;
+                (Tpm2bPublic::default(), handle, Auth::default())
             } else {
-                let (in_sym_seed, rest) = Tpm2bEncryptedSecret::unmarshal(tpm_key.secret())
-                    .map_err(|_| anyhow!("invalid TPM2B_ENCRYPTED_SECRET in secret field"))?;
-                if !rest.is_empty() {
-                    return Err(anyhow!("trailing data in secret field"));
-                }
-
-                task_state.import_key(
+                let (parent_public, parent_handle_ref) =
+                    Self::parent_from_handle(task_state, device, TpmUint32::new(parent))?;
+                let (parent_handle, _, auth) = task_state.resolve_auth(
                     device,
-                    parent_handle,
-                    &public,
-                    &private,
-                    &in_sym_seed,
-                    &Tpm2bData::default(),
-                    &TpmtSymDefObject::default(),
-                    &auth,
-                )?
+                    parent_handle_ref,
+                    if tpm_key.secret().is_empty() {
+                        TpmCc::Load
+                    } else {
+                        TpmCc::Import
+                    },
+                )?;
+                (parent_public, parent_handle, auth)
             };
-            if !tpm_key.secret().is_empty()
-                && let Auth::Policy(session) = auth
-            {
-                task_state.remove_session(device, session)?;
-                auth = task_state
-                    .resolve_auth(device, TpmUint32::new(parent), TpmCc::Load)?
-                    .2;
+
+        let object_private = if tpm_key.secret().is_empty() {
+            private
+        } else {
+            let (in_sym_seed, rest) = Tpm2bEncryptedSecret::unmarshal(tpm_key.secret())
+                .map_err(|_| anyhow!("invalid TPM2B_ENCRYPTED_SECRET in secret field"))?;
+            if !rest.is_empty() {
+                return Err(anyhow!("trailing data in secret field"));
             }
 
-            let cmd = TpmLoadCommand {
-                in_private: object_private,
-                in_public: public,
-                handles: [parent_handle],
-            };
-            let response = task_state.execute(device, &cmd, Some(&auth))?;
-            let object_handle = response.unmarshal::<TpmLoadResponse>()?.handles[0];
-            task_state.track(device, object_handle)?;
-
-            let vhandle = task_state.save_transient(
+            task_state.import_key(
                 device,
-                object_handle,
-                &cmd.in_public.inner,
-                &parent_public.inner,
-                (!policy_blob.is_empty()).then_some(policy_blob.as_slice()),
-            )?;
+                parent_handle,
+                &public,
+                &private,
+                &in_sym_seed,
+                &Tpm2bData::default(),
+                &TpmtSymDefObject::default(),
+                &auth,
+            )?
+        };
+        if !tpm_key.secret().is_empty()
+            && let Auth::Policy(session) = auth
+        {
+            task_state.remove_session(device, session)?;
+            auth = task_state
+                .resolve_auth(device, TpmUint32::new(parent), TpmCc::Load)?
+                .2;
+        }
 
-            writeln!(writer, "{vhandle:08x}")?;
-            Ok(())
-        })
+        let cmd = TpmLoadCommand {
+            in_private: object_private,
+            in_public: public,
+            handles: [parent_handle],
+        };
+        let response = task_state.execute(device, &cmd, Some(&auth))?;
+        let object_handle = response.unmarshal::<TpmLoadResponse>()?.handles[0];
+        task_state.track(device, object_handle)?;
+
+        let vhandle = task_state.save_transient(
+            device,
+            object_handle,
+            &cmd.in_public.inner,
+            &parent_public.inner,
+            (!policy_blob.is_empty()).then_some(policy_blob.as_slice()),
+        )?;
+
+        writeln!(writer, "{vhandle:08x}")?;
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

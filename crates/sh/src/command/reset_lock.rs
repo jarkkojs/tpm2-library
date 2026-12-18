@@ -2,10 +2,9 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 // Copyright (c) 2025 Opinsys Oy
 
-use crate::{cli::Task, task::TaskState};
+use crate::{cli::Task, task::TaskContext};
 use anyhow::Result;
 use argh::FromArgs;
-use tpm2_device::with_device;
 use tpm2_protocol::{
     data::TpmRh,
     frame::{TpmDictionaryAttackLockResetCommand, TpmDictionaryAttackLockResetResponse},
@@ -19,21 +18,20 @@ pub struct ResetLock {}
 impl Task for ResetLock {
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         _writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        with_device(task_state.device.clone().as_ref(), |device| {
-            let lock_handle = (TpmRh::Lockout as u32).into();
-            let command = TpmDictionaryAttackLockResetCommand {
-                handles: [lock_handle],
-            };
+        let (device, task_state) = context.parts()?;
+        let lock_handle = (TpmRh::Lockout as u32).into();
+        let command = TpmDictionaryAttackLockResetCommand {
+            handles: [lock_handle],
+        };
 
-            let auth = task_state.auth_for(lock_handle);
+        let auth = task_state.auth_for(lock_handle);
 
-            let resp = task_state.execute(device, &command, Some(&auth))?;
-            resp.unmarshal::<TpmDictionaryAttackLockResetResponse>()?;
-            Ok(())
-        })
+        let resp = task_state.execute(device, &command, Some(&auth))?;
+        resp.unmarshal::<TpmDictionaryAttackLockResetResponse>()?;
+        Ok(())
     }
 }

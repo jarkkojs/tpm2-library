@@ -9,12 +9,12 @@ use crate::{
         load::replay_policy,
         policy::{self, ObjectPolicy, PolicyArg},
     },
-    task::TaskState,
+    task::{TaskContext, TaskState},
 };
 use anyhow::Result;
 use argh::FromArgs;
 use tpm2_crypto::TpmPublicTemplate;
-use tpm2_device::{TpmDevice, with_device};
+use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     basic::TpmUint32,
     data::{
@@ -60,13 +60,12 @@ impl Task for CreatePrimary {
 
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        with_device(task_state.device.clone().as_ref(), |device| {
-            self.execute_command(task_state, writer, device)
-        })
+        let (device, task_state) = context.parts()?;
+        self.execute_command(task_state, writer, device)
     }
 }
 

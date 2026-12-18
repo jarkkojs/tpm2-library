@@ -9,7 +9,7 @@ use crate::{
         Algorithm, Create, CreatePrimary, Delete, Evict, Extend, Import, Load, PcrEvent, Random,
         Read, ResetLock, ReturnCode, Seal, Unseal, common::parse_auth,
     },
-    task::{Auth, TaskState},
+    task::{Auth, TaskContext},
 };
 use anyhow::Result;
 use argh::FromArgs;
@@ -24,7 +24,7 @@ pub trait Task {
     /// # Errors
     ///
     /// Returns an error if the execution fails.
-    fn run(&self, job: &mut TaskState, writer: &mut dyn Write, is_tty: bool) -> Result<()>;
+    fn run(&self, job: &mut TaskContext, writer: &mut dyn Write, is_tty: bool) -> Result<()>;
 
     /// Validates command-line arguments before opening a TPM device.
     ///

@@ -7,26 +7,16 @@ use super::PCR;
 use crate::{
     error::device_err,
     pcr::read_all_pcrs,
-    task::{Auth, TaskState},
+    task::{Auth, TaskContext, TaskState},
 };
 use anyhow::{Context, Result, anyhow, bail};
-use std::rc::Rc;
-use std::{
-    cell::{RefCell, RefMut},
-    collections::{BTreeMap, BTreeSet, HashMap},
-};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
     data::{TpmHt, TpmRcBase},
     frame::{TpmPcrResetCommand, TpmPcrResetResponse},
 };
-
-fn borrow(device: &Rc<RefCell<TpmDevice>>) -> Result<RefMut<'_, TpmDevice>> {
-    device
-        .try_borrow_mut()
-        .map_err(|_| anyhow!("device is busy"))
-}
 
 /// The state that the rollback restores.
 #[derive(Debug, PartialEq, Eq)]
@@ -40,8 +30,7 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn take(device: &Rc<RefCell<TpmDevice>>) -> Result<Self> {
-        let mut device = borrow(device)?;
+    pub(super) fn take(device: &mut TpmDevice) -> Result<Self> {
         let mut persistent = BTreeMap::new();
         for handle in device
             .fetch_handles(TpmHt::Persistent)
@@ -56,7 +45,7 @@ impl Snapshot {
             .into_iter()
             .map(TpmHandle::value)
             .collect();
-        let pcr = read_all_pcrs(&mut device)?
+        let pcr = read_all_pcrs(device)?
             .into_iter()
             .filter_map(|(alg, bank)| {
                 bank.get(&PCR)
@@ -124,7 +113,7 @@ impl Journal {
     /// Journals the persistent handles missing from the snapshot.
     pub(super) fn adopt_persistent(
         &mut self,
-        device: &Rc<RefCell<TpmDevice>>,
+        device: &mut TpmDevice,
         baseline: &Snapshot,
     ) -> Result<()> {
         let now = Snapshot::take(device)?;
@@ -157,15 +146,17 @@ impl Journal {
     /// Returns an error listing the failed actions and the differences.
     pub(super) fn rollback_case(
         &mut self,
-        device: &Rc<RefCell<TpmDevice>>,
+        device: &mut TpmDevice,
         auth: &HashMap<TpmHandle, Auth>,
         expected: &Snapshot,
     ) -> Result<()> {
         let mut errors = Vec::new();
         let pcr = self.pcr;
-        let mut task = TaskState::new(Some(device.clone()), None, None, auth.clone())?;
-        self.undo_case(device, &mut task, expected, &mut errors);
-        drop(task);
+        {
+            let mut context = TaskContext::new(Some(device), None, None, auth.clone())?;
+            let (device, task) = context.parts()?;
+            self.undo_case(device, task, expected, &mut errors);
+        }
         Self::verify(device, expected, pcr, &mut errors);
         Self::finish(&errors)
     }
@@ -178,34 +169,32 @@ impl Journal {
     /// Returns an error listing the failed actions and the differences.
     pub(super) fn rollback(
         &mut self,
-        device: &Rc<RefCell<TpmDevice>>,
+        device: &mut TpmDevice,
         auth: &HashMap<TpmHandle, Auth>,
         baseline: &Snapshot,
     ) -> Result<()> {
         let mut errors = Vec::new();
         let pcr = self.pcr;
-        let mut task = TaskState::new(Some(device.clone()), None, None, auth.clone())?;
-        self.undo_case(device, &mut task, baseline, &mut errors);
-        match borrow(device) {
-            Ok(mut device) => self.persistent.retain(|(handle, name)| {
-                match evict(&mut device, &mut task, *handle, name) {
+        {
+            let mut context = TaskContext::new(Some(device), None, None, auth.clone())?;
+            let (device, task) = context.parts()?;
+            self.undo_case(device, task, baseline, &mut errors);
+            self.persistent
+                .retain(|(handle, name)| match evict(device, task, *handle, name) {
                     Ok(()) => false,
                     Err(error) => {
                         errors.push(format!("persistent {handle:08x}: {error:#}"));
                         true
                     }
-                }
-            }),
-            Err(error) => errors.push(format!("{error:#}")),
+                });
         }
-        drop(task);
         Self::verify(device, baseline, pcr, &mut errors);
         Self::finish(&errors)
     }
 
     fn undo_case(
         &mut self,
-        device: &Rc<RefCell<TpmDevice>>,
+        device: &mut TpmDevice,
         task: &mut TaskState,
         expected: &Snapshot,
         errors: &mut Vec<String>,
@@ -217,14 +206,6 @@ impl Journal {
                 true
             }
         });
-
-        let mut device = match borrow(device) {
-            Ok(device) => device,
-            Err(error) => {
-                errors.push(format!("{error:#}"));
-                return;
-            }
-        };
 
         match device.fetch_handles(TpmHt::Transient) {
             Ok(handles) => {
@@ -245,19 +226,14 @@ impl Journal {
         }
 
         if self.pcr {
-            match reset_pcr(&mut device, task) {
+            match reset_pcr(device, task) {
                 Ok(()) => self.pcr = false,
                 Err(error) => errors.push(format!("PCR {PCR}: {error:#}")),
             }
         }
     }
 
-    fn verify(
-        device: &Rc<RefCell<TpmDevice>>,
-        expected: &Snapshot,
-        pcr: bool,
-        errors: &mut Vec<String>,
-    ) {
+    fn verify(device: &mut TpmDevice, expected: &Snapshot, pcr: bool, errors: &mut Vec<String>) {
         match Snapshot::take(device) {
             Ok(now) => now.diff(expected, pcr, errors),
             Err(error) => errors.push(format!("{error:#}")),

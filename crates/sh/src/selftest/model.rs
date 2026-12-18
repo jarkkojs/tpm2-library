@@ -251,7 +251,7 @@ pub(super) struct Report {
 /// the key files nor the cache are an oracle: they are modelled separately.
 pub(super) struct Case<'a> {
     run: &'a Run,
-    shell: Shell,
+    shell: Shell<'a>,
     journal: &'a mut Journal,
     dir: &'a Path,
     rng: Xoshiro256PlusPlus,
@@ -267,7 +267,7 @@ impl<'a> Case<'a> {
     /// Runs a case. A cached case uses a fresh vTPM cache in `dir`.
     pub(super) fn run(
         run: &'a Run,
-        mut shell: Shell,
+        mut shell: Shell<'a>,
         dir: &'a Path,
         seed: u64,
         steps: u32,
@@ -305,8 +305,6 @@ impl<'a> Case<'a> {
         let slots = self
             .shell
             .device
-            .try_borrow_mut()
-            .map_err(|_| anyhow!("device is busy"))?
             .fetch_tpm_property(TpmPt::HrTransientAvail)
             .map_err(crate::error::device_err)?;
         self.slots = usize::try_from(slots)?;

@@ -6,7 +6,7 @@ use crate::{
     error::device_err,
     handle::{Handle, handle_type},
     io::parse_u32,
-    task::TaskState,
+    task::TaskContext,
 };
 use anyhow::{Context, Result, ensure};
 use argh::FromArgs;
@@ -17,7 +17,6 @@ use std::{
     str::FromStr,
 };
 use tpm2_crypto::TpmHash;
-use tpm2_device::with_device;
 use tpm2_protocol::{
     basic::TpmHandle,
     constant::{MAX_NV_BUFFER_SIZE, TPM_PCR_SELECT_MAX},
@@ -104,71 +103,69 @@ impl Task for Extend {
         Ok(())
     }
 
-    fn run(&self, state: &mut TaskState, _: &mut dyn Write, _: bool) -> Result<()> {
+    fn run(&self, context: &mut TaskContext, _: &mut dyn Write, _: bool) -> Result<()> {
         let bytes = self.read_data()?;
-        with_device(state.device.clone().as_ref(), |device| {
-            match self.target {
-                Target::Pcr { bank, index } => {
-                    let hash_alg = bank.into();
-                    let digest = TpmuHa::Digest(bytes.as_slice().try_into()?);
-                    ensure!(
-                        digest.matches_tag(hash_alg),
-                        "expected a {}-byte {bank} digest",
-                        bank.size()
-                    );
-                    let (banks, mask) = device.fetch_pcr_bank_list().map_err(device_err)?;
-                    ensure!(
-                        banks.contains(&hash_alg)
-                            && mask
-                                .get(index as usize / 8)
-                                .is_some_and(|b| b & (1 << (index % 8)) != 0),
-                        "PCR {bank}:{index} is not allocated"
-                    );
-                    let mut digests = TpmlDigestValues::new();
-                    digests.try_push(TpmtHa { hash_alg, digest })?;
-                    let handle = index.into();
-                    let command = TpmPcrExtendCommand {
-                        handles: [handle],
-                        digests,
-                    };
-                    let auth = state.auth_for(handle);
-                    state
-                        .execute(device, &command, Some(&auth))?
-                        .unmarshal::<TpmPcrExtendResponse>()?;
-                }
-                Target::Nv(index) => {
-                    const NV_TYPE_MASK: u32 = 0xf0;
-                    let attributes = state.read_nv_public(device, index)?.attributes;
-                    ensure!(
-                        attributes.bits() & NV_TYPE_MASK == TpmaNv::EXTEND.bits(),
-                        "NV index {index:08x} is not an extend index"
-                    );
-                    ensure!(
-                        !state.auth_map.contains_key(&index)
-                            || attributes.contains(TpmaNv::AUTHWRITE),
-                        "NV index {index:08x} does not permit index authorization for writes"
-                    );
-                    let handle = [
-                        (TpmaNv::AUTHWRITE, index),
-                        (TpmaNv::OWNERWRITE, (TpmRh::Owner as u32).into()),
-                        (TpmaNv::PPWRITE, (TpmRh::Platform as u32).into()),
-                    ]
-                    .into_iter()
-                    .filter(|(flag, _)| attributes.contains(*flag))
-                    .map(|(_, handle)| handle)
-                    .min_by_key(|handle| !state.auth_map.contains_key(handle))
-                    .context("NV index requires policy authorization")?;
-                    let command = TpmNvExtendCommand {
-                        handles: [handle, index],
-                        data: Tpm2bMaxNvBuffer::try_from(bytes.as_slice())?,
-                    };
-                    let auth = state.auth_for(handle);
-                    state
-                        .execute(device, &command, Some(&auth))?
-                        .unmarshal::<TpmNvExtendResponse>()?;
-                }
+        let (device, state) = context.parts()?;
+        match self.target {
+            Target::Pcr { bank, index } => {
+                let hash_alg = bank.into();
+                let digest = TpmuHa::Digest(bytes.as_slice().try_into()?);
+                ensure!(
+                    digest.matches_tag(hash_alg),
+                    "expected a {}-byte {bank} digest",
+                    bank.size()
+                );
+                let (banks, mask) = device.fetch_pcr_bank_list().map_err(device_err)?;
+                ensure!(
+                    banks.contains(&hash_alg)
+                        && mask
+                            .get(index as usize / 8)
+                            .is_some_and(|b| b & (1 << (index % 8)) != 0),
+                    "PCR {bank}:{index} is not allocated"
+                );
+                let mut digests = TpmlDigestValues::new();
+                digests.try_push(TpmtHa { hash_alg, digest })?;
+                let handle = index.into();
+                let command = TpmPcrExtendCommand {
+                    handles: [handle],
+                    digests,
+                };
+                let auth = state.auth_for(handle);
+                state
+                    .execute(device, &command, Some(&auth))?
+                    .unmarshal::<TpmPcrExtendResponse>()?;
             }
-            Ok(())
-        })
+            Target::Nv(index) => {
+                const NV_TYPE_MASK: u32 = 0xf0;
+                let attributes = state.read_nv_public(device, index)?.attributes;
+                ensure!(
+                    attributes.bits() & NV_TYPE_MASK == TpmaNv::EXTEND.bits(),
+                    "NV index {index:08x} is not an extend index"
+                );
+                ensure!(
+                    !state.auth_map.contains_key(&index) || attributes.contains(TpmaNv::AUTHWRITE),
+                    "NV index {index:08x} does not permit index authorization for writes"
+                );
+                let handle = [
+                    (TpmaNv::AUTHWRITE, index),
+                    (TpmaNv::OWNERWRITE, (TpmRh::Owner as u32).into()),
+                    (TpmaNv::PPWRITE, (TpmRh::Platform as u32).into()),
+                ]
+                .into_iter()
+                .filter(|(flag, _)| attributes.contains(*flag))
+                .map(|(_, handle)| handle)
+                .min_by_key(|handle| !state.auth_map.contains_key(handle))
+                .context("NV index requires policy authorization")?;
+                let command = TpmNvExtendCommand {
+                    handles: [handle, index],
+                    data: Tpm2bMaxNvBuffer::try_from(bytes.as_slice())?,
+                };
+                let auth = state.auth_for(handle);
+                state
+                    .execute(device, &command, Some(&auth))?
+                    .unmarshal::<TpmNvExtendResponse>()?;
+            }
+        }
+        Ok(())
     }
 }

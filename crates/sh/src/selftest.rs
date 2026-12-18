@@ -31,12 +31,10 @@ use crate::{TEARDOWN, cli::TopLevel, error::device_err, run_task, task::Auth};
 use anyhow::{Context, Result, anyhow, ensure};
 use argh::FromArgs;
 use std::{
-    cell::RefCell,
     collections::HashMap,
     io::Write,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::atomic::Ordering,
     time::Instant,
 };
@@ -91,16 +89,16 @@ pub(crate) fn catch_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 }
 
 /// Runs shell commands in-process against the shared device.
-pub(crate) struct Shell {
-    device: Rc<RefCell<TpmDevice>>,
+pub(crate) struct Shell<'a> {
+    device: &'a mut TpmDevice,
     auth: HashMap<TpmHandle, Auth>,
     cache: Option<PathBuf>,
     trace: Vec<String>,
 }
 
-impl Shell {
+impl<'a> Shell<'a> {
     fn new(
-        device: Rc<RefCell<TpmDevice>>,
+        device: &'a mut TpmDevice,
         auth: HashMap<TpmHandle, Auth>,
         cache: Option<PathBuf>,
     ) -> Self {
@@ -123,7 +121,7 @@ impl Shell {
         result
     }
 
-    fn dispatch(&self, args: &[&str]) -> Result<String> {
+    fn dispatch(&mut self, args: &[&str]) -> Result<String> {
         let cli =
             TopLevel::from_args(&["tpm2sh"], args).map_err(|exit| anyhow!("{}", exit.output))?;
         let mut auth = self.auth.clone();
@@ -135,7 +133,7 @@ impl Shell {
             .dispatch(|task| {
                 run_task(
                     task,
-                    Some(self.device.clone()),
+                    Some(self.device),
                     self.cache.as_deref(),
                     auth,
                     &mut output,
@@ -172,24 +170,24 @@ impl Selftest {
 
         // Not interruptible: Ctrl-C ends the run between steps, and the
         // rollback must still be able to talk to the TPM.
-        let device = Rc::new(RefCell::new(TpmDevice::new(Box::new(
+        let mut device = TpmDevice::new(Box::new(
             TpmPosixDevice::builder()
                 .with_path(path)
                 .build()
                 .map_err(device_err)?,
-        ))));
+        ));
         let dir = tempfile::tempdir()?;
         let mut out = std::io::stdout().lock();
 
         writeln!(out, "device: {}", path.display())?;
         writeln!(out, "seed: {seed:#018x}")?;
 
-        let baseline = Snapshot::take(&device)?;
+        let baseline = Snapshot::take(&mut device)?;
         let mut journal = Journal::default();
         let result = catch_panic(|| {
             self.execute(
                 &mut out,
-                &device,
+                &mut device,
                 auth,
                 dir.path(),
                 seed,
@@ -197,7 +195,7 @@ impl Selftest {
                 &mut journal,
             )
         });
-        let rollback = journal.rollback(&device, auth, &baseline);
+        let rollback = journal.rollback(&mut device, auth, &baseline);
 
         match &rollback {
             Ok(()) => writeln!(out, "rollback: ok")?,
@@ -220,14 +218,14 @@ impl Selftest {
     fn execute(
         &self,
         out: &mut dyn Write,
-        device: &Rc<RefCell<TpmDevice>>,
+        device: &mut TpmDevice,
         auth: &HashMap<TpmHandle, Auth>,
         dir: &Path,
         seed: u64,
         baseline: &Snapshot,
         journal: &mut Journal,
     ) -> Result<Summary> {
-        let mut shell = Shell::new(device.clone(), auth.clone(), None);
+        let mut shell = Shell::new(device, auth.clone(), None);
 
         let parent = (PARENT_BASE..=PARENT_LAST)
             .find(|&handle| !baseline.has_persistent(handle))
@@ -237,7 +235,7 @@ impl Selftest {
 
         let primary = model::transient_handle(&shell.command(&["create-primary", TEMPLATE])?)?;
         let evicted = shell.command(&["evict", &primary, &parent]);
-        journal.adopt_persistent(device, baseline)?;
+        journal.adopt_persistent(shell.device, baseline)?;
         evicted?;
         let deleted = shell.command(&["delete", &primary])?;
         ensure!(
@@ -256,7 +254,7 @@ impl Selftest {
             }
         )?;
 
-        let start = Snapshot::take(device)?;
+        let start = Snapshot::take(shell.device)?;
         let physical = handle_rows(&shell.command(&["read"])?);
         let kernel = KernelCaps::probe(&mut shell, journal, dir, &parent, out)?;
         journal.rollback_case(device, auth, &start)?;
@@ -281,7 +279,7 @@ impl Selftest {
             let started = Instant::now();
             let report = Case::run(
                 &run,
-                Shell::new(device.clone(), auth.clone(), None),
+                Shell::new(device, auth.clone(), None),
                 &case_dir,
                 case_seed,
                 self.steps,

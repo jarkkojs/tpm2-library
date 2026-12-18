@@ -10,13 +10,13 @@ use crate::{
         policy::{self, ObjectPolicy, PolicyArg},
     },
     io::{read_file_input, write_key_data},
-    task::{Auth, TaskState},
+    task::{Auth, TaskContext, TaskState},
 };
 use anyhow::{Result, anyhow, ensure};
 use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_crypto::{TpmHash, TpmPublicTemplate};
-use tpm2_device::{TpmDevice, with_device};
+use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
     data::{
@@ -101,7 +101,7 @@ impl Task for Seal {
 
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
@@ -120,9 +120,8 @@ impl Task for Seal {
             return write_key_data(writer, &key, self.output.as_deref());
         }
 
-        with_device(task_state.device.clone().as_ref(), |device| {
-            self.create_sealed_object(task_state, writer, device, parent)
-        })
+        let (device, task_state) = context.parts()?;
+        self.create_sealed_object(task_state, writer, device, parent)
     }
 }
 

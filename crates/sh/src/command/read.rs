@@ -3,7 +3,11 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
 use crate::{
-    cli::Task, command::print_table, error::device_err, handle::handle_type, task::TaskState,
+    cli::Task,
+    command::print_table,
+    error::device_err,
+    handle::handle_type,
+    task::{TaskContext, TaskState},
 };
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
@@ -13,7 +17,7 @@ use std::collections::HashMap;
 use strum::Display;
 use tabled::Tabled;
 use tpm2_crypto::{TpmEllipticCurve, TpmHash, TpmPublicTemplate, tpm_make_name};
-use tpm2_device::{TpmDevice, TpmDeviceError, with_device};
+use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_policy_language::TpmPolicyExpression;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
@@ -57,17 +61,18 @@ pub struct Read {
 impl Task for Read {
     fn run(
         &self,
-        session: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         is_tty: bool,
     ) -> Result<()> {
+        let (device, session) = context.parts()?;
         if let Some(handle) = self.handle {
             let handle_val = handle
                 .require_value()
                 .map_err(|_| anyhow!("handle pattern not allowed: {handle}"))?;
-            Self::inspect_handle(session, writer, handle_val, &handle.to_string())
+            Self::inspect_handle(session, device, writer, handle_val, &handle.to_string())
         } else {
-            Self::list_handles(session, writer, is_tty, self.no_cache)
+            Self::list_handles(session, device, writer, is_tty, self.no_cache)
         }
     }
 }
@@ -75,17 +80,16 @@ impl Task for Read {
 impl Read {
     fn inspect_handle(
         session: &mut TaskState,
+        device: &mut TpmDevice,
         writer: &mut dyn std::io::Write,
         handle_val: u32,
         handle_str: &str,
     ) -> Result<()> {
-        with_device(session.device.clone().as_ref(), |device| -> Result<()> {
-            if handle_type(handle_val) == Some(TpmHt::NvIndex) {
-                Self::inspect_nv_index(session, device, writer, handle_val)
-            } else {
-                Self::inspect_object(session, device, writer, handle_val, handle_str)
-            }
-        })
+        if handle_type(handle_val) == Some(TpmHt::NvIndex) {
+            Self::inspect_nv_index(session, device, writer, handle_val)
+        } else {
+            Self::inspect_object(session, device, writer, handle_val, handle_str)
+        }
     }
 
     fn hierarchy_name(rh: TpmRh) -> &'static str {
@@ -222,30 +226,29 @@ impl Read {
 
     fn list_handles(
         session: &mut TaskState,
+        device: &mut TpmDevice,
         writer: &mut dyn std::io::Write,
         is_tty: bool,
         no_cache: bool,
     ) -> Result<()> {
-        with_device(session.device.clone().as_ref(), |device| {
-            let mut rows: Vec<HandleRow> = Vec::new();
+        let mut rows: Vec<HandleRow> = Vec::new();
 
-            Self::fetch_persistent_rows(device, &mut rows)?;
+        Self::fetch_persistent_rows(device, &mut rows)?;
 
-            if no_cache || session.cache.is_none() {
-                Self::fetch_device_transient_rows(device, &mut rows)?;
-            } else {
-                Self::fetch_cached_transient_rows(session, device, &mut rows)?;
-            }
+        if no_cache || session.cache.is_none() {
+            Self::fetch_device_transient_rows(device, &mut rows)?;
+        } else {
+            Self::fetch_cached_transient_rows(session, device, &mut rows)?;
+        }
 
-            Self::fetch_session_rows(device, &mut rows)?;
-            Self::fetch_saved_session_rows(device, &mut rows)?;
-            Self::fetch_nv_rows(session, device, &mut rows)?;
+        Self::fetch_session_rows(device, &mut rows)?;
+        Self::fetch_saved_session_rows(device, &mut rows)?;
+        Self::fetch_nv_rows(session, device, &mut rows)?;
 
-            rows.sort_unstable_by(|a, b| a.handle.cmp(&b.handle));
-            print_table(&rows, writer, is_tty)?;
+        rows.sort_unstable_by(|a, b| a.handle.cmp(&b.handle));
+        print_table(&rows, writer, is_tty)?;
 
-            Ok(())
-        })
+        Ok(())
     }
 
     fn fetch_persistent_rows(device: &mut TpmDevice, rows: &mut Vec<HandleRow>) -> Result<()> {

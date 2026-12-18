@@ -9,14 +9,14 @@ use crate::{
     command::common::{parse_creation_attributes, parse_password, resolve_public_template},
     command::policy::{self, ObjectPolicy, PolicyArg},
     io::write_key_data,
-    task::TaskState,
+    task::{TaskContext, TaskState},
 };
 use anyhow::{Result, anyhow};
 
 use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_crypto::TpmPublicTemplate;
-use tpm2_device::{TpmDevice, with_device};
+use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
     data::{
@@ -67,7 +67,7 @@ impl Task for Create {
 
     fn run(
         &self,
-        task_state: &mut TaskState,
+        context: &mut TaskContext,
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
@@ -76,9 +76,8 @@ impl Task for Create {
             .require_value()
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
 
-        with_device(task_state.device.clone().as_ref(), |device| {
-            self.create_object(task_state, writer, device, parent)
-        })
+        let (device, task_state) = context.parts()?;
+        self.create_object(task_state, writer, device, parent)
     }
 }
 

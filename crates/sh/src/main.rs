@@ -24,18 +24,16 @@ use crate::{
     cli::{Task, TopLevel},
     command::common::build_auth_map,
     error::device_err,
-    task::{TaskState, TaskStateProgress},
+    task::{TaskContext, TaskStateProgress},
 };
 
 use anyhow::{Result, anyhow};
 
 use std::{
-    cell::RefCell,
     collections::HashMap,
     io::IsTerminal,
     path::{Path, PathBuf},
     process,
-    rc::Rc,
     sync::atomic::Ordering,
     time::Duration,
 };
@@ -164,7 +162,7 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
     }
 
     command.dispatch(|command| {
-        let shared_device = if command.is_local() {
+        let mut device = if command.is_local() {
             None
         } else {
             #[cfg(unix)]
@@ -175,14 +173,13 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
                 .map_err(device_err)?;
             #[cfg(windows)]
             let transport = tpm2_device::TpmTbsDevice::open().map_err(device_err)?;
-            let device = TpmDevice::new(Box::new(transport));
-            Some(Rc::new(RefCell::new(device)))
+            Some(TpmDevice::new(Box::new(transport)))
         };
         let mut stdout = std::io::stdout();
         let is_tty = stdout.is_terminal();
         run_task(
             command,
-            shared_device,
+            device.as_mut(),
             vtpm_dir.as_deref(),
             build_auth_map(auth)?,
             &mut stdout,
@@ -193,7 +190,7 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
 
 fn run_task(
     command: &dyn Task,
-    shared_device: Option<Rc<RefCell<TpmDevice>>>,
+    device: Option<&mut TpmDevice>,
     vtpm_dir: Option<&Path>,
     auth_map: HashMap<tpm2_protocol::basic::TpmHandle, task::Auth>,
     writer: &mut dyn std::io::Write,
@@ -205,6 +202,6 @@ fn run_task(
         None
     };
 
-    let mut job = TaskState::new(shared_device, vtpm_dir, progress, auth_map)?;
+    let mut job = TaskContext::new(device, vtpm_dir, progress, auth_map)?;
     command.run(&mut job, writer, is_tty)
 }
