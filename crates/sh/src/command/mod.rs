@@ -32,6 +32,7 @@ pub use algorithm::*;
 pub use common::*;
 pub use create::*;
 pub use create_primary::*;
+pub use credential::Challenge;
 pub use delete::*;
 pub use evict::*;
 pub use extend::*;

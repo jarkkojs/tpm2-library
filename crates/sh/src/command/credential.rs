@@ -1,23 +1,54 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::command::sign::Scheme;
-use crate::io::{read_public_file, write_object};
+use crate::{
+    cli::Task,
+    command::{ek::EndorsementKey, sign::Scheme, wrap::OuterWrap},
+    io::{read_public_file, write_binary, write_object},
+    task::TaskContext,
+};
 use anyhow::{Result, bail, ensure};
+use argh::FromArgs;
 use openssl::{
     bn::BigNum,
     ec::{EcGroup, EcKey},
     pkey::{PKey, Public},
+    rand::rand_bytes,
     rsa::Rsa,
+    symm::Cipher,
 };
-use std::path::Path;
-use tpm2_crypto::{TpmEccExternalKey, TpmRsaExternalKey};
-use tpm2_protocol::data::{
-    TpmAlgId, TpmEccCurve, TpmaObject, TpmtPublic, TpmuAsymScheme, TpmuPublicParms,
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
 };
-use tpm2_protocol::{TpmSized, TpmUnmarshal, data::Tpm2bPublic};
+use tpm2_crypto::{TpmEccExternalKey, TpmHash, TpmRsaExternalKey, tpm_make_name};
+use tpm2_protocol::{
+    TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
+    data::{
+        Tpm2bEncryptedSecret, Tpm2bIdObject, Tpm2bName, Tpm2bPublic, TpmAlgId, TpmEccCurve,
+        TpmaObject, TpmtPublic, TpmuAsymScheme, TpmuPublicParms,
+    },
+};
+use zeroize::Zeroizing;
+
+impl EndorsementKey {
+    fn wrap(&self, ak: &AttestationKey, plaintext: &[u8]) -> Result<Credential> {
+        let mut seed = Zeroizing::new([0; 32]);
+        let secret = match self {
+            Self::Rsa(key) => key.credential_seed(&mut seed)?,
+            Self::Ecc(key) => key.credential_seed(&mut seed)?,
+        };
+        let wrapper = OuterWrap {
+            hash: TpmHash::Sha256,
+            cipher: Cipher::aes_128_cfb128(),
+        };
+        let blob = wrapper.protect(&*seed, &ak.name, plaintext)?;
+        Ok(Credential { blob, secret })
+    }
+}
 
 pub(super) struct AttestationKey {
+    name: Tpm2bName,
     pub key: PKey<Public>,
     pub scheme: Scheme,
 }
@@ -116,6 +147,85 @@ impl TryFrom<&TpmtPublic> for AttestationKey {
             }
             _ => bail!("invalid AK type"),
         };
-        Ok(Self { key, scheme })
+        Ok(Self {
+            name: tpm_make_name(public)?,
+            key,
+            scheme,
+        })
+    }
+}
+
+struct Credential {
+    blob: Tpm2bIdObject,
+    secret: Tpm2bEncryptedSecret,
+}
+
+impl Credential {
+    const HEADER: &[u8; 8] = b"\xba\xdc\xc0\xde\0\0\0\x01";
+
+    fn encode(&self) -> Result<Vec<u8>> {
+        let mut bytes = vec![0; Self::HEADER.len() + self.blob.len() + self.secret.len()];
+        let mut writer = TpmWriter::new(&mut bytes);
+        writer.write_bytes(Self::HEADER)?;
+        self.blob.marshal(&mut writer)?;
+        self.secret.marshal(&mut writer)?;
+        Ok(bytes)
+    }
+}
+
+/// Verify the EK certificate and issue an offline challenge.
+#[derive(FromArgs, Debug)]
+#[argh(subcommand, name = "challenge", help_triggers("-h", "--help", "help"))]
+pub struct Challenge {
+    /// endorsement key certificate (PEM or DER)
+    #[argh(option)]
+    ek: PathBuf,
+    /// trusted manufacturer roots (PEM bundle or one DER root)
+    #[argh(option)]
+    ca: PathBuf,
+    /// untrusted intermediates (PEM bundle or one DER CA)
+    #[argh(option)]
+    intermediates: Option<PathBuf>,
+    /// certificate revocation lists for all issuers (PEM bundle)
+    #[argh(option)]
+    crl: Option<PathBuf>,
+    /// binary AK public area from read --public
+    #[argh(option)]
+    ak: PathBuf,
+    /// new private file for the server's 32-byte random secret
+    #[argh(option)]
+    secret: PathBuf,
+    /// new binary credential file (default: standard output)
+    #[argh(option, short = 'O')]
+    output: Option<PathBuf>,
+}
+
+impl Task for Challenge {
+    fn is_local(&self) -> bool {
+        true
+    }
+
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.output.as_ref() != Some(&self.secret),
+            "separate credential and secret files required"
+        );
+        Ok(())
+    }
+
+    fn run(&self, _: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
+        let ek = EndorsementKey::verify(
+            &self.ek,
+            &self.ca,
+            self.intermediates.as_deref(),
+            self.crl.as_deref(),
+        )?;
+        let ak = AttestationKey::read(&self.ak)?;
+        let mut plaintext = Zeroizing::new([0; 34]);
+        plaintext[..2].copy_from_slice(&32u16.to_be_bytes());
+        rand_bytes(&mut plaintext[2..])?;
+        let bytes = ek.wrap(&ak, &*plaintext)?.encode()?;
+        write_binary(writer, Some(&self.secret), &plaintext[2..])?;
+        write_binary(writer, self.output.as_deref(), &bytes)
     }
 }

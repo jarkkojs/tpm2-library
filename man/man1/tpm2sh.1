@@ -34,6 +34,7 @@ On Windows,
 opens a TPM 2.0 context through TPM Base Services (TBS).
 Windows policy can restrict which commands TBS submits.
 .P
+.BR challenge ,
 .BR return\-code ,
 .BR verify ,
 and
@@ -147,6 +148,53 @@ It contains no private key material.
 Decode a TPM return code locally.
 Specify a decimal number or a hexadecimal number prefixed with
 .BR 0x .
+.SS Credential activation
+.TP
+.B challenge \-\-ek \fIcertificate\fR \fB\-\-ca \fIroots\fR \fB\-\-ak \fIpublic\fR \fB\-\-secret \fIfile
+.RB [ \-\-intermediates " \fIissuers\fR]"
+.RB [ \-\-crl " \fIlists\fR]"
+.br
+Verify the endorsement key (EK) certificate and create an activation challenge
+without opening a TPM.
+.B \-\-ek
+requires one PEM or DER certificate (up to 64 KiB), not a bare public key.
+.IP
+Supply trusted manufacturer roots with
+.BR \-\-ca .
+Obtain them independently of the client.
+.B \-\-intermediates
+supplies untrusted certificates for chain building, not trust anchors.
+Each file accepts a PEM bundle or one DER certificate, up to 1 MiB.
+OpenSSL checks the chain, signatures and validity periods in strict mode
+at authentication level 2.
+The command neither uses system roots nor fetches certificates or lists.
+.IP
+.B \-\-crl
+requires a PEM bundle of certificate revocation lists from all issuers in the
+chain, including the root.
+Verification fails for a revoked certificate or if a required list is missing,
+expired, not yet valid or incorrectly signed.
+Without this option, the command does not check revocation.
+.IP
+The EK must be an X.509 v3 end entity with critical basic constraints,
+authority key identifier and critical key usage for decryption only:
+key encipherment for RSA-2048 (exponent 65537) or key agreement for NIST P-256.
+The subject alternative name must identify the TPM manufacturer, model
+and firmware version in one directory name.
+If present, extended key usage must include the TCG EK certificate purpose
+(2.23.133.8.1), and subject directory attributes must specify TPM family 2.0.
+.IP
+.B \-\-ak
+requires a binary TPM2B_PUBLIC from
+.BR "read \-\-public" .
+The public area must describe a restricted signing key supported by
+.BR "create \-\-ak" .
+.IP
+Save a fresh 32-byte random secret in a new private file on the verifier.
+Write only the encrypted challenge, bound to the AK Name, to standard output
+or a new file specified by
+.BR \-O .
+The binary format is compatible with tpm2-tools version 1 credential files.
 .SS Attestation quotes
 .TP
 .B quote \fIak\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
@@ -228,6 +276,9 @@ for handle 4000000b.
 The command returns a handle only if the generated EK matches the template
 and the public key in the NV certificate.
 This local comparison does not authenticate the certificate.
+Use
+.B challenge
+on the verifier with independently trusted roots.
 .TP
 .B create \fR[\fB\-\-ak\fR] \fIparent algorithm
 Create a child object under
@@ -514,6 +565,7 @@ or standard input.
 .TP
 .BI "\-O, \-\-output " file
 Write output from
+.BR challenge ,
 .BR create ,
 .BR import ,
 .BR quote ,
@@ -759,9 +811,10 @@ Unsalted sessions permit offline guessing of weak passwords.
 .P
 Other processes may have access to command arguments and environment
 variables.
-Restrict access to password files, signing keys, and unsealed data.
+Restrict access to password files, signing keys, secrets and unsealed data.
 On Windows, use a volume that supports persistent ACLs, such as NTFS, for
-.B random \-O
+.BR "challenge \-\-secret" ,
+.BR "random \-O" ,
 and
 .BR "unseal \-O" .
 .SH EXAMPLES
