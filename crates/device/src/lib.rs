@@ -556,10 +556,6 @@ impl TpmDevice {
             |last| last.hash as u32 + 1,
         )?;
 
-        if pcrs.is_empty() {
-            return Err(TpmDeviceError::MissingPcrBanks);
-        }
-
         let mut common_select: Option<TpmsPcrSelect> = None;
         let mut algs = Vec::with_capacity(pcrs.len());
 
@@ -573,19 +569,15 @@ impl TpmDevice {
                 continue;
             }
 
-            if let Some(ref select) = common_select {
-                if bank.pcr_select != *select {
-                    return Err(TpmDeviceError::PcrBankSelectionMismatch);
-                }
-            } else {
-                common_select = Some(bank.pcr_select);
+            if *common_select.get_or_insert(bank.pcr_select) != bank.pcr_select {
+                return Err(TpmDeviceError::PcrBankSelectionMismatch);
             }
             algs.push(bank.hash);
         }
 
         let select = common_select.ok_or(TpmDeviceError::MissingPcrBanks)?;
 
-        algs.sort();
+        algs.sort_unstable();
         Ok((algs, select))
     }
 
