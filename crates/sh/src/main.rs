@@ -41,6 +41,7 @@ use std::{
 use argh::{EarlyExit, FromArgs};
 use indicatif::ProgressBar;
 use tpm2_device::TpmDevice;
+use zeroize::Zeroizing;
 
 /// A global flag to signal graceful teardown of the application.
 ///
@@ -104,28 +105,52 @@ fn main() {
 }
 
 fn parse_cli() -> TopLevel {
-    let strings: Vec<String> = std::env::args_os()
-        .map(std::ffi::OsString::into_string)
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap_or_else(|arg| {
-            eprintln!("Invalid UTF-8: {}", arg.to_string_lossy());
-            process::exit(1);
-        });
-
-    if strings.is_empty() {
+    let mut args = std::env::args_os();
+    let Some(program) = args.next() else {
         eprintln!("No program name, argv is empty");
         process::exit(1);
-    }
-
-    let command_name = std::path::Path::new(&strings[0])
+    };
+    let command_name = Path::new(&program)
         .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&strings[0]);
-    let args: Vec<&str> = strings.iter().map(String::as_str).collect();
+        .unwrap_or(&program)
+        .to_string_lossy();
+    let parsed = {
+        let strings = args
+            .map(|arg| arg.into_string().map(Zeroizing::new))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|_| {
+                eprintln!("Invalid UTF-8 in command arguments");
+                process::exit(1);
+            });
+        let args: Vec<&str> = strings.iter().map(|arg| arg.as_str()).collect();
+        TopLevel::from_args(&[&command_name], &args).map_err(|mut exit| {
+            if exit.status.is_err() {
+                redact_arguments(&args, &mut exit.output);
+            }
+            exit
+        })
+    };
+    parsed.unwrap_or_else(|early_exit| exit_cli_parse(&command_name, &early_exit))
+}
 
-    TopLevel::from_args(&[command_name], &args[1..]).unwrap_or_else(|early_exit| {
-        exit_cli_parse(command_name, &early_exit);
-    })
+// argh echoes rejected option values, including duplicate arguments.
+fn redact_arguments(args: &[&str], message: &mut String) {
+    for (index, arg) in args.iter().enumerate() {
+        let option = arg.split_once('=').map_or(*arg, |(name, _)| name);
+        if !matches!(option, "-A" | "--auth" | "--password" | "--data") {
+            continue;
+        }
+        if option != *arg && message.contains(*arg) {
+            let original = Zeroizing::new(std::mem::take(message));
+            *message = original.replace(*arg, &format!("{option}=<redacted>"));
+        } else if let Some(value) = args.get(index + 1) {
+            let quoted = Zeroizing::new(format!("'{value}'"));
+            if message.contains(quoted.as_str()) {
+                let original = Zeroizing::new(std::mem::take(message));
+                *message = original.replace(quoted.as_str(), "'<redacted>'");
+            }
+        }
+    }
 }
 
 fn exit_cli_parse(command_name: &str, early_exit: &EarlyExit) -> ! {
