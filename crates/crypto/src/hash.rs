@@ -6,8 +6,8 @@
 
 use crate::TpmCryptoError;
 use openssl::{
-    hash::{Hasher, MessageDigest},
-    md::Md,
+    hash::MessageDigest,
+    md::{Md, MdRef},
     md_ctx::MdCtx,
     memcmp,
     pkey::PKey,
@@ -20,8 +20,8 @@ use tpm2_protocol::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-/// TPM 2.0 hash algorithms.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, Display)]
+/// TPM 2.0 hash algorithms with a fixed digest size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, EnumString, Display)]
 #[strum(serialize_all = "kebab-case")]
 #[non_exhaustive]
 pub enum TpmHash {
@@ -33,8 +33,9 @@ pub enum TpmHash {
     Sha3_256,
     Sha3_384,
     Sha3_512,
-    Shake128,
-    Shake256,
+    Shake256_192,
+    Shake256_256,
+    Shake256_512,
 }
 
 impl TryFrom<TpmAlgId> for TpmHash {
@@ -50,8 +51,9 @@ impl TryFrom<TpmAlgId> for TpmHash {
             TpmAlgId::Sha3_256 => Ok(Self::Sha3_256),
             TpmAlgId::Sha3_384 => Ok(Self::Sha3_384),
             TpmAlgId::Sha3_512 => Ok(Self::Sha3_512),
-            TpmAlgId::Shake128 => Ok(Self::Shake128),
-            TpmAlgId::Shake256 => Ok(Self::Shake256),
+            TpmAlgId::Shake256_192 => Ok(Self::Shake256_192),
+            TpmAlgId::Shake256_256 => Ok(Self::Shake256_256),
+            TpmAlgId::Shake256_512 => Ok(Self::Shake256_512),
             _ => Err(TpmCryptoError::InvalidHash(alg)),
         }
     }
@@ -68,12 +70,15 @@ impl From<TpmHash> for TpmAlgId {
             TpmHash::Sha3_256 => Self::Sha3_256,
             TpmHash::Sha3_384 => Self::Sha3_384,
             TpmHash::Sha3_512 => Self::Sha3_512,
-            TpmHash::Shake128 => Self::Shake128,
-            TpmHash::Shake256 => Self::Shake256,
+            TpmHash::Shake256_192 => Self::Shake256_192,
+            TpmHash::Shake256_256 => Self::Shake256_256,
+            TpmHash::Shake256_512 => Self::Shake256_512,
         }
     }
 }
 
+/// Selects the OpenSSL primitive. For SHAKE, [`TpmHash::size`] specifies
+/// the output length separately.
 impl From<TpmHash> for MessageDigest {
     fn from(alg: TpmHash) -> Self {
         match alg {
@@ -85,9 +90,41 @@ impl From<TpmHash> for MessageDigest {
             TpmHash::Sha3_256 => MessageDigest::sha3_256(),
             TpmHash::Sha3_384 => MessageDigest::sha3_384(),
             TpmHash::Sha3_512 => MessageDigest::sha3_512(),
-            TpmHash::Shake128 => MessageDigest::shake_128(),
-            TpmHash::Shake256 => MessageDigest::shake_256(),
+            TpmHash::Shake256_192 | TpmHash::Shake256_256 | TpmHash::Shake256_512 => {
+                MessageDigest::shake_256()
+            }
         }
+    }
+}
+
+/// An incremental digest started by [`TpmHash::hasher`].
+pub struct TpmHasher {
+    algorithm: TpmHash,
+    context: MdCtx,
+}
+
+impl TpmHasher {
+    /// Adds the next chunk to the digest.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TpmCryptoError::Openssl`] if libcrypto rejects the update.
+    pub fn update(&mut self, chunk: &[u8]) -> Result<(), TpmCryptoError> {
+        self.context
+            .digest_update(chunk)
+            .map_err(TpmCryptoError::Openssl)
+    }
+
+    /// Consumes the hasher and returns the digest as a `TPM2B_DIGEST`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TpmCryptoError::Openssl`] if finalization fails or
+    /// [`TpmCryptoError::Marshal`] if the digest does not fit.
+    pub fn finish(mut self) -> Result<Tpm2bDigest, TpmCryptoError> {
+        let mut bytes = [0; MAX_DIGEST_SIZE];
+        let len = self.algorithm.finalize(&mut self.context, &mut bytes)?;
+        Tpm2bDigest::try_from(&bytes[..len]).map_err(TpmCryptoError::Marshal)
     }
 }
 
@@ -95,21 +132,73 @@ impl TpmHash {
     /// Returns the size of the digest.
     #[must_use]
     pub fn size(&self) -> usize {
-        Into::<MessageDigest>::into(*self).size()
+        self.xof_size()
+            .unwrap_or_else(|| MessageDigest::from(*self).size())
+    }
+
+    const fn xof_size(self) -> Option<usize> {
+        match self {
+            Self::Shake256_192 => Some(24),
+            Self::Shake256_256 => Some(32),
+            Self::Shake256_512 => Some(64),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fixed_md(self) -> Result<MessageDigest, TpmCryptoError> {
+        if self.xof_size().is_some() {
+            return Err(TpmCryptoError::InvalidHash(self.into()));
+        }
+        Ok(self.into())
+    }
+
+    fn md(self) -> Result<&'static MdRef, TpmCryptoError> {
+        let nid = MessageDigest::from(self).type_();
+        Md::from_nid(nid).ok_or(TpmCryptoError::InvalidMessageDigestNid(nid))
+    }
+
+    fn finalize(self, context: &mut MdCtx, output: &mut [u8]) -> Result<usize, TpmCryptoError> {
+        if let Some(len) = self.xof_size() {
+            context.digest_final_xof(&mut output[..len])?;
+            Ok(len)
+        } else {
+            context
+                .digest_final(output)
+                .map_err(TpmCryptoError::Openssl)
+        }
+    }
+
+    /// Starts an incremental digest with this algorithm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TpmCryptoError::Openssl`] if libcrypto cannot start the digest.
+    pub fn hasher(self) -> Result<TpmHasher, TpmCryptoError> {
+        let mut context = MdCtx::new()?;
+        context.digest_init(self.md()?)?;
+        Ok(TpmHasher {
+            algorithm: self,
+            context,
+        })
+    }
+
+    fn hash_chunks(self, chunks: &[&[u8]]) -> Result<TpmHasher, TpmCryptoError> {
+        let mut hasher = self.hasher()?;
+        for chunk in chunks {
+            hasher.update(chunk)?;
+        }
+        Ok(hasher)
     }
 
     /// Computes a cryptographic digest over a series of data chunks.
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
-    /// hash algorithm is not recognized.
+    /// Returns [`TpmCryptoError::InvalidMessageDigestNid`] when the digest
+    /// is unavailable.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn digest(&self, data_chunks: &[&[u8]]) -> Result<Vec<u8>, TpmCryptoError> {
-        let mut digest = vec![0; self.size()];
-        let len = self.digest_into(data_chunks, &mut digest)?;
-        digest.truncate(len);
-        Ok(digest)
+        Ok(self.digest_tpm2b(data_chunks)?.to_vec())
     }
 
     /// Hashes the chunks directly into a bounded TPM digest.
@@ -119,9 +208,7 @@ impl TpmHash {
     /// Propagates hashing errors and returns [`TpmCryptoError::Marshal`] if
     /// the digest does not fit in a `TPM2B_DIGEST`.
     pub fn digest_tpm2b(&self, chunks: &[&[u8]]) -> Result<Tpm2bDigest, TpmCryptoError> {
-        let mut bytes = [0; MAX_DIGEST_SIZE];
-        let len = self.digest_into(chunks, &mut bytes)?;
-        Tpm2bDigest::try_from(&bytes[..len]).map_err(TpmCryptoError::Marshal)
+        self.hash_chunks(chunks)?.finish()
     }
 
     /// Computes a cryptographic digest into `output`.
@@ -139,15 +226,8 @@ impl TpmHash {
         output: &mut [u8],
     ) -> Result<usize, TpmCryptoError> {
         check_output_len(output, self.size())?;
-
-        let md = (*self).into();
-        let mut hasher = Hasher::new(md).map_err(TpmCryptoError::Openssl)?;
-        for chunk in data_chunks {
-            hasher.update(chunk).map_err(TpmCryptoError::Openssl)?;
-        }
-        let digest = hasher.finish().map_err(TpmCryptoError::Openssl)?;
-        output[..digest.len()].copy_from_slice(digest.as_ref());
-        Ok(digest.len())
+        let mut hasher = self.hash_chunks(data_chunks)?;
+        self.finalize(&mut hasher.context, output)
     }
 
     /// Computes an HMAC digest over a series of data chunks.
@@ -174,6 +254,7 @@ impl TpmHash {
     ///
     /// Returns [`BufferTooSmall`](crate::TpmCryptoError::BufferTooSmall) when
     /// `output` is too small for the HMAC digest.
+    /// Returns [`TpmCryptoError::InvalidHash`] for SHAKE algorithms.
     /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
     /// provided key is empty.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
@@ -186,7 +267,7 @@ impl TpmHash {
         if key.is_empty() {
             return Err(TpmCryptoError::MissingKey);
         }
-        let md = (*self).into();
+        let md = self.fixed_md()?;
         let public_key = PKey::hmac(key).map_err(TpmCryptoError::Openssl)?;
         let mut signer = Signer::new(md, &public_key).map_err(TpmCryptoError::Openssl)?;
         for chunk in data_chunks {
@@ -267,6 +348,7 @@ impl TpmHash {
     ///
     /// Returns [`BufferTooSmall`](crate::TpmCryptoError::BufferTooSmall) when
     /// `output` is too small for the requested key size.
+    /// Returns [`TpmCryptoError::InvalidHash`] for SHAKE algorithms.
     /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
     /// provided key is empty.
     /// Returns [`InvalidKdfKeyBits`](crate::TpmCryptoError::InvalidKdfKeyBits)
@@ -292,7 +374,7 @@ impl TpmHash {
 
         let mut counter: u32 = 1;
 
-        let md = (*self).into();
+        let md = self.fixed_md()?;
         let pkey = PKey::hmac(hmac_key).map_err(TpmCryptoError::Openssl)?;
         let mut offset = 0;
         let mut block = Zeroizing::new([0; MAX_DIGEST_SIZE]);
@@ -386,8 +468,7 @@ impl TpmHash {
         let (label_data, terminator) = split_label_and_terminator(label);
 
         let mut counter: u32 = 1;
-        let nid = MessageDigest::from(*self).type_();
-        let md = Md::from_nid(nid).ok_or(TpmCryptoError::InvalidMessageDigestNid(nid))?;
+        let md = self.md()?;
         let mut hasher = MdCtx::new().map_err(TpmCryptoError::Openssl)?;
         let mut block = Zeroizing::new([0; MAX_DIGEST_SIZE]);
         let mut offset = 0;
@@ -409,9 +490,7 @@ impl TpmHash {
                     .digest_update(chunk)
                     .map_err(TpmCryptoError::Openssl)?;
             }
-            let len = hasher
-                .digest_final(&mut *block)
-                .map_err(TpmCryptoError::Openssl)?;
+            let len = self.finalize(&mut hasher, &mut *block)?;
 
             let remaining = key_bytes - offset;
             let to_take = remaining.min(len);

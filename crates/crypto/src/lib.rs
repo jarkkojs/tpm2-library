@@ -19,7 +19,7 @@ mod template;
 
 pub use ecc::{TpmEccExternalKey, TpmEllipticCurve};
 pub use error::{TpmCryptoError, TpmPublicAreaField};
-pub use hash::TpmHash;
+pub use hash::{TpmHash, TpmHasher};
 pub use rsa::TpmRsaExternalKey;
 pub use template::TpmPublicTemplate;
 

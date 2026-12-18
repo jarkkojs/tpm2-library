@@ -200,10 +200,11 @@ impl TpmExternalKey for TpmRsaExternalKey {
         &self,
         name_alg: TpmHash,
     ) -> Result<(Tpm2bDigest, Tpm2bEncryptedSecret), TpmCryptoError> {
+        let md = name_alg.fixed_md()?;
         let mut seed_buf = Zeroizing::new([0; MAX_DIGEST_SIZE]);
-        let seed = &mut seed_buf[..name_alg.size()];
+        let seed = &mut seed_buf[..md.size()];
         rand_bytes(seed).map_err(TpmCryptoError::Openssl)?;
-        let encrypted_seed_bytes = self.oaep(name_alg, seed)?;
+        let encrypted_seed_bytes = self.oaep(md, seed)?;
         let encrypted_seed = Tpm2bEncryptedSecret::try_from(encrypted_seed_bytes.as_slice())
             .map_err(TpmCryptoError::Unmarshal)?;
         let seed = Tpm2bDigest::try_from(&*seed).map_err(TpmCryptoError::Unmarshal)?;
@@ -217,13 +218,11 @@ impl TpmRsaExternalKey {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash)
-    /// when the hash algorithm is not recognized.
+    /// Returns [`TpmCryptoError::InvalidMessageDigestNid`] if the digest
+    /// is unavailable.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
-    fn oaep(&self, name_alg: TpmHash, seed: &[u8]) -> Result<Vec<u8>, TpmCryptoError> {
+    fn oaep(&self, md: MessageDigest, seed: &[u8]) -> Result<Vec<u8>, TpmCryptoError> {
         const OAEP_LABEL: &[u8] = b"DUPLICATE\0";
-
-        let md = Into::<MessageDigest>::into(name_alg);
 
         let oaep_md = Md::from_nid(md.type_())
             .ok_or_else(|| TpmCryptoError::InvalidMessageDigestNid(md.type_()))?;
