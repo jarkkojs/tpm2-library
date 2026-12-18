@@ -165,6 +165,20 @@ pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Zeroizing<
     Ok(bytes)
 }
 
+pub(crate) fn read_public_file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let size = usize::try_from(file.metadata()?.len().min(limit as u64))?;
+    let mut bytes = Vec::with_capacity(size + 2);
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(!bytes.is_empty(), "{} is empty", path.display());
+    ensure!(
+        bytes.len() <= limit,
+        "{} exceeds {limit} bytes",
+        path.display()
+    );
+    Ok(bytes)
+}
+
 pub(crate) fn write_binary(
     writer: &mut dyn Write,
     output: Option<&Path>,

@@ -7,7 +7,7 @@
 use crate::{
     command::{
         Algorithm, Create, CreatePrimary, Delete, Evict, Extend, Import, Load, PcrEvent, Quote,
-        Random, Read, ResetLock, ReturnCode, Seal, Sign, Unseal, common::parse_auth,
+        Random, Read, ResetLock, ReturnCode, Seal, Sign, Unseal, Verify, common::parse_auth,
     },
     task::{Auth, TaskContext},
 };
@@ -112,6 +112,7 @@ pub enum Command {
     Serve(crate::serve::Serve),
     Sign(Sign),
     Unseal(Unseal),
+    Verify(Verify),
 }
 
 impl Command {
@@ -142,6 +143,7 @@ impl Command {
             }
             Self::Sign(cmd) => cmd,
             Self::Unseal(cmd) => cmd,
+            Self::Verify(cmd) => cmd,
         };
         task.validate()?;
         run(task)

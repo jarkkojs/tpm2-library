@@ -25,6 +25,7 @@ pub mod return_code;
 pub mod seal;
 pub mod sign;
 pub mod unseal;
+mod verify;
 
 pub use algorithm::*;
 pub use common::*;
@@ -44,6 +45,7 @@ pub use return_code::*;
 pub use seal::*;
 pub use sign::*;
 pub use unseal::*;
+pub use verify::Verify;
 
 use anyhow::Result;
 use std::io::Write;

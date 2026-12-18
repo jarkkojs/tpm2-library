@@ -33,8 +33,9 @@ On Windows,
 .B tpm2sh
 opens a TPM 2.0 context through TPM Base Services (TBS).
 Windows policy can restrict which commands TBS submits.
-Local operations such as
-.B return\-code
+.P
+.BR return\-code ,
+.BR verify ,
 and
 .B seal \-\-approve
 do not open a TPM.
@@ -169,6 +170,18 @@ checks the signature and PCR digest before writing output, even when
 .B \-\-pcr\-values
 is omitted.
 A change in the PCR update counter between reads aborts the command.
+.TP
+.B verify \-\-ak \fIpublic\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
+.B \-\-signature \fIfile\fR \fB\-\-expected \fIbaseline
+.br
+Read a binary TPMS_ATTEST from standard input or
+.BR \-I .
+Verify the signature with the enrolled TPM2B_PUBLIC, then check the quote
+type, nonce, PCR selection and digest without opening a TPM.
+Supply trusted reference values in the same format as
+.BR \-\-pcr\-values .
+Do not use the client's current readings as the baseline.
+Success produces no output.
 .SS Keys and sealed data
 .TP
 .B create\-primary \fR[\fB\-H\fI hierarchy\fR] [\fB\-\-ek\fR] \fIalgorithm
@@ -453,8 +466,9 @@ Read input for
 .BR load ,
 .BR pcr\-event ,
 .BR seal ,
+.BR sign ,
 or
-.B sign
+.B verify
 from
 .IR file .
 The default is standard input.

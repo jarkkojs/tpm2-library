@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use crate::command::sign::Scheme;
+use crate::io::{read_public_file, write_object};
 use anyhow::{Result, bail, ensure};
 use openssl::{
     bn::BigNum,
@@ -9,10 +10,12 @@ use openssl::{
     pkey::{PKey, Public},
     rsa::Rsa,
 };
+use std::path::Path;
 use tpm2_crypto::{TpmEccExternalKey, TpmRsaExternalKey};
 use tpm2_protocol::data::{
     TpmAlgId, TpmEccCurve, TpmaObject, TpmtPublic, TpmuAsymScheme, TpmuPublicParms,
 };
+use tpm2_protocol::{TpmSized, TpmUnmarshal, data::Tpm2bPublic};
 
 pub(super) struct AttestationKey {
     pub key: PKey<Public>,
@@ -20,6 +23,16 @@ pub(super) struct AttestationKey {
 }
 
 impl AttestationKey {
+    pub fn read(path: &Path) -> Result<Self> {
+        let bytes = read_public_file(path, Tpm2bPublic::SIZE)?;
+        let (public, rest) = Tpm2bPublic::unmarshal(&bytes)?;
+        ensure!(
+            rest.is_empty() && write_object(&public)? == bytes,
+            "invalid AK encoding"
+        );
+        Self::try_from(&public.inner)
+    }
+
     pub fn validate_parameters(alg: TpmAlgId, parameters: &TpmuPublicParms) -> Result<Scheme> {
         ensure!(
             matches!(alg, TpmAlgId::Sha256 | TpmAlgId::Sha384 | TpmAlgId::Sha512),
