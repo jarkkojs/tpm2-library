@@ -262,16 +262,7 @@ impl<const CAPACITY: usize> TpmBuffer<CAPACITY> {
     /// Returns [`BufferOverflow`](crate::TpmError::BufferOverflow) when the
     /// buffer is full or the size exceeds `u16::MAX`.
     pub fn try_push(&mut self, byte: u8) -> TpmResult<()> {
-        if (self.size as usize) >= CAPACITY || self.size == u16::MAX {
-            return Err(TpmError::BufferOverflow {
-                offset: self.size as usize,
-                needed: 1,
-                available: CAPACITY.saturating_sub(self.size as usize),
-            });
-        }
-        self.data[self.size as usize].write(byte);
-        self.size += 1;
-        Ok(())
+        self.try_extend_from_slice(&[byte])
     }
 
     /// Appends a slice of bytes to the buffer.
@@ -281,30 +272,18 @@ impl<const CAPACITY: usize> TpmBuffer<CAPACITY> {
     /// Returns [`BufferOverflow`](crate::TpmError::BufferOverflow) when the
     /// resulting size exceeds the buffer capacity or `u16::MAX`.
     pub fn try_extend_from_slice(&mut self, slice: &[u8]) -> TpmResult<()> {
-        let current_len = self.size as usize;
-        let new_len = current_len
+        let start = usize::from(self.size);
+        let size = start
             .checked_add(slice.len())
+            .filter(|&end| end <= CAPACITY)
+            .and_then(|end| u16::try_from(end).ok())
             .ok_or(TpmError::BufferOverflow {
-                offset: current_len,
+                offset: start,
                 needed: slice.len(),
-                available: CAPACITY.saturating_sub(current_len),
+                available: CAPACITY.min(usize::from(u16::MAX)) - start,
             })?;
 
-        if new_len > CAPACITY {
-            return Err(TpmError::BufferOverflow {
-                offset: current_len,
-                needed: slice.len(),
-                available: CAPACITY.saturating_sub(current_len),
-            });
-        }
-
-        let size = u16::try_from(new_len).map_err(|_| TpmError::BufferOverflow {
-            offset: current_len,
-            needed: slice.len(),
-            available: (u16::MAX as usize).saturating_sub(current_len),
-        })?;
-
-        self.data[current_len..new_len].write_copy_of_slice(slice);
+        self.data[start..usize::from(size)].write_copy_of_slice(slice);
         self.size = size;
         Ok(())
     }
