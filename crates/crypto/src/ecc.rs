@@ -11,7 +11,7 @@ use openssl::{
     derive::Deriver,
     ec::{EcGroup, EcGroupRef, EcKey, EcKeyRef, EcPointRef, PointConversionForm},
     nid::Nid,
-    pkey::{PKey, Private},
+    pkey::{HasPublic, PKey, Private},
 };
 use strum::{Display, EnumString};
 use tpm2_protocol::{
@@ -209,10 +209,10 @@ impl TryFrom<&TpmtPublic> for TpmEccExternalKey {
     }
 }
 
-impl TryFrom<&PKey<Private>> for TpmEccExternalKey {
+impl<T: HasPublic> TryFrom<&PKey<T>> for TpmEccExternalKey {
     type Error = TpmCryptoError;
 
-    fn try_from(pkey: &PKey<Private>) -> Result<Self, Self::Error> {
+    fn try_from(pkey: &PKey<T>) -> Result<Self, Self::Error> {
         Self::from_ec_key(pkey.ec_key()?.as_ref())
     }
 }
@@ -231,7 +231,7 @@ impl TpmEccExternalKey {
         Ok((public, crate::private_component(ec_key.private_key())?))
     }
 
-    fn from_ec_key(ec_key: &EcKeyRef<Private>) -> Result<Self, TpmCryptoError> {
+    fn from_ec_key(ec_key: &EcKeyRef<impl HasPublic>) -> Result<Self, TpmCryptoError> {
         let group = ec_key.group();
         let nid = group
             .curve_name()
@@ -275,21 +275,33 @@ impl TpmExternalKey for TpmEccExternalKey {
     ) -> Result<(Tpm2bDigest, Tpm2bEncryptedSecret), TpmCryptoError> {
         let mut seed_buf = Zeroizing::new([0; MAX_DIGEST_SIZE]);
         let seed = &mut seed_buf[..name_alg.size()];
-        let ephemeral = self.ecdh(name_alg, seed)?;
-
-        let mut point_bytes = [0; TpmsEccPoint::SIZE];
-        let mut writer = TpmWriter::new(&mut point_bytes);
-        ephemeral
-            .marshal(&mut writer)
-            .map_err(TpmCryptoError::Marshal)?;
-        let secret =
-            Tpm2bEncryptedSecret::try_from(writer.as_bytes()).map_err(TpmCryptoError::Unmarshal)?;
+        let secret = self.ecdh(name_alg, seed, KDF_LABEL_DUPLICATE)?;
         let seed = Tpm2bDigest::try_from(&*seed).map_err(TpmCryptoError::Unmarshal)?;
         Ok((seed, secret))
     }
 }
 
 impl TpmEccExternalKey {
+    /// Derives a SHA-256 credential seed and returns the ephemeral public point.
+    ///
+    /// # Errors
+    /// Returns an error if key agreement, derivation or TPM encoding fails.
+    pub fn credential_seed(
+        &self,
+        seed: &mut [u8; 32],
+    ) -> Result<Tpm2bEncryptedSecret, TpmCryptoError> {
+        self.ecdh(TpmHash::Sha256, seed, b"IDENTITY")
+    }
+
+    fn encrypted_secret(ephemeral: &TpmsEccPoint) -> Result<Tpm2bEncryptedSecret, TpmCryptoError> {
+        let mut point_bytes = [0; TpmsEccPoint::SIZE];
+        let mut writer = TpmWriter::new(&mut point_bytes);
+        ephemeral
+            .marshal(&mut writer)
+            .map_err(TpmCryptoError::Marshal)?;
+        Tpm2bEncryptedSecret::try_from(writer.as_bytes()).map_err(TpmCryptoError::Unmarshal)
+    }
+
     /// Performs ECDH and derives a seed using `KDFe` key derivation function
     /// from TCG TPM 2.0 Architecture specification.
     ///
@@ -300,7 +312,12 @@ impl TpmEccExternalKey {
     /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash)
     /// when the hash algorithm is not recognized.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
-    fn ecdh(&self, name_alg: TpmHash, seed: &mut [u8]) -> Result<TpmsEccPoint, TpmCryptoError> {
+    fn ecdh(
+        &self,
+        name_alg: TpmHash,
+        seed: &mut [u8],
+        label: &[u8],
+    ) -> Result<Tpm2bEncryptedSecret, TpmCryptoError> {
         let nid = Nid::try_from(self.curve)?;
         let group = EcGroup::from_curve_name(nid).map_err(TpmCryptoError::Openssl)?;
         let mut ctx = BigNumContext::new().map_err(TpmCryptoError::Openssl)?;
@@ -326,13 +343,13 @@ impl TpmEccExternalKey {
         let len = deriver.derive(&mut *z).map_err(TpmCryptoError::Openssl)?;
         name_alg.kdfe_into(
             &z[..len],
-            KDF_LABEL_DUPLICATE,
+            label,
             ephemeral.x.as_ref(),
             self.unique.x.as_ref(),
             seed.len() * 8,
             seed,
         )?;
-        Ok(ephemeral)
+        Self::encrypted_secret(&ephemeral)
     }
 }
 
