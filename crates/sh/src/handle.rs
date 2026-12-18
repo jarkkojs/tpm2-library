@@ -3,7 +3,7 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
 use std::{convert::TryFrom, fmt, str::FromStr};
-use tpm2_protocol::data::TpmHt;
+use tpm2_protocol::{basic::TpmHandle, data::TpmHt};
 
 #[derive(Debug)]
 pub enum HandleError {
@@ -45,6 +45,31 @@ impl std::error::Error for HandleError {}
 #[must_use]
 pub fn handle_type(handle: u32) -> Option<TpmHt> {
     TpmHt::try_from((handle >> 24) as u8).ok()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ObjectHandle(TpmHandle);
+
+impl FromStr for ObjectHandle {
+    type Err = anyhow::Error;
+
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
+        let handle = input.parse::<Handle>()?.require_value()?;
+        anyhow::ensure!(
+            matches!(
+                handle_type(handle),
+                Some(TpmHt::Transient | TpmHt::Persistent)
+            ),
+            "expected a transient or persistent object handle"
+        );
+        Ok(Self(handle.into()))
+    }
+}
+
+impl From<ObjectHandle> for TpmHandle {
+    fn from(handle: ObjectHandle) -> Self {
+        handle.0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,30 +150,26 @@ impl FromStr for Handle {
 
         let explicit_len = value_str.len() - asterisk_count;
 
-        if asterisk_count == 0 {
-            if explicit_len < 8 {
-                return Err(HandleError::HandleTooShort);
-            }
-            if explicit_len > 8 {
-                return Err(HandleError::HandleTooLong);
-            }
-        } else if explicit_len > 8 {
+        if asterisk_count == 0 && explicit_len < 8 {
+            return Err(HandleError::HandleTooShort);
+        }
+        if explicit_len > 8 {
             return Err(HandleError::HandleTooLong);
         }
 
         let padding = 8 - explicit_len;
         let mut mask: u32 = 0;
         let mut value: u32 = 0;
-        let mut nibble_idx = 7_i32;
+        let mut remaining = 8;
 
         for c in value_str.chars() {
             if c == '*' {
-                nibble_idx -= i32::try_from(padding).unwrap();
+                remaining -= padding;
                 continue;
             }
 
-            #[allow(clippy::cast_sign_loss)]
-            let shift = (nibble_idx * 4) as u32;
+            remaining -= 1;
+            let shift = remaining * 4;
 
             match c.to_digit(16) {
                 Some(v) => {
@@ -160,7 +181,6 @@ impl FromStr for Handle {
                     return Err(HandleError::InvalidHandleCharacter(c));
                 }
             }
-            nibble_idx -= 1;
         }
 
         Ok(Self { mask, value })

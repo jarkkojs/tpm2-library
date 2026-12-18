@@ -24,7 +24,6 @@ use tpm2_crypto::{
 };
 use tpm2_protocol::{
     TpmMarshal, TpmWriter,
-    basic::TpmUint32,
     constant::{MAX_DIGEST_SIZE, MAX_PRIVATE_SIZE, MAX_SYM_KEY_BYTES},
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate,
@@ -41,7 +40,7 @@ use zeroize::Zeroizing;
 pub struct Import {
     /// parent handle (eight hexadecimal digits)
     #[argh(positional)]
-    pub parent: crate::handle::Handle,
+    parent: crate::handle::ObjectHandle,
 
     /// object algorithm, e.g., rsa-2048:sha256:rsassa (default scheme: :null)
     #[argh(positional)]
@@ -88,14 +87,9 @@ impl Task for Import {
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        let parent = self
-            .parent
-            .require_value()
-            .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
-
         let (device, task_state) = context.parts()?;
         let (parent_handle, name_alg, auth) =
-            task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Import)?;
+            task_state.resolve_auth(device, self.parent.into(), TpmCc::Import)?;
 
         let user_auth = Tpm2bAuth::try_from(self.password.as_deref().unwrap_or_default())?;
         let (mut public, sensitive) = self.parse_external_key(name_alg)?;

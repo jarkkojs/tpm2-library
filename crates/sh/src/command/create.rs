@@ -11,14 +11,14 @@ use crate::{
     io::write_key_data,
     task::{TaskContext, TaskState},
 };
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 
 use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_crypto::TpmPublicTemplate;
 use tpm2_device::TpmDevice;
 use tpm2_protocol::{
-    basic::{TpmHandle, TpmUint32},
+    basic::TpmHandle,
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmCc,
         TpmlPcrSelection, TpmsSensitiveCreate,
@@ -33,7 +33,7 @@ use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 pub struct Create {
     /// parent handle (eight hexadecimal digits)
     #[argh(positional)]
-    pub parent: crate::handle::Handle,
+    parent: crate::handle::ObjectHandle,
 
     /// object algorithm, e.g., ecc-nist-p256:sha256 or rsa-2048:sha256:rsassa
     #[argh(positional)]
@@ -71,13 +71,8 @@ impl Task for Create {
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        let parent = self
-            .parent
-            .require_value()
-            .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
-
         let (device, task_state) = context.parts()?;
-        self.create_object(task_state, writer, device, parent)
+        self.create_object(task_state, writer, device)
     }
 }
 
@@ -131,10 +126,9 @@ impl Create {
         task_state: &mut TaskState,
         writer: &mut dyn std::io::Write,
         device: &mut TpmDevice,
-        parent: u32,
     ) -> Result<()> {
         let (parent_phys_handle, _, auth) =
-            task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Create)?;
+            task_state.resolve_auth(device, self.parent.into(), TpmCc::Create)?;
 
         let (create_cmd, policy, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;
