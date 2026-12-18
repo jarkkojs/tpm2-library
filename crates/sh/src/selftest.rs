@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-//! Model-based self-test on the configured TPM device.
+//! Model-based self-test on an isolated TPM emulator.
 //!
 //! Cases run seeded sequences of shell commands and compare their outcomes
-//! with a model of key files, loaded objects, PCR 16 and kernel trusted keys.
-//! Every change made to the TPM and to the kernel keyring is journaled, and
-//! rolled back after each case whatever the outcome, including a panic in the
-//! code under test.
+//! with a model of key files, loaded objects and PCR 16. Changes are rolled
+//! back after each case, including on panic.
 
 #![deny(
     clippy::arithmetic_side_effects,
@@ -24,33 +22,33 @@ mod model;
 mod rollback;
 
 use self::{
-    model::{Case, KernelCaps, Run, handle_rows},
+    model::{Case, handle_rows},
     rollback::{Journal, Snapshot},
 };
-use crate::{TEARDOWN, cli::TopLevel, error::device_err, run_task, task::Auth};
+use crate::{TEARDOWN, cli::TopLevel, emulator::Emulator, error::device_err, run_task};
 use anyhow::{Context, Result, anyhow, ensure};
 use argh::FromArgs;
 use std::{
-    collections::HashMap,
-    io::Write,
+    io::{self, Write},
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
     time::Instant,
 };
-use tpm2_device::{TpmDevice, TpmPosixDevice};
-use tpm2_protocol::basic::TpmHandle;
+use tpm2_device::{TpmDevice, TpmDeviceError, TpmTransport};
+use tpm2_protocol::{
+    data::TpmSu,
+    frame::{TpmStartupCommand, TpmStartupResponse},
+};
+use zeroize::{Zeroize, Zeroizing};
 
 /// The PCR extended by the model and reset by the rollback.
 const PCR: u32 = 16;
-/// The first persistent handle probed for the storage parent.
-const PARENT_BASE: u32 = 0x8100_0042;
-/// The last persistent handle in the owner range.
-const PARENT_LAST: u32 = 0x817F_FFFF;
+const PARENT: &str = "81000042";
 /// The template of the storage parent.
 const TEMPLATE: &str = "ecc-nist-p256:sha256";
 
-/// Run model-based TPM tests with rollback.
+/// Run model-based tests on an isolated TPM emulator.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "selftest", help_triggers("-h", "--help", "help"))]
 pub struct Selftest {
@@ -88,24 +86,44 @@ pub(crate) fn catch_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     })
 }
 
-/// Runs shell commands in-process against the shared device.
+#[derive(Default)]
+struct EmulatorTransport {
+    emulator: Emulator,
+    response: Zeroizing<Vec<u8>>,
+}
+
+impl TpmTransport for EmulatorTransport {
+    fn send(&mut self, frame: &[u8]) -> Result<(), TpmDeviceError> {
+        if !self.response.is_empty() {
+            return Err(io::Error::other("unread TPM response").into());
+        }
+        self.emulator.execute(0, frame, &mut self.response);
+        Ok(())
+    }
+
+    fn recv(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError> {
+        if self.response.is_empty() {
+            return Err(io::Error::other("no pending TPM response").into());
+        }
+        buf.as_mut_slice().zeroize();
+        buf.clear();
+        std::mem::swap(buf, &mut self.response);
+        Ok(())
+    }
+}
+
+/// Runs shell commands in-process against the emulator.
 pub(crate) struct Shell<'a> {
     device: &'a mut TpmDevice,
-    auth: HashMap<TpmHandle, Auth>,
     cache: Option<PathBuf>,
     trace: Vec<String>,
 }
 
 impl<'a> Shell<'a> {
-    fn new(
-        device: &'a mut TpmDevice,
-        auth: HashMap<TpmHandle, Auth>,
-        cache: Option<PathBuf>,
-    ) -> Self {
+    fn new(device: &'a mut TpmDevice) -> Self {
         Self {
             device,
-            auth,
-            cache,
+            cache: None,
             trace: Vec::new(),
         }
     }
@@ -124,8 +142,6 @@ impl<'a> Shell<'a> {
     fn dispatch(&mut self, args: &[&str]) -> Result<String> {
         let cli =
             TopLevel::from_args(&["tpm2sh"], args).map_err(|exit| anyhow!("{}", exit.output))?;
-        let mut auth = self.auth.clone();
-        auth.extend(cli.auth);
         let mut output = Vec::new();
         cli.command
             .as_ref()
@@ -135,7 +151,7 @@ impl<'a> Shell<'a> {
                     task,
                     Some(self.device),
                     self.cache.as_deref(),
-                    auth,
+                    cli.auth.into_iter().collect(),
                     &mut output,
                     false,
                 )
@@ -153,13 +169,13 @@ struct Summary {
 }
 
 impl Selftest {
-    /// Runs the self-test on the device at `path`.
+    /// Runs the self-test on a fresh emulator.
     ///
     /// # Errors
     ///
     /// Returns an error if a case fails, the run is interrupted, or the
     /// rollback does not restore the device.
-    pub(crate) fn run(&self, path: &Path, auth: &HashMap<TpmHandle, Auth>) -> Result<()> {
+    pub(crate) fn run(&self) -> Result<()> {
         let seed = if let Some(seed) = self.seed {
             seed
         } else {
@@ -168,18 +184,19 @@ impl Selftest {
             u64::from_ne_bytes(bytes)
         };
 
-        // Not interruptible: Ctrl-C ends the run between steps, and the
-        // rollback must still be able to talk to the TPM.
-        let mut device = TpmDevice::new(Box::new(
-            TpmPosixDevice::builder()
-                .with_path(path)
-                .build()
-                .map_err(device_err)?,
-        ));
+        let mut device = TpmDevice::new(Box::<EmulatorTransport>::default());
+        let startup = TpmStartupCommand {
+            handles: [],
+            startup_type: TpmSu::Clear,
+        };
+        device
+            .transmit(&startup, &[])
+            .map_err(device_err)?
+            .unmarshal::<TpmStartupResponse>()?;
         let dir = tempfile::tempdir()?;
         let mut out = std::io::stdout().lock();
 
-        writeln!(out, "device: {}", path.display())?;
+        writeln!(out, "device: in-process emulator")?;
         writeln!(out, "seed: {seed:#018x}")?;
 
         let baseline = Snapshot::take(&mut device)?;
@@ -188,14 +205,13 @@ impl Selftest {
             self.execute(
                 &mut out,
                 &mut device,
-                auth,
                 dir.path(),
                 seed,
                 &baseline,
                 &mut journal,
             )
         });
-        let rollback = journal.rollback(&mut device, auth, &baseline);
+        let rollback = journal.rollback(&mut device, &baseline);
 
         match &rollback {
             Ok(()) => writeln!(out, "rollback: ok")?,
@@ -214,27 +230,21 @@ impl Selftest {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn execute(
         &self,
         out: &mut dyn Write,
         device: &mut TpmDevice,
-        auth: &HashMap<TpmHandle, Auth>,
         dir: &Path,
         seed: u64,
         baseline: &Snapshot,
         journal: &mut Journal,
     ) -> Result<Summary> {
-        let mut shell = Shell::new(device, auth.clone(), None);
-
-        let parent = (PARENT_BASE..=PARENT_LAST)
-            .find(|&handle| !baseline.has_persistent(handle))
-            .context("no free persistent handle")?;
-        let parent = format!("{parent:08x}");
-        writeln!(out, "parent: {parent}")?;
+        let mut shell = Shell::new(device);
+        ensure!(baseline.pcr_is_reset(), "PCR {PCR} not reset at startup");
+        writeln!(out, "parent: {PARENT}")?;
 
         let primary = model::transient_handle(&shell.command(&["create-primary", TEMPLATE])?)?;
-        let evicted = shell.command(&["evict", &primary, &parent]);
+        let evicted = shell.command(&["evict", &primary, PARENT]);
         journal.adopt_persistent(shell.device, baseline)?;
         evicted?;
         let deleted = shell.command(&["delete", &primary])?;
@@ -243,28 +253,8 @@ impl Selftest {
             "transient {primary} was not deleted: {deleted:?}"
         );
 
-        let pcr = baseline.pcr_is_reset();
-        writeln!(
-            out,
-            "pcr {PCR}: {}",
-            if pcr {
-                "extended and reset"
-            } else {
-                "in use, not extended"
-            }
-        )?;
-
         let start = Snapshot::take(shell.device)?;
         let physical = handle_rows(&shell.command(&["read"])?);
-        let kernel = KernelCaps::probe(&mut shell, journal, dir, &parent, out)?;
-        journal.rollback_case(device, auth, &start)?;
-
-        let run = Run {
-            parent,
-            pcr,
-            kernel,
-            physical,
-        };
         let mut summary = Summary::default();
 
         for index in 0..self.cases {
@@ -278,20 +268,22 @@ impl Selftest {
             std::fs::create_dir(&case_dir)?;
             let started = Instant::now();
             let report = Case::run(
-                &run,
-                Shell::new(device, auth.clone(), None),
+                &physical,
+                Shell::new(device),
                 &case_dir,
                 case_seed,
                 self.steps,
                 journal,
             );
-            let rollback = journal.rollback_case(device, auth, &start);
+            let rollback = journal.rollback_case(device, &start);
             std::fs::remove_dir_all(&case_dir)?;
 
             let mode = if report.cached { "cached" } else { "direct" };
             let number = index.saturating_add(1);
             let verdict = if report.failure.is_some() {
                 "failed"
+            } else if report.interrupted {
+                "interrupted"
             } else {
                 "passed"
             };

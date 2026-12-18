@@ -87,23 +87,18 @@ Cross-compilation checks the executable architecture and imports, not the
 TPM or TBS service. Run the PowerShell example in [tpm2sh] on Windows to
 exercise the device.
 
-### Linux device tests
+### Replaying tests
 
-Select a dedicated test TPM. The shell selftest can create persistent objects,
-add trusted keys to the kernel keyring, and extend PCR 16 when the register is
-in its reset state. It records changes, rolls them back, and compares the
-result with a snapshot.
+On Linux, `tpm2sh selftest` runs shell commands against a fresh in-process
+TPM emulator. It checks direct and cached operations,
+then verifies rollback against a snapshot. It never opens a TPM device or
+uses the kernel keyring.
 
-```sh
-CI_SELFTEST=/dev/tpmrm0 make ci
-```
-
-The `selftest` Cargo feature enables the command. To replay a failing case,
-substitute the reported seed and select the original device:
+To replay a single case, use its reported seed and step count:
 
 ```sh
 cargo run -p tpm2sh --features selftest -- \
-    -d /dev/tpmrm0 selftest --seed 0x1234 --cases 1
+    selftest --seed 0x1234 --cases 1 --steps 16
 ```
 
 To replay the protocol tests:

@@ -7,9 +7,9 @@ use super::PCR;
 use crate::{
     error::device_err,
     pcr::read_all_pcrs,
-    task::{Auth, TaskContext, TaskState},
+    task::{TaskContext, TaskState},
 };
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_protocol::{
@@ -59,7 +59,7 @@ impl Snapshot {
         })
     }
 
-    pub(super) fn has_persistent(&self, handle: u32) -> bool {
+    fn has_persistent(&self, handle: u32) -> bool {
         self.persistent.contains_key(&handle)
     }
 
@@ -74,7 +74,7 @@ impl Snapshot {
     }
 
     /// Describes how `self` differs from the expected snapshot.
-    fn diff(&self, expected: &Self, pcr: bool, errors: &mut Vec<String>) {
+    fn diff(&self, expected: &Self, errors: &mut Vec<String>) {
         for (handle, name) in &self.persistent {
             match expected.persistent.get(handle) {
                 None => errors.push(format!("persistent {handle:08x} left behind")),
@@ -92,7 +92,7 @@ impl Snapshot {
         for handle in self.transient.difference(&expected.transient) {
             errors.push(format!("transient {handle:08x} left behind"));
         }
-        if pcr && self.pcr != expected.pcr {
+        if self.pcr != expected.pcr {
             errors.push(format!("PCR {PCR} was not restored"));
         }
     }
@@ -105,7 +105,6 @@ impl Snapshot {
 #[derive(Default)]
 pub(super) struct Journal {
     persistent: Vec<(u32, Vec<u8>)>,
-    keys: Vec<i32>,
     pcr: bool,
 }
 
@@ -126,17 +125,12 @@ impl Journal {
         Ok(())
     }
 
-    /// Journals a kernel key.
-    pub(super) fn key(&mut self, serial: i32) {
-        self.keys.push(serial);
-    }
-
     /// Journals an extended PCR. Call this before extending it.
     pub(super) fn pcr(&mut self) {
         self.pcr = true;
     }
 
-    /// Rolls back kernel keys, transient objects and the PCR, and checks the
+    /// Rolls back transient objects and the PCR, and checks the
     /// device against `expected`.
     ///
     /// Failed rollback actions stay journaled.
@@ -147,17 +141,15 @@ impl Journal {
     pub(super) fn rollback_case(
         &mut self,
         device: &mut TpmDevice,
-        auth: &HashMap<TpmHandle, Auth>,
         expected: &Snapshot,
     ) -> Result<()> {
         let mut errors = Vec::new();
-        let pcr = self.pcr;
         {
-            let mut context = TaskContext::new(Some(device), None, None, auth.clone())?;
+            let mut context = TaskContext::new(Some(device), None, None, HashMap::new())?;
             let (device, task) = context.parts()?;
             self.undo_case(device, task, expected, &mut errors);
         }
-        Self::verify(device, expected, pcr, &mut errors);
+        Self::verify(device, expected, &mut errors);
         Self::finish(&errors)
     }
 
@@ -167,16 +159,10 @@ impl Journal {
     /// # Errors
     ///
     /// Returns an error listing the failed actions and the differences.
-    pub(super) fn rollback(
-        &mut self,
-        device: &mut TpmDevice,
-        auth: &HashMap<TpmHandle, Auth>,
-        baseline: &Snapshot,
-    ) -> Result<()> {
+    pub(super) fn rollback(&mut self, device: &mut TpmDevice, baseline: &Snapshot) -> Result<()> {
         let mut errors = Vec::new();
-        let pcr = self.pcr;
         {
-            let mut context = TaskContext::new(Some(device), None, None, auth.clone())?;
+            let mut context = TaskContext::new(Some(device), None, None, HashMap::new())?;
             let (device, task) = context.parts()?;
             self.undo_case(device, task, baseline, &mut errors);
             self.persistent
@@ -188,7 +174,7 @@ impl Journal {
                     }
                 });
         }
-        Self::verify(device, baseline, pcr, &mut errors);
+        Self::verify(device, baseline, &mut errors);
         Self::finish(&errors)
     }
 
@@ -199,14 +185,6 @@ impl Journal {
         expected: &Snapshot,
         errors: &mut Vec<String>,
     ) {
-        self.keys.retain(|&serial| match invalidate_key(serial) {
-            Ok(()) => false,
-            Err(error) => {
-                errors.push(format!("{error:#}"));
-                true
-            }
-        });
-
         match device.fetch_handles(TpmHt::Transient) {
             Ok(handles) => {
                 for handle in handles {
@@ -233,9 +211,9 @@ impl Journal {
         }
     }
 
-    fn verify(device: &mut TpmDevice, expected: &Snapshot, pcr: bool, errors: &mut Vec<String>) {
+    fn verify(device: &mut TpmDevice, expected: &Snapshot, errors: &mut Vec<String>) {
         match Snapshot::take(device) {
-            Ok(now) => now.diff(expected, pcr, errors),
+            Ok(now) => now.diff(expected, errors),
             Err(error) => errors.push(format!("{error:#}")),
         }
     }
@@ -269,37 +247,5 @@ fn reset_pcr(device: &mut TpmDevice, task: &mut TaskState) -> Result<()> {
     let auth = task.auth_for(pcr);
     task.execute(device, &cmd, Some(&auth))?
         .unmarshal::<TpmPcrResetResponse>()?;
-    Ok(())
-}
-
-/// Invalidates a kernel key, and checks that it can no longer be found.
-fn invalidate_key(serial: i32) -> Result<()> {
-    // SAFETY: KEYCTL_INVALIDATE and KEYCTL_DESCRIBE with a NULL buffer of zero
-    // length take only integer arguments.
-    let ret = unsafe {
-        libc::syscall(
-            libc::SYS_keyctl,
-            libc::c_long::from(libc::KEYCTL_INVALIDATE),
-            libc::c_long::from(serial),
-        )
-    };
-    if ret < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ENOKEY) {
-            return Err(error).with_context(|| format!("invalidate key {serial}"));
-        }
-    }
-    let ret = unsafe {
-        libc::syscall(
-            libc::SYS_keyctl,
-            libc::c_long::from(libc::KEYCTL_DESCRIBE),
-            libc::c_long::from(serial),
-            std::ptr::null_mut::<libc::c_char>(),
-            0_usize,
-        )
-    };
-    if ret >= 0 {
-        bail!("key {serial} is still present");
-    }
     Ok(())
 }

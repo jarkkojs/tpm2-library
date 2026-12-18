@@ -48,6 +48,20 @@ tpm2sh -d /dev/tpmrm0 algorithm
 `algorithm` lists supported algorithms. `read` lists handles. Use `read handle`
 to inspect an object or read the contents of an NV index.
 
+## Test the shell with the emulator
+
+On Linux, build with the `selftest` feature to run seeded shell commands
+against a fresh in-process TPM emulator. No socket, QEMU process,
+physical TPM, or kernel keyring is needed.
+
+```sh
+cargo run -p tpm2sh --features selftest -- selftest --seed 0x1234
+```
+
+Each case uses direct handles or a temporary cache. The test checks the
+loaded objects, sealed data, and PCR policies, then verifies rollback.
+If a case fails, the output includes the command to replay it.
+
 ## Seal and unseal data
 
 This example seals three bytes under the owner hierarchy (`40000001`).

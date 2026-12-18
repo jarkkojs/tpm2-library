@@ -12,6 +12,8 @@
 
 pub mod cli;
 pub mod command;
+#[cfg(all(target_os = "linux", feature = "selftest"))]
+mod emulator;
 pub mod error;
 pub mod handle;
 pub mod io;
@@ -165,12 +167,6 @@ fn exit_cli_parse(command_name: &str, early_exit: &EarlyExit) -> ! {
 }
 
 fn execute_cli(cli: TopLevel) -> Result<()> {
-    let vtpm_dir = cli.vtpm.or_else(|| {
-        std::env::var_os("TPM2SH_VTPM")
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-    });
-    let auth = cli.auth;
     let command = cli
         .command
         .as_ref()
@@ -178,13 +174,20 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
 
     #[cfg(all(target_os = "linux", feature = "selftest"))]
     if let cli::Command::Selftest(selftest) = command {
-        if vtpm_dir.is_some() {
+        if cli.vtpm.is_some() || !cli.auth.is_empty() {
             return Err(anyhow!(
-                "invalid input: selftest manages its own vTPM cache"
+                "invalid input: selftest manages its own vTPM cache and authorization"
             ));
         }
-        return selftest.run(&cli.device, &build_auth_map(auth)?);
+        return selftest.run();
     }
+
+    let vtpm_dir = cli.vtpm.or_else(|| {
+        std::env::var_os("TPM2SH_VTPM")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    });
+    let auth = cli.auth;
 
     command.dispatch(|command| {
         let mut device = if command.is_local() {

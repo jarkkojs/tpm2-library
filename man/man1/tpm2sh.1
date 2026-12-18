@@ -264,16 +264,19 @@ A binding failure terminates the command.
 Reset the dictionary attack lockout counter.
 .TP
 .B selftest \fR[\fB\-\-seed\fI n\fR] [\fB\-\-cases\fI n\fR] [\fB\-\-steps\fI n\fR]
-Run the model-based device tests.
+Run model-based shell tests against a fresh in-process TPM emulator.
 This command requires a Linux build with the
 .B selftest
 Cargo feature.
 The defaults are a random seed, 8 cases, and 16 steps per case.
 Supply a decimal or hexadecimal seed to replay a run.
 .IP
-Use a dedicated test TPM.
-The test manages its own cache and can create persistent objects, add
-trusted keys, and extend PCR 16 when the register is in its reset state.
+The test uses neither the host TPM nor the kernel keyring.
+It ignores the device path and environment settings and manages its own
+cache and authorization. Do not pass
+.B \-\-vtpm
+or
+.BR \-A .
 It records changes and checks the result of rollback against a snapshot.
 .SH COMMAND OPTIONS
 Place these options after the command.
@@ -517,6 +520,8 @@ Command-line entries override entries for the same handle.
 .B TPM2SH_VTPM
 Context directory to use when the command line omits
 .BR \-\-vtpm .
+Ignored by
+.BR selftest .
 .SH FILES
 .TP
 .I /dev/tpmrm0
