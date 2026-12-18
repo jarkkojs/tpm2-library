@@ -294,12 +294,12 @@ impl Qemu {
                     Err(err) => return Err(err.into()),
                 };
                 frame.zeroize();
-                let Action::WriteReply { bytes: reply } = service.poll() else {
+                let Action::WriteReply { id, bytes: reply } = service.poll() else {
                     return Err(TpmServiceError::UnexpectedAction.into());
                 };
                 write_frame(data, reply)?;
                 let len = reply.len();
-                service.reply_written(len)?;
+                service.reply_written(id, len)?;
                 if disconnect {
                     self.data = None;
                 }
@@ -345,9 +345,9 @@ impl Qemu {
                 if flags & !1 != 0 {
                     rc = TpmRcBase::Value;
                 } else {
-                    service.request_reset()?;
+                    let id = service.request_reset()?;
                     let result = backend.reset();
-                    service.reset_complete(result)?;
+                    service.reset_complete(id, result)?;
                     if let Err(error) = result {
                         rc = error.base();
                     }

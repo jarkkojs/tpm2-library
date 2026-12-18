@@ -24,6 +24,10 @@ pub enum TpmOutcome {
 pub enum TpmServiceError {
     /// A command, reply or reset is still pending.
     Busy,
+    /// The operation has finished, was aborted, or was superseded.
+    StaleOperation,
+    /// All operation IDs on this service have been issued.
+    IdExhausted,
     /// The completion does not match the pending action.
     UnexpectedAction,
     /// The caller acknowledged more bytes than were offered.
@@ -36,6 +40,8 @@ impl fmt::Display for TpmServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => f.write_str("TPM service busy"),
+            Self::StaleOperation => f.write_str("stale TPM operation"),
+            Self::IdExhausted => f.write_str("TPM operation IDs exhausted"),
             Self::UnexpectedAction => f.write_str("unexpected TPM service completion"),
             Self::InvalidProgress => f.write_str("write exceeds pending TPM reply"),
             Self::InvalidReply(err) => write!(f, "invalid TPM reply: {err}"),

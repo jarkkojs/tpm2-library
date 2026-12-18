@@ -67,6 +67,12 @@ pub trait TpmReset: TpmBackend {
     fn reset(&mut self) -> Result<(), TpmRc>;
 }
 
+/// Identifies one command or reset on a single [`TpmService`] instance.
+/// The ID stays the same through all writes of the command's reply.
+/// IDs from different instances are not interchangeable and may compare equal.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperationId(u64);
+
 /// Work for the caller. Polling performs no I/O.
 #[must_use]
 pub enum Action<'a> {
@@ -74,6 +80,8 @@ pub enum Action<'a> {
     Idle,
     /// Execute once and report the result with [`TpmService::submit_outcome`].
     Execute {
+        /// Pass this ID back with the backend outcome.
+        id: OperationId,
         /// Locality selected before submission.
         locality: TpmLocality,
         /// Validated command envelope.
@@ -82,9 +90,14 @@ pub enum Action<'a> {
         response: &'a mut [u8],
     },
     /// Reset the backend and call [`TpmService::reset_complete`].
-    Reset,
+    Reset {
+        /// Pass this ID back with the reset result.
+        id: OperationId,
+    },
     /// Write the remaining bytes and call [`TpmService::reply_written`].
     WriteReply {
+        /// The command that produced this reply.
+        id: OperationId,
         /// Unacknowledged bytes of the validated reply.
         bytes: &'a [u8],
     },
@@ -104,12 +117,13 @@ enum Phase {
 }
 
 impl Phase {
-    fn poll<'a>(&mut self, frame: &'a [u8], reply: &'a mut Reply) -> Action<'a> {
+    fn poll<'a>(&mut self, id: OperationId, frame: &'a [u8], reply: &'a mut Reply) -> Action<'a> {
         let locality = match *self {
             Self::Idle => return Action::Idle,
-            Self::Reset => return Action::Reset,
+            Self::Reset => return Action::Reset { id },
             Self::WriteReply(offset) => {
                 return Action::WriteReply {
+                    id,
                     bytes: &reply.bytes()[offset..],
                 };
             }
@@ -119,6 +133,7 @@ impl Phase {
             Ok(command) => {
                 *self = Self::Execute(locality);
                 Action::Execute {
+                    id,
                     locality,
                     command,
                     response: reply.buffer(),
@@ -133,6 +148,7 @@ impl Phase {
                 reply.reject(TpmRc::Fmt0(rc));
                 *self = Self::WriteReply(0);
                 Action::WriteReply {
+                    id,
                     bytes: reply.bytes(),
                 }
             }
@@ -144,6 +160,7 @@ impl Phase {
 pub struct TpmService {
     mode: Mode,
     phase: Phase,
+    id: OperationId,
     command: Zeroizing<Vec<u8>>,
     reply: Reply,
 }
@@ -161,6 +178,7 @@ impl TpmService {
         Self {
             mode: Mode::Running(TpmLocality::default()),
             phase: Phase::Idle,
+            id: OperationId(0),
             command: Zeroizing::new(Vec::with_capacity(TPM_MAX_COMMAND_SIZE)),
             reply: Reply::new(),
         }
@@ -171,6 +189,22 @@ impl TpmService {
             Phase::Idle => Ok(()),
             _ => Err(TpmServiceError::Busy),
         }
+    }
+
+    fn start_operation(&mut self) -> Result<(), TpmServiceError> {
+        self.ensure_idle()?;
+        let Some(next) = self.id.0.checked_add(1) else {
+            return Err(TpmServiceError::IdExhausted);
+        };
+        self.id = OperationId(next);
+        Ok(())
+    }
+
+    fn ensure_current(&self, id: OperationId) -> Result<(), TpmServiceError> {
+        if id != self.id || matches!(self.phase, Phase::Idle) {
+            return Err(TpmServiceError::StaleOperation);
+        }
+        Ok(())
     }
 
     /// Select the locality for subsequent commands. Reset restores locality zero.
@@ -198,19 +232,25 @@ impl TpmService {
     /// Stop dispatch and request a backend reset.
     ///
     /// # Errors
-    /// Returns [`TpmServiceError::Busy`] while work is pending.
-    pub fn request_reset(&mut self) -> Result<(), TpmServiceError> {
-        self.ensure_idle()?;
+    /// Returns [`TpmServiceError::Busy`] or [`TpmServiceError::IdExhausted`]
+    /// without stopping the service if a new reset cannot start.
+    pub fn request_reset(&mut self) -> Result<OperationId, TpmServiceError> {
+        self.start_operation()?;
         self.mode = Mode::Stopped;
         self.phase = Phase::Reset;
-        Ok(())
+        Ok(self.id)
     }
 
     /// Report a host reset. Failure leaves dispatch stopped.
     ///
     /// # Errors
-    /// Rejects an operation that is not a reset.
-    pub fn reset_complete(&mut self, result: Result<(), TpmRc>) -> Result<(), TpmServiceError> {
+    /// Rejects a stale ID or an operation that is not a reset.
+    pub fn reset_complete(
+        &mut self,
+        id: OperationId,
+        result: Result<(), TpmRc>,
+    ) -> Result<(), TpmServiceError> {
+        self.ensure_current(id)?;
         if !matches!(self.phase, Phase::Reset) {
             return Err(TpmServiceError::UnexpectedAction);
         }
@@ -225,28 +265,30 @@ impl TpmService {
     /// Invalid frames and stopped endpoints produce TPM replies, not host errors.
     ///
     /// # Errors
-    /// Returns [`TpmServiceError::Busy`] while work is pending.
-    pub fn submit_command(&mut self, frame: &[u8]) -> Result<(), TpmServiceError> {
+    /// Returns [`TpmServiceError::Busy`] while work is pending or
+    /// [`TpmServiceError::IdExhausted`] if no new ID is available.
+    pub fn submit_command(&mut self, frame: &[u8]) -> Result<OperationId, TpmServiceError> {
         self.begin(frame.len())?;
         if matches!(self.phase, Phase::Command(_)) {
             self.command.extend_from_slice(frame);
         }
-        Ok(())
+        Ok(self.id)
     }
 
     /// Queue `TPM_RC_COMMAND_SIZE` when the transport detects an invalid
     /// frame length before it can submit a complete command.
     ///
     /// # Errors
-    /// Returns [`TpmServiceError::Busy`] while work is pending.
-    pub fn reject_frame(&mut self) -> Result<(), TpmServiceError> {
-        self.ensure_idle()?;
+    /// Returns [`TpmServiceError::Busy`] or [`TpmServiceError::IdExhausted`]
+    /// without disturbing pending work.
+    pub fn reject_frame(&mut self) -> Result<OperationId, TpmServiceError> {
+        self.start_operation()?;
         self.reject(TpmRcBase::CommandSize);
-        Ok(())
+        Ok(self.id)
     }
 
     fn begin(&mut self, len: usize) -> Result<(), TpmServiceError> {
-        self.ensure_idle()?;
+        self.start_operation()?;
         if !(TPM_HEADER_SIZE as usize..=TPM_MAX_COMMAND_SIZE).contains(&len) {
             self.reject(TpmRcBase::CommandSize);
         } else if let Mode::Running(locality) = self.mode {
@@ -265,21 +307,26 @@ impl TpmService {
     /// Return the outstanding action until its completion is reported.
     /// Repeated polls never consume reply bytes or run backend code.
     pub fn poll(&mut self) -> Action<'_> {
-        self.phase.poll(&self.command, &mut self.reply)
+        self.phase.poll(self.id, &self.command, &mut self.reply)
     }
 
     /// Validate the backend result before making a reply available.
     ///
     /// # Errors
-    /// Rejects out-of-order completions without modifying the service.
+    /// Rejects stale or out-of-order completions without modifying the service.
     /// Invalid output is wiped and returns [`TpmServiceError::InvalidReply`]
     /// with the service idle.
-    pub fn submit_outcome(&mut self, outcome: TpmOutcome) -> Result<(), TpmServiceError> {
+    pub fn submit_outcome(
+        &mut self,
+        id: OperationId,
+        outcome: TpmOutcome,
+    ) -> Result<(), TpmServiceError> {
+        self.ensure_current(id)?;
         if !matches!(self.phase, Phase::Execute(_)) {
             return Err(TpmServiceError::UnexpectedAction);
         }
         if let Err(err) = self.reply.finish(outcome) {
-            self.abort();
+            self.clear_operation();
             return Err(TpmServiceError::InvalidReply(err));
         }
         self.clear_command();
@@ -290,8 +337,9 @@ impl TpmService {
     /// Acknowledge a partial or complete write. Zero leaves the reply pending.
     ///
     /// # Errors
-    /// Rejects a missing reply or excessive count without advancing.
-    pub fn reply_written(&mut self, count: usize) -> Result<(), TpmServiceError> {
+    /// Rejects a stale ID, missing reply or excessive count without advancing.
+    pub fn reply_written(&mut self, id: OperationId, count: usize) -> Result<(), TpmServiceError> {
+        self.ensure_current(id)?;
         let Phase::WriteReply(offset) = &mut self.phase else {
             return Err(TpmServiceError::UnexpectedAction);
         };
@@ -300,7 +348,7 @@ impl TpmService {
         }
         *offset += count;
         if *offset == self.reply.bytes().len() {
-            self.abort();
+            self.clear_operation();
         }
         Ok(())
     }
@@ -311,9 +359,14 @@ impl TpmService {
     /// for wiping the returned bytes.
     ///
     /// # Errors
-    /// Rejects a missing reply or partially acknowledged reply
+    /// Rejects a stale ID, missing reply or partially acknowledged reply
     /// without changing `buf` or the service.
-    pub fn take_reply(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmServiceError> {
+    pub fn take_reply(
+        &mut self,
+        id: OperationId,
+        buf: &mut Vec<u8>,
+    ) -> Result<(), TpmServiceError> {
+        self.ensure_current(id)?;
         if !matches!(self.phase, Phase::WriteReply(0)) {
             return Err(TpmServiceError::UnexpectedAction);
         }
@@ -325,7 +378,16 @@ impl TpmService {
 
     /// Discard this operation and wipe both buffers. A cancelled reset stays
     /// stopped. This does not cancel external work or undo backend effects.
-    pub fn abort(&mut self) {
+    ///
+    /// # Errors
+    /// Returns [`TpmServiceError::StaleOperation`] if `id` is no longer active.
+    pub fn abort(&mut self, id: OperationId) -> Result<(), TpmServiceError> {
+        self.ensure_current(id)?;
+        self.clear_operation();
+        Ok(())
+    }
+
+    fn clear_operation(&mut self) {
         self.clear_command();
         self.reply.clear();
         self.phase = Phase::Idle;
@@ -339,29 +401,30 @@ impl TpmService {
     /// Run one synchronous command, leaving its validated reply for `poll`.
     ///
     /// # Errors
-    /// Reports backpressure, a backend failure or an invalid reply.
+    /// Reports backpressure, ID exhaustion, a backend failure or an invalid reply.
     pub fn dispatch<B: TpmBackend>(
         &mut self,
         backend: &mut B,
         frame: &[u8],
-    ) -> Result<(), DispatchError<B::Error>> {
+    ) -> Result<OperationId, DispatchError<B::Error>> {
         self.begin(frame.len()).map_err(DispatchError::Service)?;
         if let Action::Execute {
+            id,
             locality,
             command,
             response,
-        } = self.phase.poll(frame, &mut self.reply)
+        } = self.phase.poll(self.id, frame, &mut self.reply)
         {
             let outcome = backend
                 .execute(locality, command, response)
                 .map_err(|err| {
-                    self.abort();
+                    self.clear_operation();
                     DispatchError::Backend(err)
                 })?;
-            self.submit_outcome(outcome)
+            self.submit_outcome(id, outcome)
                 .map_err(DispatchError::Service)?;
         }
-        Ok(())
+        Ok(self.id)
     }
 }
 

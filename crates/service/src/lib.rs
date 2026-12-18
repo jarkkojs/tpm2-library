@@ -17,6 +17,6 @@ mod lifecycle;
 pub mod qemu;
 
 pub use lifecycle::{
-    Action, DispatchError, TpmBackend, TpmLocality, TpmOutcome, TpmReset, TpmService,
+    Action, DispatchError, OperationId, TpmBackend, TpmLocality, TpmOutcome, TpmReset, TpmService,
     TpmServiceError,
 };

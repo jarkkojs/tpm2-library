@@ -10,13 +10,21 @@ Create a `TpmService` at locality zero. Submit one complete frame with
 `submit_command` and call `poll` to find out what to do next:
 
 - `Action::Execute` borrows a validated `TpmCommand` and a mutable response
-  slice. Execute the command once and call `submit_outcome(outcome)`.
-- `Action::WriteReply` borrows the unwritten bytes. Call `reply_written(n)`
+  slice. Execute the command once and call `submit_outcome(id, outcome)`.
+- `Action::WriteReply` borrows the unwritten bytes. Call `reply_written(id, n)`
   with the number accepted by the transport. A short write leaves the suffix
   pending. If the transport would block, wait for readiness before retrying.
 - `Action::Reset` asks the host to reset the TPM. Report the result with
-  `reset_complete(result)`. Only `request_reset` triggers this action.
+  `reset_complete(id, result)`. Only `request_reset` triggers this action.
 - `Action::Idle` means the service can accept another operation.
+
+Each accepted command, framing rejection or reset returns an `OperationId`.
+Every action for that operation carries the same ID. Save the ID when you
+start external work. Report completion with that ID, not one from a later
+poll. Late callbacks return `TpmServiceError::StaleOperation`
+without changing the current operation. IDs are local to one service instance.
+Never route completions between instances. The counter cannot wrap. Once it
+runs out of IDs, new operations return `TpmServiceError::IdExhausted`.
 
 Polling again without reporting progress returns the same work. A second
 submission, locality change or reset returns `TpmServiceError::Busy` until
@@ -25,7 +33,7 @@ caller can release the frame immediately. If the transport detects an invalid
 length before reading the frame, call `reject_frame` instead of submitting a
 command. It queues `TPM_RC_COMMAND_SIZE` without invoking the backend.
 
-To transfer a whole reply without copying, call `take_reply(buf)` instead of
+To transfer a whole reply without copying, call `take_reply(id, buf)` instead of
 `reply_written`. It swaps the reply into your `Vec<u8>` and returns the
 service to idle. Reuse the same vector to avoid allocations after the first
 handoff. You own the reply and must wipe it when done. Once you acknowledge
@@ -51,26 +59,26 @@ async fn serve_one(
     service.submit_command(frame)?;
     loop {
         match service.poll() {
-            Action::Execute { locality, command, response } => {
+            Action::Execute { id, locality, command, response } => {
                 let result = execute(locality, command, response).await?;
-                service.submit_outcome(result)?;
+                service.submit_outcome(id, result)?;
             }
-            Action::WriteReply { bytes } => {
+            Action::WriteReply { id, bytes } => {
                 let n = write(bytes).await?;
                 if n == 0 {
                     let err = io::Error::from(io::ErrorKind::WriteZero);
                     return Err(err.into());
                 }
-                service.reply_written(n)?;
+                service.reply_written(id, n)?;
             }
             Action::Idle => return Ok(()),
-            Action::Reset => return Err("unexpected host reset".into()),
+            Action::Reset { .. } => return Err("unexpected host reset".into()),
         }
     }
 }
 ```
 
-Drain all outstanding callbacks before calling `abort()`. It wipes the
+Reuse the service across commands on a connection. `abort(id)` wipes the
 pending operation's buffers. It cannot stop external work or undo backend
 side effects. Before reusing a backend or transport, cancel or drain its
 outstanding work. Report each write only once, in order. After a partial
@@ -96,12 +104,12 @@ where
     B::Error: Error + Send + Sync + 'static,
 {
     service.dispatch(backend, client.recv_command()?)?;
-    let Action::WriteReply { bytes } = service.poll() else {
+    let Action::WriteReply { id, bytes } = service.poll() else {
         return Err(TpmServiceError::UnexpectedAction.into());
     };
     let len = bytes.len();
     client.send_response(bytes)?;
-    service.reply_written(len)?;
+    service.reply_written(id, len)?;
     Ok(())
 }
 ```
@@ -144,7 +152,7 @@ and invalid replies fail `send` with `TpmDeviceError::Io` and
 ## Host-controlled reset
 
 `stop` blocks dispatch with `TPM_RC_INITIALIZE`. `request_reset` stops the
-service and schedules `Action::Reset`. Pass the backend result to
+service and schedules `Action::Reset`. Pass the ID and backend result to
 `reset_complete`. Success restores locality zero and resumes dispatch.
 Failure or cancellation leaves dispatch stopped. The backend decides whether
 to perform a cold startup or resume saved state. Convert host locality values

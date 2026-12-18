@@ -3,7 +3,7 @@
 
 //! Connect a software TPM directly to a [`TpmDevice`](tpm2_device::TpmDevice).
 
-use crate::{DispatchError, TpmBackend, TpmService, TpmServiceError};
+use crate::{Action, DispatchError, TpmBackend, TpmService, TpmServiceError};
 use std::{error::Error, io};
 use tpm2_device::{TpmDeviceError, TpmTransport};
 
@@ -36,6 +36,7 @@ where
     fn send(&mut self, frame: &[u8]) -> Result<(), TpmDeviceError> {
         self.service
             .dispatch(&mut self.backend, frame)
+            .map(|_| ())
             .map_err(|error| match error {
                 DispatchError::Backend(err) => TpmDeviceError::Io(io::Error::other(err)),
                 DispatchError::Service(TpmServiceError::InvalidReply(err)) => {
@@ -46,7 +47,10 @@ where
     }
 
     fn recv(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError> {
-        self.service.take_reply(buf).map_err(io::Error::other)?;
+        let Action::WriteReply { id, .. } = self.service.poll() else {
+            return Err(io::Error::other(TpmServiceError::UnexpectedAction).into());
+        };
+        self.service.take_reply(id, buf).map_err(io::Error::other)?;
         Ok(())
     }
 }
