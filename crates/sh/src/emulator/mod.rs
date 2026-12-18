@@ -232,6 +232,13 @@ impl Emulator {
                 .sessions
                 .policy_pcr(&cmd.unmarshal().map_err(Self::parameter_error)?, &self.pcrs)
                 .map(TpmResponseValue::PolicyPcr),
+            TpmCc::PolicyAuthorize => self
+                .sessions
+                .policy_authorize(
+                    &cmd.unmarshal().map_err(Self::parameter_error)?,
+                    &self.objects,
+                )
+                .map(TpmResponseValue::PolicyAuthorize),
             TpmCc::PolicyCommandCode => self
                 .sessions
                 .policy_command_code(cmd.unmarshal().map_err(Self::parameter_error)?)
@@ -302,6 +309,14 @@ impl Emulator {
                 .objects
                 .unseal(cmd.unmarshal().map_err(Self::parameter_error)?)
                 .map(TpmResponseValue::Unseal),
+            TpmCc::LoadExternal => self
+                .objects
+                .load_external(cmd.unmarshal().map_err(Self::parameter_error)?)
+                .map(TpmResponseValue::LoadExternal),
+            TpmCc::VerifySignature => self
+                .objects
+                .verify_signature(&cmd.unmarshal().map_err(Self::parameter_error)?)
+                .map(TpmResponseValue::VerifySignature),
             TpmCc::CreatePrimary => self
                 .objects
                 .create_primary(

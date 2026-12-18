@@ -11,16 +11,17 @@ pub(super) use authorization::Authorization;
 use openssl::rand::rand_bytes;
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
+    TpmUnmarshal,
     data::{
         Tpm2bDigest, Tpm2bNonce, TpmAlgId, TpmCc, TpmHt, TpmRc, TpmRcBase, TpmRcIndex, TpmRh, TpmSe,
     },
     frame::{
-        TpmPolicyAuthValueCommand, TpmPolicyAuthValueResponse, TpmPolicyCommandCodeCommand,
-        TpmPolicyCommandCodeResponse, TpmPolicyGetDigestCommand, TpmPolicyGetDigestResponse,
-        TpmPolicyOrCommand, TpmPolicyOrResponse, TpmPolicyPasswordCommand,
-        TpmPolicyPasswordResponse, TpmPolicyPcrCommand, TpmPolicyPcrResponse,
-        TpmPolicyRestartCommand, TpmPolicyRestartResponse, TpmStartAuthSessionCommand,
-        TpmStartAuthSessionResponse,
+        TpmPolicyAuthValueCommand, TpmPolicyAuthValueResponse, TpmPolicyAuthorizeCommand,
+        TpmPolicyAuthorizeResponse, TpmPolicyCommandCodeCommand, TpmPolicyCommandCodeResponse,
+        TpmPolicyGetDigestCommand, TpmPolicyGetDigestResponse, TpmPolicyOrCommand,
+        TpmPolicyOrResponse, TpmPolicyPasswordCommand, TpmPolicyPasswordResponse,
+        TpmPolicyPcrCommand, TpmPolicyPcrResponse, TpmPolicyRestartCommand,
+        TpmPolicyRestartResponse, TpmStartAuthSessionCommand, TpmStartAuthSessionResponse,
     },
 };
 pub(super) use unseal::AuthValue;
@@ -329,6 +330,42 @@ impl SessionStore {
             .map_err(|_| Emulator::FAILURE)?;
         session.command = Some(request.code);
         Ok(TpmPolicyCommandCodeResponse::default())
+    }
+
+    pub(super) fn policy_authorize(
+        &mut self,
+        request: &TpmPolicyAuthorizeCommand,
+        objects: &ObjectStore,
+    ) -> Result<TpmPolicyAuthorizeResponse, TpmRc> {
+        let session = self.session_mut(request.handles[0].value())?;
+        let (alg, name) = TpmAlgId::unmarshal(&request.key_sign)
+            .map_err(|_| Emulator::indexed(TpmRcBase::Value, TpmRcIndex::Parameter(3)))?;
+        let signer_hash = Emulator::hash(alg, 3)?;
+        if name.len() != signer_hash.size() {
+            return Err(Emulator::indexed(TpmRcBase::Size, TpmRcIndex::Parameter(3)));
+        }
+        if !session.trial {
+            if session.digest != request.approved_policy {
+                return Err(Emulator::VALUE);
+            }
+            let digest = signer_hash
+                .digest_tpm2b(&[&request.approved_policy, &request.policy_ref])
+                .map_err(|_| Emulator::FAILURE)?;
+            objects.check_ticket(&request.check_ticket, &digest, &request.key_sign)?;
+        }
+        let policy = session
+            .hash
+            .digest_tpm2b(&[
+                &[0; Emulator::MAX_DIGEST_SIZE][..session.hash.size()],
+                &TpmCc::PolicyAuthorize.value().to_be_bytes(),
+                &request.key_sign,
+            ])
+            .map_err(|_| Emulator::FAILURE)?;
+        session.digest = session
+            .hash
+            .digest_tpm2b(&[&policy, &request.policy_ref])
+            .map_err(|_| Emulator::FAILURE)?;
+        Ok(TpmPolicyAuthorizeResponse::default())
     }
 
     pub(super) fn policy_restart(

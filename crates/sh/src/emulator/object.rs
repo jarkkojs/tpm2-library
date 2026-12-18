@@ -5,9 +5,10 @@ mod context;
 mod persistence;
 mod salt;
 mod sealed;
+mod signer;
 mod wrapping;
 
-use self::sealed::Sealed;
+use self::{sealed::Sealed, signer::Signer};
 
 use super::{Emulator, PcrBank, session::AuthValue};
 use crate::{
@@ -174,6 +175,7 @@ impl Primary {
 enum Object {
     Primary(Rc<Primary>),
     Sealed(Rc<Sealed>),
+    Signer(Rc<Signer>),
 }
 
 impl Object {
@@ -183,6 +185,7 @@ impl Object {
         match self {
             Self::Primary(primary) => primary.id.hierarchy,
             Self::Sealed(child) => child.parent.hierarchy,
+            Self::Signer(_) => TpmRh::Owner,
         }
     }
 
@@ -190,6 +193,7 @@ impl Object {
         match self {
             Self::Primary(primary) => &primary.public,
             Self::Sealed(child) => &child.public,
+            Self::Signer(signer) => &signer.public,
         }
     }
 
@@ -217,6 +221,7 @@ pub(super) struct ObjectStore {
     persistent: BTreeMap<u32, Object>,
     pub(super) dirty: bool,
     context_seed: Zeroizing<[u8; Emulator::DIGEST_SIZE]>,
+    verification_proof: Option<Zeroizing<[u8; Emulator::DIGEST_SIZE]>>,
     sequence: u64,
 }
 
@@ -272,7 +277,7 @@ impl ObjectStore {
     fn parent(&self, handle: TpmHandle) -> Result<&Primary, TpmRc> {
         match self.get(handle)? {
             Object::Primary(primary) => Ok(primary),
-            Object::Sealed(_) => Err(TpmRc::Fmt0(TpmRcBase::Parent)),
+            Object::Sealed(_) | Object::Signer(_) => Err(TpmRc::Fmt0(TpmRcBase::Parent)),
         }
     }
 
@@ -366,7 +371,9 @@ impl ObjectStore {
     fn sealed(&self, handle: TpmHandle) -> Result<&Sealed, TpmRc> {
         match self.get(handle)? {
             Object::Sealed(child) => Ok(child),
-            Object::Primary(_) => Err(Emulator::indexed(TpmRcBase::Type, TpmRcIndex::Handle(1))),
+            Object::Primary(_) | Object::Signer(_) => {
+                Err(Emulator::indexed(TpmRcBase::Type, TpmRcIndex::Handle(1)))
+            }
         }
     }
 
@@ -413,6 +420,12 @@ impl ObjectStore {
             return Err(Self::HIERARCHY);
         }
         if let Some(loaded) = self.transient.get(&object) {
+            if matches!(loaded, Object::Signer(_)) {
+                return Err(Emulator::indexed(
+                    TpmRcBase::Attributes,
+                    TpmRcIndex::Handle(2),
+                ));
+            }
             let hierarchy = loaded.hierarchy();
             if hierarchy == TpmRh::Null
                 || (hierarchy == TpmRh::Platform) != (authority == TpmRh::Platform)

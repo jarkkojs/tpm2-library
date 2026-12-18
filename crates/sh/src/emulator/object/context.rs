@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{Emulator, Object, ObjectStore, Primary, PrimaryId, wrapping::WrappingKey};
+use super::{Emulator, Object, ObjectStore, Primary, PrimaryId, Signer, wrapping::WrappingKey};
 use std::rc::Rc;
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
@@ -27,6 +27,16 @@ impl Object {
         let parent = match self {
             Self::Primary(primary) => primary.id,
             Self::Sealed(child) => child.parent,
+            Self::Signer(signer) => {
+                signer
+                    .public
+                    .out_public
+                    .inner
+                    .marshal(&mut writer)
+                    .map_err(|_| Emulator::FAILURE)?;
+                let len = writer.len();
+                return Ok(&buffer[..len]);
+            }
         };
         parent
             .template()
@@ -116,9 +126,13 @@ impl ObjectStore {
         let (template, rest) =
             TpmtPublic::unmarshal(&payload).map_err(|_| WrappingKey::INTEGRITY)?;
         let handle = self.vacant_handle()?;
-        let id = PrimaryId::new(context.hierarchy, &template)?;
-        let primary = self.primaries.get(&id).ok_or(WrappingKey::INTEGRITY)?;
-        let object = Object::restore(primary, rest)?;
+        let object = if rest.is_empty() {
+            Object::Signer(Rc::new(Signer::new(template)?))
+        } else {
+            let id = PrimaryId::new(context.hierarchy, &template)?;
+            let primary = self.primaries.get(&id).ok_or(WrappingKey::INTEGRITY)?;
+            Object::restore(primary, rest)?
+        };
         self.transient.insert(handle, object);
         Ok(TpmContextLoadResponse {
             handles: [handle.into()],
