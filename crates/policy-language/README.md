@@ -64,6 +64,8 @@ sequence. The order of the digests in `PolicyOR` affects the result.
 Use `TpmPolicyContext::builder().with_pcr_bank(...)` to supply platform
 configuration register (PCR) values. Each bank must have the same number of
 registers. A missing value can cause `TpmPolicyError::MissingPcrDigest`.
+`parse_pcr_selection` converts a bank list such as `sha256:0,7+sha384:2`
+to a `TpmlPcrSelection` without reading PCRs.
 
 For an offline target with 24 PCRs per bank, use `TpmPolicyContext::offline(24)`
 and write `pcr(sha256:7,11:DIGEST)`. Replace `DIGEST` with the hexadecimal

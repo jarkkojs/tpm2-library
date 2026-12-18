@@ -67,6 +67,14 @@ impl TpmPolicyContext {
             ..Self::default()
         }
     }
+
+    /// Parses a PCR selection such as `sha256:0,7+sha384:2` in bank order.
+    ///
+    /// # Errors
+    /// Returns an error for invalid syntax, unavailable banks or out-of-range PCRs.
+    pub fn parse_pcr_selection(&self, selection: &str) -> Result<TpmlPcrSelection, TpmPolicyError> {
+        parse_tpml_pcr_selection_str(selection, self)
+    }
     /// Creates a new context builder.
     #[must_use]
     pub fn builder() -> TpmPolicyContextBuilder {
