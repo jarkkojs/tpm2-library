@@ -165,13 +165,34 @@ pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Zeroizing<
     Ok(bytes)
 }
 
-pub(crate) fn write_secret(
+pub(crate) fn write_binary(
     writer: &mut dyn Write,
     output: Option<&Path>,
     data: &[u8],
 ) -> Result<()> {
     if let Some(path) = output {
-        create_private(path)?.write_all(data)?;
+        let dir = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing output directory"))?;
+        let mut file = tempfile::Builder::new().make_in(dir, create_private)?;
+        file.write_all(data)?;
+        file.into_temp_path()
+            .persist_noclobber(path)
+            .map_err(|err| err.error)?;
+    } else {
+        writer.write_all(data)?;
+        writer.flush()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write_secret(
+    writer: &mut dyn Write,
+    output: Option<&Path>,
+    data: &[u8],
+) -> Result<()> {
+    if output.is_some() {
+        write_binary(writer, output, data)?;
     } else {
         let hex = Zeroizing::new(hex::encode(data));
         writeln!(writer, "{}", hex.as_str())?;
