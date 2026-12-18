@@ -60,10 +60,9 @@ Here `--vtpm` selects the guest's persistent TPM state, not the context cache.
 Protect `guest-state/emulator.state`: it contains unencrypted hierarchy keys.
 See [QEMU setup] for the guest command line, firmware startup, and limits.
 
-To supply your own TPM, implement `TpmService` and `TpmBackend` from
-[tpm2-service]. A [command service] for a TPM software stack needs only
-`TpmService`. It can serve a client without exposing host reset or depending
-on the shell.
+To supply your own TPM, wrap a `TpmBackend` in a `TpmService` from
+[tpm2-service]. The QEMU adapter also requires `TpmReset`. A
+[command service] for a TPM software stack needs no host reset or shell.
 
 ## Libraries
 
@@ -71,7 +70,7 @@ on the shell.
 | ---------------------- | --------------------------------------------------- |
 | [tpm2-protocol]        | Borrowed wire views and fixed-capacity TPM types    |
 | [tpm2-device]          | Transports, command execution, and sessions         |
-| [tpm2-service]         | TPM command services and QEMU integration on Linux  |
+| [tpm2-service]         | TPM command dispatch, locality, and host reset      |
 | [tpm2-crypto]          | Names, hashes, HMACs, key derivation, and templates |
 | [tpm2-policy-language] | Policy expressions, command lists, and digests      |
 | [tpm2-tpmkey]          | PEM and DER encodings of ASN.1 TPMKey files         |

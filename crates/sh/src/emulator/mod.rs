@@ -19,7 +19,6 @@ use openssl::{hash, rand};
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
     TpmError, TpmWriter,
-    constant::TPM_MAX_COMMAND_SIZE,
     data::{Tpm2bDigest, TpmAlgId, TpmCc, TpmRc, TpmRcBase, TpmRcFmt1, TpmRcIndex, TpmSu},
     frame::{
         TpmCommand, TpmFlushContextCommand, TpmFlushContextResponse, TpmGetRandomCommand,
@@ -28,7 +27,8 @@ use tpm2_protocol::{
         tpm_marshal_response,
     },
 };
-use zeroize::{Zeroize, Zeroizing};
+use tpm2_service::{TpmBackend, TpmLocality, TpmOutcome};
+use zeroize::Zeroize;
 
 #[derive(Default)]
 enum Power {
@@ -44,6 +44,22 @@ pub(crate) struct Emulator {
     pcrs: PcrBank,
     objects: ObjectStore,
     sessions: SessionStore,
+}
+
+impl TpmBackend for Emulator {
+    type Error = std::convert::Infallible;
+
+    fn execute(
+        &mut self,
+        locality: TpmLocality,
+        command: &TpmCommand,
+        response: &mut [u8],
+    ) -> Result<TpmOutcome, Self::Error> {
+        Ok(match self.dispatch(locality.into(), command, response) {
+            Ok(len) => TpmOutcome::Written(len),
+            Err(rc) => TpmOutcome::Rejected(rc),
+        })
+    }
 }
 
 impl Emulator {
@@ -88,12 +104,6 @@ impl Emulator {
         Ok(())
     }
 
-    pub(crate) fn execute(&mut self, locality: u8, frame: &[u8], buf: &mut Zeroizing<Vec<u8>>) {
-        if let Err(rc) = self.dispatch(locality, frame, buf) {
-            tpm2_service::error_response(rc, buf);
-        }
-    }
-
     fn parameter_error(err: TpmError) -> TpmRc {
         match err {
             TpmError::InvalidBoolean { .. } | TpmError::VariantNotAvailable { .. } => Self::VALUE,
@@ -105,32 +115,15 @@ impl Emulator {
         }
     }
 
-    fn dispatch(
-        &mut self,
-        locality: u8,
-        frame: &[u8],
-        buf: &mut Zeroizing<Vec<u8>>,
-    ) -> Result<(), TpmRc> {
-        if frame.len() > TPM_MAX_COMMAND_SIZE {
-            return Err(TpmRc::Fmt0(TpmRcBase::CommandSize));
-        }
-        let cmd = TpmCommand::cast(frame).map_err(|err| match err {
-            TpmError::InvalidTag { .. } => TpmRc::Fmt0(TpmRcBase::BadTag),
-            TpmError::InvalidCc { .. } => TpmRc::Fmt0(TpmRcBase::CommandCode),
-            _ => TpmRc::Fmt0(TpmRcBase::CommandSize),
-        })?;
+    fn dispatch(&mut self, locality: u8, cmd: &TpmCommand, buf: &mut [u8]) -> Result<usize, TpmRc> {
         let cc = cmd.cc().map_err(|_| TpmRc::Fmt0(TpmRcBase::CommandCode))?;
-        if locality > 4 {
-            return Err(TpmRc::Warn(TpmRcBase::Locality));
-        }
         if !matches!(self.power, Power::Started) && cc != TpmCc::Startup {
             return Err(TpmRc::Fmt0(TpmRcBase::Initialize));
         }
         let auth = Authorization::check(self, cmd, cc)?;
         let cmd = auth.command(cmd, buf)?;
         let response = self.run_command(cmd, cc, locality)?;
-        buf.as_mut_slice().zeroize();
-        buf.resize(TPM_MAX_COMMAND_SIZE, 0);
+        buf.zeroize();
         let mut writer = TpmWriter::new(buf);
         let rc = TpmRc::Fmt0(TpmRcBase::Success);
         tpm_marshal_response(&response, rc, &auth.responses, &mut writer).map_err(|err| {
@@ -138,8 +131,8 @@ impl Emulator {
             Self::FAILURE
         })?;
         let len = writer.len();
-        buf.truncate(len);
-        auth.finish(&mut self.sessions, cc, buf)
+        auth.finish(&mut self.sessions, cc, &mut buf[..len])?;
+        Ok(len)
     }
 
     fn startup(

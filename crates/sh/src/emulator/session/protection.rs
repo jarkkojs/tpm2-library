@@ -122,13 +122,13 @@ impl Protection {
     pub(super) fn command<'a>(
         &self,
         cmd: &'a TpmCommand,
-        buf: &'a mut Zeroizing<Vec<u8>>,
+        buf: &'a mut [u8],
     ) -> Result<&'a TpmCommand, TpmRc> {
         if !self.attributes.contains(TpmaSession::DECRYPT) {
             return Ok(cmd);
         }
-        buf.clear();
-        buf.extend_from_slice(cmd.as_bytes());
+        let buf = buf.get_mut(..cmd.len()).ok_or(Emulator::FAILURE)?;
+        buf.copy_from_slice(cmd.as_bytes());
         let cmd = TpmCommand::cast_mut(buf).map_err(Emulator::parameter_error)?;
         self.crypt(
             cmd.parameters_mut().map_err(Emulator::parameter_error)?,

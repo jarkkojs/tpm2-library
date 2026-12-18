@@ -1,85 +1,97 @@
 # tpm2-service
 
-Serve TPM 2.0 commands to a client or connect a software TPM to QEMU. The
-service receives complete command frames. The implementation decides how to
-execute them and where to keep its state.
+`TpmService` dispatches TPM 2.0 commands independently of the host transport.
+The backend owns the TPM state. The service owns the backend, current locality,
+and reusable reply storage. The host adapter handles I/O and framing.
 
-| Client                | Implement                      | Cargo feature |
-| --------------------- | ------------------------------ | ------------- |
-| Command stream        | `TpmService`                   | None          |
-| QEMU on a Linux host  | `TpmService` and `TpmBackend`  | `qemu`        |
-
-The default build depends only on [tpm2-protocol] and `zeroize`. Neither
-interface requires `tpm2sh`. To run the supplied emulator rather than write
-a service, see [Serve a TPM to QEMU].
+Implement `TpmBackend` to process commands. Implement `TpmReset` as well if
+the host controls initialization. The default build depends only on
+[tpm2-protocol] and `zeroize`.
 
 ## Serve a client
 
-A TPM software stack (TSS) can handle a client's commands without exposing
-host reset. Implement `TpmService::execute` for the stack. The server chooses
-the locality and decides which commands the client may issue.
+`TpmService::new` accepts commands at locality zero without resetting the TPM.
+The host decides which commands and localities to allow. Convert a requested
+locality with `TpmLocality::try_from` before calling `set_locality`. Values
+outside 0 through 4 are rejected.
 
-This function handles one request at locality 0. `TpmResponder` comes from
-[tpm2-device]. Pass it a transport for the client connection, not the device
-that will execute the command.
+This example uses a [tpm2-device] `TpmResponder` for the client connection.
+The same service works with any adapter that supplies a complete command and
+sends the reply before dispatching another command.
 
 ```rust
 use std::error::Error;
 use tpm2_device::TpmResponder;
-use tpm2_service::{ResponseBuffer, TpmService};
+use tpm2_service::{TpmBackend, TpmService};
 
-fn serve_one(
+fn serve_one<B: TpmBackend>(
     client: &mut TpmResponder,
-    service: &mut impl TpmService,
-) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let command = client.recv_command()?;
-    let mut reply = ResponseBuffer::default();
-    service.execute(0, command, &mut reply).map_err(Into::into)?;
+    service: &mut TpmService<B>,
+) -> Result<(), Box<dyn Error + Send + Sync>>
+where
+    B::Error: Error + Send + Sync + 'static,
+{
+    let reply = service.execute(client.recv_command()?)?;
     client.send_response(&reply)?;
     Ok(())
 }
 ```
 
-A TPM rejection is a reply. Write the complete frame to the empty response
-buffer and return `Ok(())`. `error_response` builds a ten-byte error frame.
-If the service cannot produce a reply, return a Rust error and close the
-connection. Do not send a partial response. Dropping the buffer wipes it.
+`TpmService::execute` checks the command envelope before calling the backend.
+Invalid tags, unknown command codes, and malformed lengths produce TPM error
+replies without dispatch. The backend borrows a `TpmCommand` directly from the
+input frame and handles authorization, parameter decoding, and state changes.
+
+The backend receives a bounded response slice. Return `TpmOutcome::Written(n)`
+with the complete frame length, including the header, or return
+`TpmOutcome::Rejected(rc)` to discard partial output and send a TPM error.
+
+The service checks the reported length and response envelope before lending
+out a read-only `TpmReply`. `TpmServiceError::InvalidReply` means the output
+was malformed. `TpmServiceError::Backend` means execution failed, for example
+when saving state. Neither error sends a reply. The service wipes the buffer
+on failure or when the reply is dropped, then reuses the allocation.
+
+## Host-controlled reset
+
+For a backend implementing `TpmReset`, `stop` blocks command dispatch with
+`TPM_RC_INITIALIZE`. A successful `reset` selects locality zero and resumes
+dispatch. A failed reset leaves dispatch stopped. The backend decides whether
+to perform a cold startup or resume saved state.
 
 ## Connect a software TPM to QEMU
 
-Enable the `qemu` feature on Linux. Implement `TpmBackend::reset` to handle
-initialization. The backend decides whether to perform a cold startup or
-resume saved state. QEMU does not dispatch commands to the backend until
-initialization succeeds.
+Enable the `qemu` feature on Linux. The adapter starts with dispatch stopped
+and translates QEMU control requests into service operations. To run the
+supplied emulator, see [Serve a TPM to QEMU].
 
 ```rust
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
-use tpm2_service::{Qemu, QemuError, TpmBackend};
+use tpm2_service::qemu::{Qemu, QemuError};
+use tpm2_service::{TpmReset, TpmService};
 
-fn serve_guest(
+fn serve_guest<B: TpmReset>(
     path: &Path,
-    tpm: &mut impl TpmBackend,
+    service: &mut TpmService<B>,
     stop: &AtomicBool,
-) -> Result<(), QemuError> {
-    Qemu::serve(path, tpm, stop)
+) -> Result<(), QemuError>
+where
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    Qemu::serve(path, service, stop)
 }
 ```
 
-Choose an unused socket path in a private directory. `Qemu::serve` creates
-an owner-only Unix socket, accepts one guest, and removes the listening
-socket. If the caller already has a connected control stream, pass it to
-`Qemu::from_stream` and call `run` instead.
-
-QEMU passes a second socket over the control stream. Commands and responses
-use this data socket. Locality changes, stop, reset, and shutdown use the
-control stream. The service passes the current locality to `execute` and
-reuses the frame buffers between commands.
+Choose an unused path in a private directory. `Qemu::serve` creates an
+owner-only Unix socket, accepts one guest, and removes the listening socket.
+For an existing control connection, use `Qemu::from_stream` followed by `run`.
+QEMU passes a second socket over the control stream for commands and replies.
 
 Set `stop` to `true` to stop waiting for a guest or the next request. This
 does not interrupt a command in progress. A control disconnect or shutdown
-ends the connection. `QemuError::Backend` reports an execution failure; a
-failed reset reports the TPM return code to QEMU and leaves the TPM stopped.
+ends the connection. `QemuError::Backend` reports an execution failure and
+`QemuError::InvalidReply` reports malformed backend output.
 
 ## See also
 

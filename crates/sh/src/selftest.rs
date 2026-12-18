@@ -40,6 +40,7 @@ use tpm2_protocol::{
     data::TpmSu,
     frame::{TpmStartupCommand, TpmStartupResponse},
 };
+use tpm2_service::TpmService;
 use zeroize::{Zeroize, Zeroizing};
 
 /// The PCR extended by the model and reset by the rollback.
@@ -86,9 +87,8 @@ pub(crate) fn catch_panic<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     })
 }
 
-#[derive(Default)]
 struct EmulatorTransport {
-    emulator: Emulator,
+    service: TpmService<Emulator>,
     response: Zeroizing<Vec<u8>>,
 }
 
@@ -97,7 +97,8 @@ impl TpmTransport for EmulatorTransport {
         if !self.response.is_empty() {
             return Err(io::Error::other("unread TPM response").into());
         }
-        self.emulator.execute(0, frame, &mut self.response);
+        let reply = self.service.execute(frame).map_err(io::Error::other)?;
+        self.response.extend_from_slice(&reply);
         Ok(())
     }
 
@@ -184,7 +185,11 @@ impl Selftest {
             u64::from_ne_bytes(bytes)
         };
 
-        let mut device = TpmDevice::new(Box::<EmulatorTransport>::default());
+        let service = TpmService::new(Emulator::default());
+        let mut device = TpmDevice::new(Box::new(EmulatorTransport {
+            service,
+            response: Zeroizing::default(),
+        }));
         let startup = TpmStartupCommand {
             handles: [],
             startup_type: TpmSu::Clear,

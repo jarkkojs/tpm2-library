@@ -10,7 +10,6 @@ use tpm2_protocol::{
     },
     frame::{TpmAuthResponses, TpmCommand, TpmUnsealCommand},
 };
-use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub(in crate::emulator) struct Authorization {
@@ -155,7 +154,7 @@ impl Authorization {
     pub(in crate::emulator) fn command<'a>(
         &self,
         cmd: &'a TpmCommand,
-        buf: &'a mut Zeroizing<Vec<u8>>,
+        buf: &'a mut [u8],
     ) -> Result<&'a TpmCommand, TpmRc> {
         match &self.protection {
             Some(protection) => protection.command(cmd, buf),
