@@ -198,7 +198,10 @@ impl TpmHash {
     /// is unavailable.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn digest(&self, data_chunks: &[&[u8]]) -> Result<Vec<u8>, TpmCryptoError> {
-        Ok(self.digest_tpm2b(data_chunks)?.to_vec())
+        let mut digest = vec![0; self.size()];
+        let len = self.digest_into(data_chunks, &mut digest)?;
+        digest.truncate(len);
+        Ok(digest)
     }
 
     /// Hashes the chunks directly into a bounded TPM digest.
