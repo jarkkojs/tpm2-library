@@ -5,6 +5,10 @@ mod capability;
 mod object;
 mod pcr;
 mod session;
+mod storage;
+
+pub(crate) use storage::PersistentEmulator;
+
 use self::{
     object::ObjectStore,
     pcr::PcrBank,
@@ -55,6 +59,12 @@ impl Emulator {
             base,
             index: Some(index),
         })
+    }
+
+    pub(crate) fn reset(&mut self) {
+        if matches!(self.power, Power::Started) {
+            self.power = Power::Cold;
+        }
     }
 
     pub(crate) fn execute(&mut self, locality: u8, frame: &[u8], buf: &mut Zeroizing<Vec<u8>>) {

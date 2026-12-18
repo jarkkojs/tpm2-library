@@ -63,6 +63,10 @@ Save contexts in
 .I directory
 and assign virtual handles to transient objects.
 Create the directory if necessary.
+For
+.BR serve ,
+this option is mandatory and selects the emulator's persistent storage
+instead of a context cache.
 .TP
 .BI "\-A, \-\-auth " auth
 Authorize an existing handle.
@@ -278,6 +282,44 @@ cache and authorization. Do not pass
 or
 .BR \-A .
 It records changes and checks the result of rollback against a snapshot.
+.TP
+.BI "\-\-vtpm " directory " serve \-\-socket " path
+Serve a TPM 2.0 emulator to one QEMU guest on Linux.
+The server locks the directory before opening the socket.
+The directory must belong to the current user and must not be writable
+by other users.
+The server updates
+.I emulator.state
+atomically and rejects corrupt state at startup.
+Protect this file and its backups: it contains unencrypted hierarchy keys.
+.IP
+Use a new Unix control socket path in a private directory.
+The short option is
+.BR \-s .
+The emulator implements Startup, Shutdown, SelfTest, GetCapability, GetRandom,
+PCR_Read, PCR_Extend, PCR_Event, PCR_Reset, CreatePrimary, ReadPublic,
+EvictControl, FlushContext, Create, Load, Unseal, StartAuthSession, PolicyPCR,
+PolicyGetDigest, ContextSave, and ContextLoad without accessing the host TPM.
+Its SHA-256 bank has 24 PCRs.
+CreatePrimary supports the ECC P-256 SHA-256 storage template.
+Create and Load support SHA-256 sealed data bound to a storage primary.
+Unseal accepts a password or a matching PCR policy as allowed by the object.
+A PCR update invalidates an outstanding PCR assertion.
+The emulator supports three unsalted, unbound SHA-256 policy or trial sessions.
+Trial sessions compute policy digests but cannot authorize Unseal.
+PCR writes, CreatePrimary, EvictControl, Create, and Load require empty
+password sessions.
+ContextSave and ContextLoad support transient primaries and sealed objects.
+Encrypted, authenticated contexts survive state resume but not Startup(CLEAR)
+or a new server process.
+Session contexts, HMAC sessions, and dictionary attack protection are not
+supported.
+The emulator offers three transient and seven persistent slots.
+Reuse the same directory to retain persistent handles and the owner,
+endorsement and platform keys across server restarts.
+Sealed blobs under these keys remain usable with the same parent.
+The null hierarchy, transient handles, sessions and PCRs are volatile.
+Migration is not supported.
 .SH COMMAND OPTIONS
 Place these options after the command.
 .TP
@@ -521,6 +563,8 @@ Command-line entries override entries for the same handle.
 Context directory to use when the command line omits
 .BR \-\-vtpm .
 Ignored by
+.B serve
+and
 .BR selftest .
 .SH FILES
 .TP

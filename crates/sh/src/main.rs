@@ -12,7 +12,7 @@
 
 pub mod cli;
 pub mod command;
-#[cfg(all(target_os = "linux", feature = "selftest"))]
+#[cfg(target_os = "linux")]
 mod emulator;
 pub mod error;
 pub mod handle;
@@ -20,6 +20,8 @@ pub mod io;
 pub mod pcr;
 #[cfg(all(target_os = "linux", feature = "selftest"))]
 mod selftest;
+#[cfg(target_os = "linux")]
+mod serve;
 pub mod task;
 
 use crate::{
@@ -171,6 +173,16 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
         .command
         .as_ref()
         .ok_or_else(|| anyhow!("invalid input: missing command"))?;
+
+    #[cfg(target_os = "linux")]
+    if let cli::Command::Serve(serve) = command {
+        let directory = cli
+            .vtpm
+            .as_deref()
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or_else(|| anyhow!("invalid input: serve requires --vtpm <directory>"))?;
+        return serve.run(directory);
+    }
 
     #[cfg(all(target_os = "linux", feature = "selftest"))]
     if let cli::Command::Selftest(selftest) = command {

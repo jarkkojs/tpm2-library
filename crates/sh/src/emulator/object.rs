@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 mod context;
+mod persistence;
 mod sealed;
 mod wrapping;
 
@@ -126,6 +127,7 @@ pub(super) struct ObjectStore {
     primaries: HashMap<TpmRh, Rc<Primary>>,
     transient: BTreeMap<u32, Object>,
     persistent: BTreeMap<u32, Object>,
+    pub(super) dirty: bool,
     context_seed: Zeroizing<[u8; Emulator::DIGEST_SIZE]>,
     sequence: u64,
 }
@@ -340,6 +342,7 @@ impl ObjectStore {
         } else {
             return Err(TpmRc::Warn(TpmRcBase::ReferenceH1));
         }
+        self.dirty = true;
         Ok(TpmEvictControlResponse::default())
     }
 

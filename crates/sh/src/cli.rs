@@ -46,7 +46,7 @@ pub trait Task {
 #[derive(FromArgs, Debug)]
 #[cfg_attr(
     unix,
-    argh(usage = "[-d <device>] [--vtpm <cache>] [-A <auth>]... [-V] <command> [<args>]")
+    argh(usage = "[-d <device>] [--vtpm <directory>] [-A <auth>]... [-V] <command> [<args>]")
 )]
 #[cfg_attr(
     windows,
@@ -62,7 +62,7 @@ pub struct TopLevel {
     #[argh(option, short = 'd', default = "PathBuf::from(\"/dev/tpmrm0\")")]
     pub device: PathBuf,
 
-    /// save object contexts in this directory between commands
+    /// directory for saved object contexts or persistent emulator state (serve)
     #[argh(option)]
     pub vtpm: Option<PathBuf>,
 
@@ -98,6 +98,8 @@ pub enum Command {
     Seal(Seal),
     #[cfg(all(target_os = "linux", feature = "selftest"))]
     Selftest(crate::selftest::Selftest),
+    #[cfg(target_os = "linux")]
+    Serve(crate::serve::Serve),
     Unseal(Unseal),
 }
 
@@ -121,6 +123,10 @@ impl Command {
             #[cfg(all(target_os = "linux", feature = "selftest"))]
             Self::Selftest(_) => {
                 return Err(anyhow::anyhow!("invalid input: selftest cannot be nested"));
+            }
+            #[cfg(target_os = "linux")]
+            Self::Serve(_) => {
+                return Err(anyhow::anyhow!("invalid input: serve cannot be nested"));
             }
             Self::Unseal(cmd) => cmd,
         };

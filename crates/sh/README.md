@@ -25,7 +25,8 @@ Set-Location tpm2sh
 `return-code` runs offline and prints `TPM_RC_FAILURE`. The other commands
 use Windows TPM Base Services (TBS). They require a TPM 2.0 and an available
 TBS service. Windows policy may block individual TPM commands. There is no
-`-d` option. `load --kernel`, `load --password`, and `selftest` are Linux-only.
+`-d` option. `load --kernel`, `load --password`, `serve`, and `selftest` are
+Linux-only.
 
 Use a private directory on a volume with persistent access control lists
 (ACLs), such as NTFS. On Windows, `random -O` and `unseal -O` create a new
@@ -48,10 +49,71 @@ tpm2sh -d /dev/tpmrm0 algorithm
 `algorithm` lists supported algorithms. `read` lists handles. Use `read handle`
 to inspect an object or read the contents of an NV index.
 
+## Serve a TPM to QEMU
+
+On Linux, choose a separate state directory for each guest:
+
+```sh
+tpm2sh --vtpm ./guest-state serve --socket "$XDG_RUNTIME_DIR/tpm2sh.sock"
+```
+
+`serve` requires an explicit `--vtpm` and ignores `TPM2SH_VTPM`. It creates
+and locks the directory before opening the socket. An existing directory must
+belong to you and must not be writable by other users. The server updates
+`emulator.state` atomically and refuses to start if the file is corrupt.
+Protect this file and its backups: it contains unencrypted hierarchy keys.
+Deleting the file gives the guest a new TPM identity on the next start.
+
+In another terminal, add these options to the QEMU command line:
+
+```sh
+-chardev socket,id=chrtpm,path="$XDG_RUNTIME_DIR/tpm2sh.sock" \
+-tpmdev emulator,id=tpm0,chardev=chrtpm \
+-device tpm-crb,tpmdev=tpm0
+```
+
+The emulator serves one guest and exits when QEMU disconnects. It implements
+Startup, Shutdown, SelfTest, GetCapability, GetRandom, PCR_Read, PCR_Extend,
+PCR_Event, PCR_Reset, CreatePrimary, ReadPublic, EvictControl, FlushContext,
+Create, Load, Unseal, StartAuthSession, PolicyPCR, PolicyGetDigest,
+ContextSave, and ContextLoad.
+The SHA-256 bank has 24 PCRs. At locality 0, PCRs 16 and 23 can be reset.
+
+CreatePrimary accepts the `ecc-nist-p256:sha256` storage template with empty
+sensitive data and authorization. Reusing the state directory preserves the
+owner, endorsement and platform keys and up to seven persistent objects.
+The null hierarchy, three transient slots, sessions and PCRs start fresh
+with each server process.
+
+`seal` and `load` support SHA-256 sealed data under a storage primary.
+The parent encrypts and authenticates the private blob. To reload a TPMKey
+file after a restart, use the same state directory and a non-null parent.
+Use `-A <handle>:<hex>` for password-protected `unseal`. PCR writes,
+CreatePrimary, EvictControl, Create, and Load require empty passwords.
+
+The emulator supports three unsalted, unbound SHA-256 policy or trial
+sessions. For a secret sealed with `--policy 'pcr(sha256:16)'`, use PolicyPCR
+with the original PCR selection before Unseal. A PCR update invalidates an
+outstanding assertion. Trial sessions compute digests but cannot authorize
+Unseal. Successful authorization resets a continued session and flushes a
+one-shot session. FlushContext and TPM restart also release sessions.
+
+Inside the guest, `--vtpm` selects the shell's separate context cache.
+ContextSave leaves the original handle loaded. ContextLoad restores a copy
+in a free transient slot. The emulator encrypts and authenticates each
+context. Contexts survive a state resume, but not Startup(CLEAR) or a new
+server process. Unlike a TPMKey file, a cached context is not a backup.
+
+Session contexts, HMAC sessions, and dictionary attack protection (`--lock`)
+are not supported.
+
+The emulator does not access the host TPM or support migration. It is not a
+hardware trust anchor.
+
 ## Test the shell with the emulator
 
 On Linux, build with the `selftest` feature to run seeded shell commands
-against a fresh in-process TPM emulator. No socket, QEMU process,
+against a fresh instance of the same emulator. No socket, QEMU process,
 physical TPM, or kernel keyring is needed.
 
 ```sh

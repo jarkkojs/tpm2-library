@@ -44,9 +44,11 @@ tpm2sh read
 
 On Linux, both commands open `/dev/tpmrm0`. Use `-d device` before the command
 to select another device. On Windows, both use TPM Base Services (TBS), which
-may restrict access to individual commands. Only Linux supports `load --kernel`
-and the optional `selftest` command. To use transient handles across commands,
-give each invocation the same `--vtpm` directory. See [tpm2sh] for an example.
+may restrict access to individual commands. Only Linux supports `load --kernel`,
+`serve` and the optional `selftest` command. To use transient handles across
+commands, give each invocation the same `--vtpm` directory. For `serve`,
+`--vtpm` is mandatory and stores the QEMU guest's persistent TPM state.
+See [tpm2sh] for examples.
 
 ## Libraries
 
@@ -90,7 +92,7 @@ exercise the device.
 ### Replaying tests
 
 On Linux, `tpm2sh selftest` runs shell commands against a fresh in-process
-TPM emulator. It checks direct and cached operations,
+instance of the `serve` emulator. It checks direct and cached operations,
 then verifies rollback against a snapshot. It never opens a TPM device or
 uses the kernel keyring.
 

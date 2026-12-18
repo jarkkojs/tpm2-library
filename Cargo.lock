@@ -884,6 +884,7 @@ dependencies = [
  "openssl",
  "pem",
  "rand",
+ "rustix",
  "strum",
  "tabled",
  "tempfile",
