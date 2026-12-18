@@ -14,3 +14,4 @@ log.workspace = true
 thiserror.workspace = true
 tpm2-crypto.workspace = true
 tpm2-protocol.workspace = true
+zeroize.workspace = true

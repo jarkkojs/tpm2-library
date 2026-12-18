@@ -24,7 +24,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     mem::size_of,
     path::{Path, PathBuf},
     process,
@@ -35,6 +35,7 @@ use tpm2_protocol::{
     basic::{TpmBuffer, TpmHandle, TpmUint32, TpmUint64},
     data::{Tpm2bName, TpmAlgId, TpmHt, TpmRh, TpmsContext, TpmtPublic},
 };
+use zeroize::Zeroizing;
 
 const VERSION: u32 = 0x0000_0003;
 const TRANSIENT_START: u32 = 0x8000_0000;
@@ -120,16 +121,19 @@ impl VtpmKey {
         &self.policy
     }
 
-    fn load(path: &Path, expected_handle: TpmHandle) -> Result<Self, VtpmError> {
-        let metadata = fs::metadata(path)?;
-        if metadata.len() > MAX_RECORD_SIZE as u64 {
-            return Err(VtpmError::RecordTooLarge(
-                usize::try_from(metadata.len()).unwrap_or(usize::MAX),
-            ));
+    fn load(
+        path: &Path,
+        expected_handle: TpmHandle,
+        buffer: &mut Vec<u8>,
+    ) -> Result<Self, VtpmError> {
+        let file = File::open(path)?;
+        buffer.clear();
+        buffer.reserve_exact(MAX_RECORD_SIZE + 2);
+        file.take(MAX_RECORD_SIZE as u64 + 1).read_to_end(buffer)?;
+        if buffer.len() > MAX_RECORD_SIZE {
+            return Err(VtpmError::RecordTooLarge(buffer.len()));
         }
-
-        let buffer = fs::read(path)?;
-        let (version, tail) = TpmUint32::unmarshal(&buffer).map_err(|_| VtpmError::StaleHandle)?;
+        let (version, tail) = TpmUint32::unmarshal(buffer).map_err(|_| VtpmError::StaleHandle)?;
 
         if version.value() != VERSION {
             return Err(VtpmError::StaleHandle);
@@ -733,6 +737,7 @@ impl<'a> VtpmCache<'a> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e.into()),
         };
+        let mut buffer = Zeroizing::new(Vec::new());
 
         for entry in entries {
             let path = entry?.path();
@@ -749,7 +754,7 @@ impl<'a> VtpmCache<'a> {
 
             let ht = (virtual_handle >> 24) as u8;
             if ht == TpmHt::Transient as u8 || ht == TpmHt::Persistent as u8 {
-                match VtpmKey::load(&path, TpmHandle::new(virtual_handle)) {
+                match VtpmKey::load(&path, TpmHandle::new(virtual_handle), &mut buffer) {
                     Ok(key) => {
                         let name = tpm_make_name(&key.public)?;
                         self.publish_name(key.handle, name);
