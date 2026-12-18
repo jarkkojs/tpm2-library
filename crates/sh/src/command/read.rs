@@ -12,8 +12,6 @@ use crate::{
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
 use openssl::{nid::Nid, pkey::Id as PKeyId, x509::X509};
-use pem;
-use std::collections::HashMap;
 use strum::Display;
 use tabled::Tabled;
 use tpm2_crypto::{TpmEllipticCurve, TpmHash, TpmPublicTemplate, tpm_make_name};
@@ -21,10 +19,10 @@ use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_policy_language::TpmPolicyExpression;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
-    data::{Tpm2bName, TpmAlgId, TpmHt, TpmPt, TpmRcBase, TpmRh, TpmaNv, TpmtPublic},
+    data::{TpmAlgId, TpmHt, TpmPt, TpmRcBase, TpmRh, TpmaNv, TpmtPublic},
     frame::{TpmCommandValue as TpmCommand, TpmNvReadCommand, TpmNvReadResponse},
 };
-use tpm2_vtpm::VtpmPolicyCommand;
+use tpm2_vtpm::{VtpmCache, VtpmKey, VtpmPolicyCommand};
 
 #[derive(Debug, Display, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[strum(serialize_all = "kebab-case")]
@@ -121,52 +119,15 @@ impl Read {
         )
     }
 
-    /// Builds a map from object name to handle string, covering persistent
-    /// handles on the device and all cached entries.
-    fn build_name_to_handle(
-        session: &TaskState,
-        device: &mut TpmDevice,
-    ) -> HashMap<Tpm2bName, String> {
-        let mut name_to_handle = HashMap::new();
-
-        if let Ok(persistent_map) =
-            crate::command::common::fetch_device_names(device, TpmHt::Persistent)
-        {
-            for (handle, name) in persistent_map {
-                name_to_handle.insert(name, format!("{:08x}", handle.value()));
-            }
+    fn resolve_parent_str(cache: &VtpmCache<'_>, key: &VtpmKey) -> String {
+        if key.parent().object_type == TpmAlgId::Null {
+            return Self::hierarchy_name(key.context().hierarchy).to_string();
         }
-
-        if let Some(cache) = &session.cache {
-            for (vhandle, key) in cache.key_iter() {
-                if let Ok(name) = tpm_make_name(key.public()) {
-                    name_to_handle.insert(name, format!("{vhandle:08x}"));
-                }
-            }
-        }
-
-        name_to_handle
-    }
-
-    fn resolve_parent_str(
-        session: &TaskState,
-        device: &mut TpmDevice,
-        parent_public: &TpmtPublic,
-        hierarchy_str: &str,
-    ) -> String {
-        if parent_public.object_type == TpmAlgId::Null {
-            return hierarchy_str.to_string();
-        }
-
-        let name_to_handle = Self::build_name_to_handle(session, device);
-
-        if let Ok(pname) = tpm_make_name(parent_public) {
-            name_to_handle
-                .get(&pname)
-                .cloned()
-                .unwrap_or_else(|| "unknown".to_string())
-        } else {
-            "error".to_string()
+        match tpm_make_name(key.parent()) {
+            Ok(name) => cache
+                .handle_by_name(&name)
+                .map_or_else(|| "unknown".to_string(), |handle| format!("{handle:08x}")),
+            Err(_) => "error".to_string(),
         }
     }
 
@@ -177,26 +138,30 @@ impl Read {
         handle_val: u32,
         handle_str: &str,
     ) -> Result<()> {
-        let handle = TpmUint32::new(handle_val);
-
-        let (public, hierarchy_str, parent_str, policy_str) = if let Some(key) = session
-            .cache
-            .as_ref()
-            .and_then(|cache| cache.find_by_handle(handle))
+        let handle = TpmHandle::new(handle_val);
+        let device_public;
+        let (public, hierarchy_str, parent_str, policy_str) = if let Some(cache) = &session.cache
+            && let Some(key) = cache.find_by_handle(handle)
         {
             let public = key.public();
             let hierarchy_str =
                 Self::resolve_hierarchy_str(Some(key.context().hierarchy), handle_val);
-            let parent_str = Self::resolve_parent_str(session, device, key.parent(), hierarchy_str);
+            let parent_str = Self::resolve_parent_str(cache, key);
             let policy_str = Self::format_policy(key.policy())
                 .unwrap_or_else(|| hex::encode(public.auth_policy));
-            (public.clone(), hierarchy_str, parent_str, policy_str)
+            (public, hierarchy_str, parent_str, policy_str)
         } else {
             match device.read_public(handle) {
                 Ok((public, _)) => {
                     let hierarchy_str = Self::resolve_hierarchy_str(None, handle_val);
                     let policy_str = hex::encode(public.auth_policy);
-                    (public, hierarchy_str, "unknown".to_string(), policy_str)
+                    device_public = public;
+                    (
+                        &device_public,
+                        hierarchy_str,
+                        "unknown".to_string(),
+                        policy_str,
+                    )
                 }
                 Err(TpmDeviceError::TpmRc(rc))
                     if rc.base() == TpmRcBase::Handle || rc.base() == TpmRcBase::ReferenceH0 =>
@@ -207,7 +172,7 @@ impl Read {
             }
         };
 
-        let alg_str = Self::format_algorithm(&public);
+        let alg_str = Self::format_algorithm(public);
 
         writeln!(writer, "algorithm: {alg_str}")?;
         writeln!(writer, "hierarchy: {hierarchy_str}")?;
@@ -287,7 +252,7 @@ impl Read {
             rows.push(HandleRow {
                 handle: format!("{handle_val:08x}"),
                 class: HandleClass::Transient,
-                details: details.clone(),
+                details,
             });
         }
         Ok(())
@@ -300,8 +265,6 @@ impl Read {
     ) -> Result<()> {
         session.refresh_cache(device)?;
 
-        let name_to_handle = Self::build_name_to_handle(session, device);
-
         let Some(cache) = &session.cache else {
             return Ok(());
         };
@@ -311,18 +274,7 @@ impl Read {
                 continue;
             }
 
-            let parent = key.parent();
-            let parent_str = if parent.object_type == TpmAlgId::Null {
-                Self::hierarchy_name(key.context().hierarchy).to_string()
-            } else {
-                match tpm_make_name(parent) {
-                    Ok(pname) => name_to_handle
-                        .get(&pname)
-                        .cloned()
-                        .unwrap_or_else(|| "unknown".to_string()),
-                    Err(_) => "error".to_string(),
-                }
-            };
+            let parent_str = Self::resolve_parent_str(cache, key);
 
             let details = public_to_template(key.public()).map_or_else(
                 |_| TpmHash::try_from(key.public().object_type).map(|hash| hash.to_string()),
