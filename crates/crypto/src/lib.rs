@@ -115,21 +115,15 @@ pub fn tpm_make_name(
     let alg_bytes = public.name_alg.value().to_be_bytes();
 
     let mut public_bytes = [0u8; tpm2_protocol::data::TpmtPublic::SIZE];
-    let len = {
-        let mut writer = tpm2_protocol::TpmWriter::new(&mut public_bytes);
-        public
-            .marshal(&mut writer)
-            .map_err(TpmCryptoError::Marshal)?;
-        writer.len()
-    };
+    let mut writer = tpm2_protocol::TpmWriter::new(&mut public_bytes);
+    public
+        .marshal(&mut writer)
+        .map_err(TpmCryptoError::Marshal)?;
 
-    let mut digest = [0u8; tpm2_protocol::constant::MAX_DIGEST_SIZE];
-    let digest_len = name_alg.digest_into(&[&public_bytes[..len]], &mut digest)?;
-
-    let mut final_buf = [0u8; tpm2_protocol::constant::MAX_DIGEST_SIZE + 2];
-    final_buf[..2].copy_from_slice(&alg_bytes);
-    final_buf[2..2 + digest_len].copy_from_slice(&digest[..digest_len]);
-
-    tpm2_protocol::data::Tpm2bName::try_from(&final_buf[..2 + digest_len])
+    let mut name = [0u8; tpm2_protocol::constant::MAX_DIGEST_SIZE + 2];
+    let (prefix, digest) = name.split_at_mut(alg_bytes.len());
+    prefix.copy_from_slice(&alg_bytes);
+    let digest_len = name_alg.digest_into(&[writer.as_bytes()], digest)?;
+    tpm2_protocol::data::Tpm2bName::try_from(&name[..alg_bytes.len() + digest_len])
         .map_err(TpmCryptoError::Unmarshal)
 }
