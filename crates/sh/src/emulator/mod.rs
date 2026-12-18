@@ -228,10 +228,22 @@ impl Emulator {
                 .sessions
                 .policy_pcr(&cmd.unmarshal().map_err(Self::parameter_error)?, &self.pcrs)
                 .map(TpmResponseValue::PolicyPcr),
+            TpmCc::PolicyCommandCode => self
+                .sessions
+                .policy_command_code(cmd.unmarshal().map_err(Self::parameter_error)?)
+                .map(TpmResponseValue::PolicyCommandCode),
             TpmCc::PolicyAuthValue => self
                 .sessions
                 .policy_auth_value(cmd.unmarshal().map_err(Self::parameter_error)?)
                 .map(TpmResponseValue::PolicyAuthValue),
+            TpmCc::PolicyRestart => self
+                .sessions
+                .policy_restart(cmd.unmarshal().map_err(Self::parameter_error)?)
+                .map(TpmResponseValue::PolicyRestart),
+            TpmCc::PolicyOr => self
+                .sessions
+                .policy_or(&cmd.unmarshal().map_err(Self::parameter_error)?)
+                .map(TpmResponseValue::PolicyOr),
             TpmCc::PolicyPassword => self
                 .sessions
                 .policy_password(cmd.unmarshal().map_err(Self::parameter_error)?)

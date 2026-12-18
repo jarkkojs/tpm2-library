@@ -15,9 +15,11 @@ use tpm2_protocol::{
         Tpm2bDigest, Tpm2bNonce, TpmAlgId, TpmCc, TpmHt, TpmRc, TpmRcBase, TpmRcIndex, TpmRh, TpmSe,
     },
     frame::{
-        TpmPolicyAuthValueCommand, TpmPolicyAuthValueResponse, TpmPolicyGetDigestCommand,
-        TpmPolicyGetDigestResponse, TpmPolicyPasswordCommand, TpmPolicyPasswordResponse,
-        TpmPolicyPcrCommand, TpmPolicyPcrResponse, TpmStartAuthSessionCommand,
+        TpmPolicyAuthValueCommand, TpmPolicyAuthValueResponse, TpmPolicyCommandCodeCommand,
+        TpmPolicyCommandCodeResponse, TpmPolicyGetDigestCommand, TpmPolicyGetDigestResponse,
+        TpmPolicyOrCommand, TpmPolicyOrResponse, TpmPolicyPasswordCommand,
+        TpmPolicyPasswordResponse, TpmPolicyPcrCommand, TpmPolicyPcrResponse,
+        TpmPolicyRestartCommand, TpmPolicyRestartResponse, TpmStartAuthSessionCommand,
         TpmStartAuthSessionResponse,
     },
 };
@@ -36,6 +38,7 @@ struct PolicySession {
     trial: bool,
     digest: Tpm2bDigest,
     pcr_counter: Option<u32>,
+    command: Option<TpmCc>,
 }
 
 impl PolicySession {
@@ -48,6 +51,7 @@ impl PolicySession {
             trial,
             digest,
             pcr_counter: None,
+            command: None,
         })
     }
 
@@ -272,5 +276,60 @@ impl SessionStore {
         self.session_mut(request.handles[0].value())?
             .set_auth(PolicyAuth::Hmac)?;
         Ok(TpmPolicyAuthValueResponse::default())
+    }
+
+    pub(super) fn policy_command_code(
+        &mut self,
+        request: TpmPolicyCommandCodeCommand,
+    ) -> Result<TpmPolicyCommandCodeResponse, TpmRc> {
+        let session = self.session_mut(request.handles[0].value())?;
+        if session.command.is_some_and(|code| code != request.code) {
+            return Err(Emulator::VALUE);
+        }
+        session.digest = session
+            .hash
+            .digest_tpm2b(&[
+                &session.digest,
+                &TpmCc::PolicyCommandCode.value().to_be_bytes(),
+                &request.code.value().to_be_bytes(),
+            ])
+            .map_err(|_| Emulator::FAILURE)?;
+        session.command = Some(request.code);
+        Ok(TpmPolicyCommandCodeResponse::default())
+    }
+
+    pub(super) fn policy_restart(
+        &mut self,
+        request: TpmPolicyRestartCommand,
+    ) -> Result<TpmPolicyRestartResponse, TpmRc> {
+        self.session_mut(request.handles[0].value())?.restart()?;
+        Ok(TpmPolicyRestartResponse::default())
+    }
+
+    pub(super) fn policy_or(
+        &mut self,
+        request: &TpmPolicyOrCommand,
+    ) -> Result<TpmPolicyOrResponse, TpmRc> {
+        let session = self.session_mut(request.handles[0].value())?;
+        let list = &request.p_hash_list;
+        let size = session.hash.size();
+        if list.len() < 2 || list.iter().any(|digest| digest.len() != size) {
+            return Err(Emulator::SIZE);
+        }
+        if !session.trial && !list.contains(&session.digest) {
+            return Err(Emulator::VALUE);
+        }
+        let code = TpmCc::PolicyOr.value().to_be_bytes();
+        let mut chunks: [&[u8]; 2 + 8] = [&[]; 2 + 8];
+        chunks[0] = &[0; Emulator::MAX_DIGEST_SIZE][..size];
+        chunks[1] = &code;
+        for (chunk, digest) in chunks[2..].iter_mut().zip(list.iter()) {
+            *chunk = digest.as_ref();
+        }
+        session.digest = session
+            .hash
+            .digest_tpm2b(&chunks[..2 + list.len()])
+            .map_err(|_| Emulator::FAILURE)?;
+        Ok(TpmPolicyOrResponse::default())
     }
 }

@@ -5,7 +5,7 @@ use super::{Emulator, PcrBank, PolicyAuth, Session, SessionKind};
 use openssl::memcmp;
 use tpm2_protocol::{
     constant::MAX_DIGEST_SIZE,
-    data::{Tpm2bAuth, TpmRc, TpmRcBase, TpmRcIndex, TpmaObject},
+    data::{Tpm2bAuth, TpmCc, TpmRc, TpmRcBase, TpmRcIndex, TpmaObject},
     frame::TpmReadPublicResponse,
 };
 use zeroize::Zeroizing;
@@ -51,6 +51,9 @@ impl AuthValue {
                 return Err(Emulator::indexed(TpmRcBase::Attributes, index));
             }
             policy.check_pcrs(pcrs)?;
+            if policy.command.is_some_and(|code| code != TpmCc::Unseal) {
+                return Err(Emulator::indexed(TpmRcBase::PolicyCc, index));
+            }
             if public.out_public.auth_policy != policy.digest {
                 return Err(Emulator::indexed(TpmRcBase::PolicyFail, index));
             }
