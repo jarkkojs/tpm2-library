@@ -413,10 +413,16 @@ impl<'a> VtpmCache<'a> {
         }
     }
 
+    /// Resolves a TPM Name, including persistent handles without a cache record.
+    #[must_use]
+    pub fn handle_by_name(&self, name: &Tpm2bName) -> Option<TpmHandle> {
+        self.handles.get(name).copied()
+    }
+
     /// Returns the cached object published under this TPM Name.
     #[must_use]
     pub fn find_by_name(&self, target_name: &Tpm2bName) -> Option<&VtpmKey> {
-        self.contexts.get(self.handles.get(target_name)?)
+        self.find_by_handle(self.handle_by_name(target_name)?)
     }
 
     /// Finds a VTPM key corresponding to a virtual handle.

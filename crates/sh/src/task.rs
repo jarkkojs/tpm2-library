@@ -360,22 +360,22 @@ impl TaskState<'_> {
         Ok(loaded_phandle)
     }
 
-    /// Loads an object by its TPM Name.
+    /// Resolves an object Name to its virtual or physical handle.
     ///
     /// Without a vTPM cache, the name is looked up from the persistent and
     /// transient handles of the TPM.
     ///
     /// # Errors
     ///
-    /// Returns an error if the name cannot be found or the context load fails.
-    pub fn load_key_by_name(
-        &mut self,
+    /// Returns an error if enumeration fails or the name cannot be found.
+    fn resolve_handle_by_name(
+        &self,
         device: &mut TpmDevice,
         name: &Tpm2bName,
     ) -> Result<TpmHandle> {
         if let Some(cache) = &self.cache {
-            if let Some(key) = cache.find_by_name(name) {
-                return self.load_key_by_handle(device, key.handle());
+            if let Some(handle) = cache.handle_by_name(name) {
+                return Ok(handle);
             }
         } else {
             for class in [TpmHt::Persistent, TpmHt::Transient] {
@@ -673,13 +673,9 @@ impl TaskState<'_> {
             log::warn!("PolicySecret uses handle hint {hint:08x} without an object Name");
             (hint, Auth::default())
         } else {
-            let handle = self.load_key_by_name(device, &name)?;
+            let vhandle = self.resolve_handle_by_name(device, &name)?;
+            let handle = self.load_key_by_handle(device, vhandle)?;
             self.names.insert(handle, name);
-            let vhandle = self
-                .cache
-                .as_ref()
-                .and_then(|cache| cache.find_by_name(&name))
-                .map_or(handle, tpm2_vtpm::VtpmKey::handle);
             (handle, self.auth_for(vhandle))
         };
 
