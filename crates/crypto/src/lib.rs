@@ -2,11 +2,16 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! TPM 2.0 cryptographic operations backed by OpenSSL.
+//! Compute TPM 2.0 Names, digests, HMACs, and derived keys with OpenSSL.
 //!
-//! [`TpmHash`] computes digests, HMACs, and derived keys. [`tpm_make_name`]
-//! computes an object's Name from its public area. [`TpmPublicTemplate`]
-//! describes the public parameters for creating or importing a key.
+//! [`TpmPublicTemplate`] describes the public area for creation or import.
+//! Use the resulting object's public area with [`tpm_make_name`] to identify
+//! the object independently of its handle.
+//!
+//! [`TpmHash::digest_into`] hashes slices in order. [`TpmHash::hmac_verify`]
+//! checks a tag over the same sequence of bytes. [`TpmHash::kdfa_into`] and
+//! [`TpmHash::kdfe_into`] take a bit count and return the number of bytes
+//! written. None of these operations opens a TPM.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]

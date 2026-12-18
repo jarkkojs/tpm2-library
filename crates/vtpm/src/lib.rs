@@ -2,11 +2,16 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! Saved TPM 2.0 object contexts indexed by Name and virtual handle.
+//! Keep TPM 2.0 object contexts across invocations of a program.
 //!
-//! [`VtpmCache`] keeps [`VtpmKey`] records in a directory between invocations.
-//! The caller saves and loads contexts on the TPM. Call [`VtpmCache::flush`]
-//! to check for write errors before dropping the cache.
+//! [`VtpmCache`] maps Names and virtual handles to [`VtpmKey`] records. The
+//! caller saves and reloads contexts on the TPM. Use [`VtpmCache::flush`]
+//! before publishing a handle so that write failures reach the caller.
+//!
+//! [`VtpmCache::new`] opens a cache without reconciling persistent objects.
+//! [`VtpmCache::from_snapshot`] removes missing or replaced objects and their
+//! descendants. Pass it only a complete snapshot of the TPM's persistent
+//! handles and Names. This cache does not emulate a TPM.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]

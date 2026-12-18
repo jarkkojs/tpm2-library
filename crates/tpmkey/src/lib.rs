@@ -2,11 +2,17 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! ASN.1 [TPMKey] files in PEM and DER formats.
+//! Read and write ASN.1 [TPMKey] files without opening a TPM.
 //!
-//! [`TpmKeyFile`] stores a key's public and private areas, parent handle,
-//! and optional policy commands. Use [`TpmKeyFile::from_pem`] or
-//! [`TpmKeyFile::from_der`] to read a file without loading the object on a TPM.
+//! [`TpmKeyFile::from_pem`] reads a `TSS2 PRIVATE KEY` block. Use
+//! [`TpmKeyFile::from_der`] for binary input. [`TpmKeyFile::kind`] identifies
+//! the object type. [`TpmKeyFile::public`] and [`TpmKeyFile::private`] borrow
+//! the encoded TPM values, including their two-byte lengths.
+//!
+//! Construct a file from typed areas with [`TpmKeyFile::from_parts`]. Attach
+//! the main policy with [`TpmKeyFile::with_owned_policy`] and alternatives
+//! with [`TpmKeyFile::with_auth_policy`]. Preserve branch order when encoding
+//! the digest list for `TPM2_PolicyOR`.
 //!
 //! # Policy command bodies
 //!

@@ -2,13 +2,18 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! TPM 2.0 policy expressions and their compiled commands and digests.
+//! Compile TPM 2.0 authorization policies on the host.
 //!
-//! Supply object Names and PCR values in a [`TpmPolicyContext`]. Parse an
-//! expression with [`TpmPolicyExpression::parse`], then call
-//! [`TpmPolicyExpression::compile`] to compute a [`TpmCompiledPolicy`]
-//! without opening a device. Use [`TpmPolicyExpression::from_commands`]
-//! to reconstruct an expression from a sequence of policy commands.
+//! Supply object Names and PCR values through [`TpmPolicyContext::builder`].
+//! For explicit PCR digests use [`TpmPolicyContext::offline`]. Parse the
+//! expression with [`TpmPolicyExpression::parse`], then pass the policy
+//! session hash to [`TpmPolicyExpression::compile`]. The session hash can
+//! differ from the hash used by the selected PCR bank.
+//!
+//! [`TpmCompiledPolicy::into_parts`] returns commands for replay and a digest
+//! for the object's public area. [`TpmPolicyExpression::from_commands`]
+//! reconstructs an expression from a supported sequence. Neither operation
+//! starts a TPM session.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]

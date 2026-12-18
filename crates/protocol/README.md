@@ -1,42 +1,66 @@
 # tpm2-protocol
 
-`tpm2-protocol` encodes and decodes TPM 2.0 commands and responses. It uses
-`core`, fixed-capacity values, and buffers supplied by the caller. The crate
-has no external dependencies.
+Read and write TPM 2.0 messages in memory. The crate uses `core` and has no
+external dependencies. It needs neither a heap allocator nor a TPM device.
 
-## Inspect an exchange
+## Inspect a command and its reply
 
-`TpmCommand::cast` borrows a complete command frame. Keep the command code
-when reading the reply: it determines the layout of the response body.
+A TPM response carries a return code, but no command code. Keep the command
+code from the request to interpret the response parameters.
 
 ```rust
 use tpm2_protocol::frame::{TpmCommand, TpmResponse};
 use tpm2_protocol::TpmResult;
 
-fn check_exchange(request: &[u8], reply: &[u8]) -> TpmResult<()> {
-    let command = TpmCommand::cast(request)?;
+fn main() -> TpmResult<()> {
+    let request = [0x80, 1, 0, 0, 0, 11, 0, 0, 1, 0x43, 0];
+    let reply = [0x80, 1, 0, 0, 0, 10, 0, 0, 0, 0];
+
+    let command = TpmCommand::cast(&request)?;
     command.validate()?;
-    TpmResponse::cast(reply)?.validate(command.cc()?)
+    let response = TpmResponse::cast(&reply)?;
+    response.validate(command.cc()?)?;
+    println!("{}", response.rc()?);
+    Ok(())
 }
 ```
 
-`validate` checks the wire structure. Read `TpmResponse::rc` for the outcome
-of the command. The session layer authenticates the response.
+The request encodes `TPM2_SelfTest` with `fullTest` clear. The program prints
+`TPM_RC_SUCCESS`. A well-formed error reply can also pass `validate`. Read
+`rc()` to determine whether the command succeeded. Neither operation checks
+a session HMAC.
 
-## Buffer ownership
+## Read a stream of frames
 
-Use `cast_prefix` to consume one frame from a buffer containing several.
-The returned view borrows the frame bytes. Use `unmarshal` to keep an owned
-value after reusing the input buffer.
+`cast` expects exactly one frame. It checks the envelope and borrows the
+input without copying the payload. `validate` also checks the body.
 
-`TpmSized::len` gives the encoded length in bytes, including length and count
-fields. `TpmSized::SIZE` gives the upper bound. To encode a value, construct a
-`TpmWriter` over a mutable slice, call `marshal`, and read `writer.as_bytes()`
-for the portion written.
+For several frames in one slice, call `cast_prefix` and pass the returned
+tail to the next call. It does not read more bytes from a device. For a
+blocking stream, [tpm2-device] provides `read_frame` and `write_frame`.
+
+Keep the input intact while using a borrowed view. To reuse its storage,
+first unmarshal the fields you need into owned values. Decoding errors
+return `TpmError`.
+
+## Encode a value
+
+`TpmSized::SIZE` gives an upper bound. `TpmSized::len` gives the encoded
+length of a particular value, including length and count fields. Construct a
+`TpmWriter` over a mutable slice, call `TpmMarshal::marshal`, and send only
+`writer.as_bytes()`. The unused part of the slice is not part of the message.
 
 ## Tests
 
-Run `cargo test -p tpm2-protocol` at the workspace root. To build the wire
-tests directly with `rustc`, run `make test` in `crates/protocol`.
+Run `cargo test -p tpm2-protocol` from the workspace root. To build the wire
+tests with `rustc` and GNU Make alone, run `make test` in `crates/protocol`.
 
-[API documentation](https://docs.rs/tpm2-protocol) · `MIT OR Apache-2.0`
+## See also
+
+[API reference](https://docs.rs/tpm2-protocol), [tpm2-device]
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-Apache-2.0)
+
+[tpm2-device]: ../device/README.md

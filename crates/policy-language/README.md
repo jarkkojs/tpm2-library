@@ -1,59 +1,84 @@
 # tpm2-policy-language
 
-`tpm2-policy-language` compiles a TPM 2.0 authorization policy into a sequence
-of commands and a digest. Compilation runs on the host. The caller supplies
-object Names and platform configuration register (PCR) values.
+Compile a TPM 2.0 authorization policy without opening a device. The result
+contains a digest for the object's public area and commands for a policy
+session. Compilation does not authorize an operation on the TPM.
 
-## Compile a policy
+## Require a particular command
 
-This example restricts a sealed object to `TPM2_Unseal`. The context can be
-empty because the expression refers only to a command code.
+This example restricts a policy session to `TPM2_Unseal`. It needs no object
+Names or register values, so the context can be empty. Add both
+`tpm2-policy-language` and [tpm2-protocol] to the application's dependencies.
 
 ```rust
 use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
 use tpm2_protocol::data::TpmAlgId;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let ctx = TpmPolicyContext::default();
-    let expr = TpmPolicyExpression::parse("cc(unseal)", &ctx)?;
-    let policy = expr.compile(TpmAlgId::Sha256, &ctx)?;
+    let context = TpmPolicyContext::default();
+    let expr = TpmPolicyExpression::parse("cc(unseal)", &context)?;
+    let policy = expr.compile(TpmAlgId::Sha256, &context)?;
     let (commands, digest) = policy.into_parts();
-    assert_eq!(commands.len(), 1);
-    assert_eq!(digest.as_ref().len(), 32);
+    println!("{} command, {} bytes", commands.len(), digest.as_ref().len());
     Ok(())
 }
 ```
 
-Store the digest in the object's public area at creation. To authorize a later
-operation, execute the corresponding commands in a TPM policy session.
+The program prints `1 command, 32 bytes`. Store the digest in `authPolicy`
+at object creation. To use the policy, supply the live policy session handle
+and run the commands before the operation they authorize.
 
 ## Expressions
 
 | Expression                | Requirement                                    |
 | ------------------------- | ---------------------------------------------- |
-| `pcr(sha256:7,11)`        | PCRs 7 and 11 match the values in the context. |
-| `pcr(sha256:7+sha384:11)` | One assertion covers both banks.               |
-| `cc(unseal)`              | The authorized command is `TPM2_Unseal`.       |
-| `secret(80000000)`        | The caller authorizes the named object.        |
-| `authvalue()`             | The caller proves knowledge of the auth value. |
+| `cc(unseal)`              | Authorize only `TPM2_Unseal`.                  |
+| `pcr(sha256:7,11)`        | Match both PCRs in the SHA-256 bank.           |
+| `pcr(sha256:7+sha384:11)` | Match one PCR in each of two banks.            |
+| `secret(80000000)`        | Authorize the object identified by its Name.   |
+| `authvalue()`             | Prove knowledge of the authorization value.    |
 
-Write command names in lowercase and omit underscores, as in `cc(pcrread)`.
-`secret` uses the object's Name at compilation and its authorization at
-execution. `authvalue()` adds the `PolicyAuthValue` command code to the digest.
+Spell command names in lowercase without underscores, as in `cc(pcrread)`.
+For `secret`, supply the object's Name through `with_name` before compiling.
+The authorization itself is needed when running the policy.
 
-Use `and` for consecutive assertions and `or` for two to eight PCR branches.
-Place common requirements after the alternatives:
+## Allow either of two boot states
+
+Use `and` for consecutive assertions. Use `or` for two to eight PCR
+alternatives. Put common command and authorization requirements after the
+alternatives:
 
 ```text
 (pcr(sha256:7) or pcr(sha256:11)) and cc(unseal)
 ```
 
-## PCR values
+The compiler emits a `PolicyPCR` and a `PolicyOR` for each alternative,
+then one `PolicyCommandCode`. Replay one matching branch, including its
+`PolicyOR`, followed by the common suffix. Do not execute both branches in
+sequence. The order of the digests in `PolicyOR` affects the result.
 
-Populate `TpmPolicyContext::builder()` with equally sized banks. For offline
-compilation, use `TpmPolicyContext::offline(24)` for a target with 24 PCRs per
-bank and supply a hexadecimal digest in `pcr(sha256:7,11:DIGEST)`. Compute it
-by hashing the concatenated binary PCR values in selection order with the
-policy session's hash algorithm. The bank name selects the source registers.
+## Supply PCR values
 
-[API documentation](https://docs.rs/tpm2-policy-language) · `MIT OR Apache-2.0`
+Use `TpmPolicyContext::builder().with_pcr_bank(...)` to supply platform
+configuration register (PCR) values. Each bank must have the same number of
+registers. A missing value can cause `TpmPolicyError::MissingPcrDigest`.
+
+For an offline target with 24 PCRs per bank, use `TpmPolicyContext::offline(24)`
+and write `pcr(sha256:7,11:DIGEST)`. Replace `DIGEST` with the hexadecimal
+hash of the binary values of PCR 7 followed by PCR 11. The bank determines
+which registers to read. The session hash passed to `compile` determines
+how to hash them. For SHA-384, supply 96 hexadecimal digits even when the
+registers come from the SHA-256 bank.
+
+## See also
+
+[API reference](https://docs.rs/tpm2-policy-language), [tpm2-protocol],
+[tpm2-tpmkey], [shell policy examples]
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-Apache-2.0)
+
+[shell policy examples]: ../sh/README.md#policies
+[tpm2-protocol]: ../protocol/README.md
+[tpm2-tpmkey]: ../tpmkey/README.md

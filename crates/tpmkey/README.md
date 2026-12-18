@@ -1,51 +1,70 @@
 # tpm2-tpmkey
 
-`tpm2-tpmkey` reads and writes ASN.1 [TPMKey][format] files in PEM and DER
-format. A file carries an object's public and private areas, a parent handle,
-and optional authorization policies.
+Read and write [TPMKey] files in PEM or DER format. A file describes a TPM
+object, its parent, and any policy commands needed to use it. Reading the
+file does not load the object or reveal the sealed data.
 
-## Convert PEM to DER
+## Inspect a PEM file
+
+Pass the path to a PEM file produced by `tpm2sh seal` or `tpm2sh create`.
+The program prints the object type, parent handle, and number of commands
+in the main policy. It does not open a TPM.
 
 ```rust
 use tpm2_tpmkey::TpmKeyFile;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = std::fs::read("key.pem")?;
+    let path = std::env::args_os().nth(1).ok_or("missing key file")?;
+    let bytes = std::fs::read(path)?;
     let key = TpmKeyFile::from_pem(&bytes)?;
-    std::fs::write("key.der", key.to_der()?)?;
+    println!("type: {:?}", key.kind());
+    println!("parent: {:08x}", key.parent());
+    println!("policy commands: {}", key.policy().len());
     Ok(())
 }
 ```
 
-Use `from_der` and `to_pem` for the reverse conversion. Both conversions run
-on the host. The `public` and `private` accessors borrow the encoded TPM
-values, including their two-byte length fields.
+The PEM label is `TSS2 PRIVATE KEY`. For a binary file use `from_der`.
+`to_der` and `to_pem` change the encoding, not the parent or authorization.
+The `public` and `private` accessors borrow the encoded TPM values, including
+their two-byte length fields.
 
-## Object types
+## Load an object
 
-| Type           | Operation on the TPM                                     |
-| -------------- | -------------------------------------------------------- |
-| Loadable key   | Load the private and public areas under the parent.      |
-| Importable key | Import the duplicate with its encrypted seed, then load. |
-| Sealed data    | Load the object and authorize `TPM2_Unseal`.             |
+| `TpmKeyType` | Operation on the TPM                                      |
+| ------------ | --------------------------------------------------------- |
+| `Loadable`   | Load the private and public areas under the parent.       |
+| `Importable` | Import the duplicate with its encrypted seed, then load.  |
+| `SealedData` | Import if needed, load the object, then authorize Unseal. |
 
-Use `TpmKeyFile::from_parts` to build a file from typed public and private
-areas. Supply the encrypted seed for an importable key or importable sealed
-object only. Construction returns an error if a field cannot be marshaled or
-if the algorithm or seed does not match the key type. The older `new` builder
-reports field errors at `to_der` or `to_pem` instead.
+Use `TpmKeyFile::from_parts` to construct a file from typed public and
+private areas. Supply an encrypted seed for importable objects only. The
+constructor checks the algorithm, seed, and encoding. With the `new` builder,
+check the result of `to_der` or `to_pem` for deferred field errors.
 
-Use `with_owned_policy` to move a command vector into the file. `with_policy`
-copies the commands and their bodies from a borrowed slice.
+## Preserve a policy
 
-## Policy commands
+`policy()` returns the main sequence. `auth_policy()` returns the optional
+alternatives in `authPolicy`. A `PolicyOR` digest list refers to these
+branches by position. Preserve their order when rewriting the file.
 
-Each policy command consists of a command code and a TPMKey policy body.
-The caller supplies the session handles and authorization area when building
-a command frame. The main `policy` sequence can refer to alternatives stored
-in `authPolicy`. Preserve branch order when encoding a `PolicyOR` list: each
-digest corresponds to the entry at the same position.
+A policy command stores the command code separately from the body. The body
+is not a command frame. Supply the session handle and authorization area
+when replaying it. `PolicyAuthorize` and `PolicySecret` use field layouts
+specific to TPMKey. See the [API reference] before constructing either body.
 
-[API documentation](https://docs.rs/tpm2-tpmkey) · `MIT OR Apache-2.0`
+`with_owned_policy` takes ownership of a command vector. Use `with_policy`
+to keep the original vector and copy the commands into the file.
 
-[format]: https://www.hansenpartnership.com/draft-bottomley-tpm2-keys.html
+## See also
+
+[API reference], [TPMKey], [tpm2-policy-language], [tpm2sh]
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-Apache-2.0)
+
+[API reference]: https://docs.rs/tpm2-tpmkey
+[TPMKey]: https://www.hansenpartnership.com/draft-bottomley-tpm2-keys.html
+[tpm2-policy-language]: ../policy-language/README.md
+[tpm2sh]: ../sh/README.md#seal-and-unseal-data

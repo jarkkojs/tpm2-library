@@ -2,20 +2,20 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! TPM 2.0 commands, responses, and wire types.
+//! Encode and decode TPM 2.0 messages in caller-supplied storage.
 //!
-//! [`frame::TpmCommand`] and [`frame::TpmResponse`] borrow caller-owned
-//! bytes. A wire view reads big-endian scalar fields by value without copying
-//! the payload. Use [`TpmUnmarshal`] to decode an owned value and [`TpmMarshal`]
-//! to encode one into a caller-supplied buffer with [`TpmWriter`].
+//! [`frame::TpmCommand::cast`] and [`frame::TpmResponse::cast`] borrow a
+//! complete frame. Use [`frame::TpmCommand::cast_prefix`] to separate the
+//! first command from the rest of a buffer. Keep the command code: a reply
+//! does not include it, and [`frame::TpmResponse::validate`] needs it to
+//! check the body. Read [`frame::TpmResponse::rc`] for the TPM's result.
 //!
-//! # Wire format constraints
+//! [`TpmUnmarshal`] decodes an owned value. To encode a value, allocate up to
+//! [`TpmSized::SIZE`] bytes, wrap the slice in a [`TpmWriter`], and call
+//! [`TpmMarshal::marshal`]. Only [`TpmWriter::as_bytes`] contains the message.
 //!
-//! Borrowed fields must lie within the input slice. Invalid lengths, tags,
-//! selectors, and unexpected trailing bytes must return a [`TpmError`] rather
-//! than cause a panic. The crate uses `core` without `alloc` or external
-//! dependencies. The wire tests must also build with `rustc` and GNU Make
-//! alone, without Cargo or development dependencies.
+//! Malformed input returns [`TpmError`]. The crate uses `core` without `alloc`
+//! or external dependencies. The wire tests also build with `rustc` and GNU Make.
 
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]

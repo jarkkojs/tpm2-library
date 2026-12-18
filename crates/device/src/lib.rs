@@ -2,14 +2,19 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! TPM 2.0 command transport and authorization.
+//! Send and receive TPM 2.0 commands over a [`TpmTransport`].
 //!
-//! [`TpmDevice`] sends commands over a [`TpmTransport`]. The response borrows
-//! the device's buffer. Unmarshal its body to keep it across commands.
-//! [`TpmResponder`] uses the same transport to receive commands and send replies.
+//! On Linux, open `/dev/tpmrm0` with `TpmPosixDevice`. On Windows, open a
+//! TPM Base Services context with `TpmTbsDevice`. Pass either transport to
+//! [`TpmDevice::new`]. [`TpmDevice::transmit`] borrows its reply from the
+//! device. Unmarshal the body before sending another command to retain it.
 //!
-//! Use [`TpmPassword`], [`TpmPolicySession`], or [`TpmHmacSession`] to authorize
-//! commands. Release a session with [`TpmSession::flush`].
+//! Use [`TpmPassword`], [`TpmPolicySession`], or [`TpmHmacSession`] for
+//! authorization. Release a session with [`TpmSession::flush`].
+//!
+//! On the server side, [`TpmResponder`] receives commands and sends responses.
+//! [`TpmStreamTransport`] frames a blocking byte stream in either direction.
+//! The `tpm2-service` crate provides the command and host lifecycle interfaces.
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
 
@@ -754,15 +759,12 @@ impl TpmDevice {
     }
 }
 
-/// The responder end of a [`TpmTransport`], for serving TPM commands.
+/// Receive TPM commands and send replies over a [`TpmTransport`].
 ///
-/// Where a [`TpmDevice`] sends commands and receives responses, a `TpmResponder`
-/// receives commands and sends responses. Both ends share the same transport
-/// and frame codec; only the direction of use differs, which makes this crate
-/// usable for the TPM side of an exchange, such as an emulator.
-///
-/// Command decoding and response marshaling are left to the caller (for example
-/// via `tpm2_protocol`), keeping this type focused on transport and framing.
+/// Unlike [`TpmDevice`], the responder reads a command first. It handles
+/// framing, not execution. A command service can pass the bytes borrowed
+/// from [`Self::recv_command`] to its handler and return a complete frame
+/// with [`Self::send_response`].
 pub struct TpmResponder {
     transport: Box<dyn TpmTransport>,
     command: Zeroizing<Vec<u8>>,
@@ -811,14 +813,14 @@ impl TpmResponder {
 
     /// Serves commands until the peer disconnects.
     ///
-    /// Each received command frame is passed to `handler`, whose returned bytes
-    /// are written back as the response frame. Returns `Ok(())` once the peer
-    /// closes the transport.
+    /// `handler` must return a complete response for every command, including
+    /// TPM errors. If the handler can fail without a reply, use
+    /// [`Self::recv_command`] and [`Self::send_response`] separately.
     ///
     /// # Errors
     ///
-    /// Propagates errors from receiving, handling, or replying to a command,
-    /// except for a disconnect while waiting for the next command.
+    /// Propagates transport errors except [`std::io::ErrorKind::UnexpectedEof`]
+    /// while receiving a command, which ends the loop with `Ok(())`.
     pub fn serve<H>(&mut self, mut handler: H) -> Result<(), TpmDeviceError>
     where
         H: FnMut(&[u8]) -> Vec<u8>,
