@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{Emulator, ObjectStore, Session};
+use openssl::{cipher::Cipher, cipher_ctx::CipherCtx, symm::Mode};
 use tpm2_crypto::{TpmCryptoError, TpmHash};
 use tpm2_protocol::{
     constant::{MAX_DIGEST_SIZE, MAX_HANDLES},
@@ -22,8 +23,14 @@ pub(super) struct Protection {
 impl Protection {
     pub(super) fn new(session: &Session, auth: &TpmsAuthCommand, auth_value: &[u8]) -> Self {
         let mut value = Zeroizing::new([0; 2 * MAX_DIGEST_SIZE]);
-        let len = auth_value.len();
-        value[..len].copy_from_slice(auth_value);
+        let key = session
+            .key
+            .as_ref()
+            .map_or(&[][..], |key| &key[..session.hash().size()]);
+        let split = key.len();
+        let len = split + auth_value.len();
+        value[..split].copy_from_slice(key);
+        value[split..len].copy_from_slice(auth_value);
         Self {
             hash: session.hash(),
             value,
@@ -80,6 +87,57 @@ impl Protection {
             })
     }
 
+    fn crypt(&self, parameters: &mut [u8], mode: Mode, nonce: &Tpm2bNonce) -> Result<(), TpmRc> {
+        let (len, rest) = parameters
+            .split_first_chunk_mut::<2>()
+            .ok_or(Emulator::SIZE)?;
+        let data = rest
+            .get_mut(..usize::from(u16::from_be_bytes(*len)))
+            .ok_or(Emulator::SIZE)?;
+        let (newer, older) = match mode {
+            Mode::Decrypt => (&self.caller, nonce),
+            Mode::Encrypt => (nonce, &self.caller),
+        };
+        let mut material = Zeroizing::new([0; 32]);
+        self.hash
+            .kdfa_into(self.key(), b"CFB", newer, older, 256, material.as_mut())
+            .map_err(|_| Emulator::FAILURE)?;
+        let (key, iv) = material.split_at(16);
+        let mut ctx = CipherCtx::new().map_err(|_| Emulator::FAILURE)?;
+        let cipher = Some(Cipher::aes_128_cfb128());
+        match mode {
+            Mode::Decrypt => ctx.decrypt_init(cipher, Some(key), Some(iv)),
+            Mode::Encrypt => ctx.encrypt_init(cipher, Some(key), Some(iv)),
+        }
+        .map_err(|_| Emulator::FAILURE)?;
+        let len = ctx
+            .cipher_update_inplace(data, data.len())
+            .map_err(|_| Emulator::FAILURE)?;
+        if len != data.len() || ctx.cipher_final(&mut []).map_err(|_| Emulator::FAILURE)? != 0 {
+            return Err(Emulator::FAILURE);
+        }
+        Ok(())
+    }
+
+    pub(super) fn command<'a>(
+        &self,
+        cmd: &'a TpmCommand,
+        buf: &'a mut Zeroizing<Vec<u8>>,
+    ) -> Result<&'a TpmCommand, TpmRc> {
+        if !self.attributes.contains(TpmaSession::DECRYPT) {
+            return Ok(cmd);
+        }
+        buf.clear();
+        buf.extend_from_slice(cmd.as_bytes());
+        let cmd = TpmCommand::cast_mut(buf).map_err(Emulator::parameter_error)?;
+        self.crypt(
+            cmd.parameters_mut().map_err(Emulator::parameter_error)?,
+            Mode::Decrypt,
+            &self.tpm,
+        )?;
+        Ok(cmd)
+    }
+
     pub(super) fn finish(
         &self,
         cc: TpmCc,
@@ -92,6 +150,9 @@ impl Protection {
         let len = parameters.len();
         let start = frame.len() - auth.len() - len;
         let (parameters, auth) = frame[start..].split_at_mut(len);
+        if self.attributes.contains(TpmaSession::ENCRYPT) {
+            self.crypt(parameters, Mode::Encrypt, &response.nonce)?;
+        }
         let rp = self
             .hash
             .digest_tpm2b(&[&0_u32.to_be_bytes(), &cc.value().to_be_bytes(), parameters])

@@ -3,6 +3,7 @@
 
 mod context;
 mod persistence;
+mod salt;
 mod sealed;
 mod wrapping;
 

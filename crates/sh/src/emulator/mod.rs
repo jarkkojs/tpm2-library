@@ -127,6 +127,7 @@ impl Emulator {
             return Err(TpmRc::Fmt0(TpmRcBase::Initialize));
         }
         let auth = Authorization::check(self, cmd, cc)?;
+        let cmd = auth.command(cmd, buf)?;
         let response = self.run_command(cmd, cc, locality)?;
         buf.as_mut_slice().zeroize();
         buf.resize(TPM_MAX_COMMAND_SIZE, 0);
@@ -222,7 +223,10 @@ impl Emulator {
                 .map(TpmResponseValue::PcrReset),
             TpmCc::StartAuthSession => self
                 .sessions
-                .start(&cmd.unmarshal().map_err(Self::parameter_error)?)
+                .start(
+                    &cmd.unmarshal().map_err(Self::parameter_error)?,
+                    &self.objects,
+                )
                 .map(TpmResponseValue::StartAuthSession),
             TpmCc::PolicyPcr => self
                 .sessions

@@ -10,11 +10,12 @@ use tpm2_protocol::{
     },
     frame::{TpmAuthResponses, TpmCommand, TpmUnsealCommand},
 };
+use zeroize::Zeroizing;
 
 #[derive(Default)]
 pub(in crate::emulator) struct Authorization {
     pub(in crate::emulator) responses: TpmAuthResponses,
-    slots: [Option<usize>; 1],
+    slots: [Option<usize>; 2],
     protection: Option<Protection>,
 }
 
@@ -45,16 +46,23 @@ impl Authorization {
                 Ok(result)
             };
         }
-        if !required {
+        if !required && cc != TpmCc::GetRandom {
             return Err(Self::CONTEXT);
         }
         let size = TpmRc::Fmt0(TpmRcBase::AuthSize);
         let area = cmd.auth_area().map_err(|_| size)?;
         let (first, rest) = TpmsAuthCommand::unmarshal(area).map_err(|_| size)?;
+        result.add(emulator, cmd, cc, &first, 1)?;
         if !rest.is_empty() {
-            return Err(Self::CONTEXT);
+            if cc != TpmCc::Unseal || result.protection.is_some() {
+                return Err(Self::CONTEXT);
+            }
+            let (second, tail) = TpmsAuthCommand::unmarshal(rest).map_err(|_| size)?;
+            if !tail.is_empty() {
+                return Err(Self::CONTEXT);
+            }
+            result.add(emulator, cmd, cc, &second, 2)?;
         }
-        result.add(emulator, cmd, cc, &first)?;
         Ok(result)
     }
 
@@ -64,8 +72,9 @@ impl Authorization {
         cmd: &TpmCommand,
         cc: TpmCc,
         auth: &TpmsAuthCommand,
+        number: u8,
     ) -> Result<(), TpmRc> {
-        let index = TpmRcIndex::Session(1);
+        let index = TpmRcIndex::Session(number);
         let handle = auth.session_handle.value();
         let slot = if handle == TpmRh::Pw.value() {
             None
@@ -79,8 +88,12 @@ impl Authorization {
         };
         let session = slot.and_then(|i| emulator.sessions.loaded[i].as_ref());
         let attrs = auth.session_attributes;
+        let auxiliary = number == 2 || cc == TpmCc::GetRandom;
+        if auxiliary && !attrs.contains(TpmaSession::ENCRYPT) {
+            return Err(Self::CONTEXT);
+        }
         let failure = Emulator::indexed(TpmRcBase::BadAuth, index);
-        let proof = if cc == TpmCc::Unseal {
+        let proof = if cc == TpmCc::Unseal && !auxiliary {
             let request = cmd
                 .unmarshal::<TpmUnsealCommand>()
                 .map_err(Emulator::parameter_error)?;
@@ -88,8 +101,8 @@ impl Authorization {
             value.authorize(public, &emulator.pcrs, session, &auth.hmac)?
         } else {
             match session.map(|s| &s.kind) {
-                None if auth.hmac.is_empty() => Proof::Plain,
-                None => return Err(failure),
+                None if !auxiliary && auth.hmac.is_empty() => Proof::Plain,
+                None if !auxiliary => return Err(failure),
                 Some(SessionKind::Hmac(_)) => Proof::Mac {
                     auth_value: &[],
                     failure,
@@ -97,7 +110,17 @@ impl Authorization {
                 _ => return Err(Self::CONTEXT),
             }
         };
-        let allowed = TpmaSession::CONTINUE_SESSION;
+        let mut allowed = TpmaSession::CONTINUE_SESSION;
+        if session.is_some_and(|s| s.aes) && matches!(proof, Proof::Mac { .. }) {
+            allowed |= match cc {
+                TpmCc::Create | TpmCc::CreatePrimary | TpmCc::Load => {
+                    TpmaSession::DECRYPT | TpmaSession::ENCRYPT
+                }
+                TpmCc::PcrEvent => TpmaSession::DECRYPT,
+                TpmCc::GetRandom | TpmCc::Unseal => TpmaSession::ENCRYPT,
+                _ => TpmaSession::empty(),
+            };
+        }
         if !allowed.contains(attrs) {
             return Err(Emulator::indexed(TpmRcBase::Attributes, index));
         }
@@ -123,10 +146,21 @@ impl Authorization {
         } else {
             response.session_attributes = TpmaSession::CONTINUE_SESSION;
         }
-        self.slots[0] = slot;
+        self.slots[usize::from(number - 1)] = slot;
         self.responses
             .try_push(response)
             .map_err(|_| Emulator::FAILURE)
+    }
+
+    pub(in crate::emulator) fn command<'a>(
+        &self,
+        cmd: &'a TpmCommand,
+        buf: &'a mut Zeroizing<Vec<u8>>,
+    ) -> Result<&'a TpmCommand, TpmRc> {
+        match &self.protection {
+            Some(protection) => protection.command(cmd, buf),
+            None => Ok(cmd),
+        }
     }
 
     pub(in crate::emulator) fn finish(

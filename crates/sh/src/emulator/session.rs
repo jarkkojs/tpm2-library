@@ -6,7 +6,7 @@ mod protection;
 mod unseal;
 
 use super::{Emulator, ObjectStore, PcrBank};
-use crate::io::write_object;
+use crate::{command::default_symmetric, io::write_object};
 pub(super) use authorization::Authorization;
 use openssl::rand::rand_bytes;
 use tpm2_crypto::TpmHash;
@@ -24,6 +24,7 @@ use tpm2_protocol::{
     },
 };
 pub(super) use unseal::AuthValue;
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
 enum PolicyAuth {
@@ -88,9 +89,42 @@ enum SessionKind {
 struct Session {
     kind: SessionKind,
     nonce_tpm: Tpm2bNonce,
+    key: Option<Zeroizing<[u8; Emulator::MAX_DIGEST_SIZE]>>,
+    aes: bool,
 }
 
 impl Session {
+    fn derive_key(
+        objects: &ObjectStore,
+        request: &TpmStartAuthSessionCommand,
+        hash: TpmHash,
+        nonce: &Tpm2bNonce,
+    ) -> Result<Option<Zeroizing<[u8; Emulator::MAX_DIGEST_SIZE]>>, TpmRc> {
+        let handle = request.handles[0];
+        if handle.value() == TpmRh::Null.value() {
+            if !request.encrypted_salt.is_empty() {
+                return Err(Emulator::indexed(
+                    TpmRcBase::Value,
+                    TpmRcIndex::Parameter(2),
+                ));
+            }
+            return Ok(None);
+        }
+        let mut salt = Zeroizing::new([0; Emulator::MAX_DIGEST_SIZE]);
+        let len = objects.salt(handle, &request.encrypted_salt, salt.as_mut())?;
+        let mut key = Zeroizing::new([0; Emulator::MAX_DIGEST_SIZE]);
+        hash.kdfa_into(
+            &salt[..len],
+            b"ATH",
+            nonce,
+            &request.nonce_caller,
+            hash.size() * 8,
+            key.as_mut(),
+        )
+        .map_err(|_| Emulator::FAILURE)?;
+        Ok(Some(key))
+    }
+
     fn hash(&self) -> TpmHash {
         match &self.kind {
             SessionKind::Hmac(hash) => *hash,
@@ -163,16 +197,8 @@ impl SessionStore {
     pub(super) fn start(
         &mut self,
         request: &TpmStartAuthSessionCommand,
+        objects: &ObjectStore,
     ) -> Result<TpmStartAuthSessionResponse, TpmRc> {
-        if request.handles[0].value() != TpmRh::Null.value() {
-            return Err(Self::HANDLE);
-        }
-        if !request.encrypted_salt.is_empty() {
-            return Err(Emulator::indexed(
-                TpmRcBase::Value,
-                TpmRcIndex::Parameter(2),
-            ));
-        }
         if request.handles[1].value() != TpmRh::Null.value() {
             return Err(Emulator::indexed(TpmRcBase::Handle, TpmRcIndex::Handle(2)));
         }
@@ -181,7 +207,8 @@ impl SessionStore {
         if !(16..=hash.size()).contains(&nonce_len) {
             return Err(Emulator::SIZE);
         }
-        if request.symmetric.algorithm != TpmAlgId::Null {
+        let aes = request.symmetric == default_symmetric();
+        if !aes && request.symmetric.algorithm != TpmAlgId::Null {
             return Err(Emulator::indexed(
                 TpmRcBase::Symmetric,
                 TpmRcIndex::Parameter(4),
@@ -205,7 +232,13 @@ impl SessionStore {
             }
         };
         let nonce_tpm = Session::nonce(nonce_len)?;
-        let session = Session { kind, nonce_tpm };
+        let key = Session::derive_key(objects, request, hash, &nonce_tpm)?;
+        let session = Session {
+            kind,
+            nonce_tpm,
+            key,
+            aes,
+        };
         let handle = session.handle(slot);
         *entry = Some(session);
         Ok(TpmStartAuthSessionResponse {

@@ -69,6 +69,10 @@ impl AuthValue {
             }
         };
         match required {
+            PolicyAuth::None if session.is_some_and(|s| s.key.is_some()) => Ok(Proof::Mac {
+                auth_value: &[],
+                failure,
+            }),
             PolicyAuth::None if !hmac.is_empty() => {
                 Err(Emulator::indexed(TpmRcBase::BadAuth, index))
             }
