@@ -3,11 +3,16 @@
 
 use crate::{
     cli::Task,
-    command::{ek::EndorsementKey, sign::Scheme, wrap::OuterWrap},
-    io::{read_public_file, write_binary, write_object},
-    task::TaskContext,
+    command::{
+        CreatePrimary, common::default_symmetric, ek::EndorsementKey, load::replay_policy,
+        sign::Scheme, wrap::OuterWrap,
+    },
+    error::device_err,
+    handle::ObjectHandle,
+    io::{read_binary, read_public_file, write_binary, write_object, write_secret},
+    task::{Auth, TaskContext},
 };
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use argh::FromArgs;
 use openssl::{
     bn::BigNum,
@@ -22,12 +27,15 @@ use std::{
     path::{Path, PathBuf},
 };
 use tpm2_crypto::{TpmEccExternalKey, TpmHash, TpmRsaExternalKey, tpm_make_name};
+use tpm2_device::{TpmHmacAuth, TpmPassword, TpmPolicySession, TpmSession};
 use tpm2_protocol::{
     TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
+    basic::Tpm2b,
     data::{
-        Tpm2bEncryptedSecret, Tpm2bIdObject, Tpm2bName, Tpm2bPublic, TpmAlgId, TpmEccCurve,
+        Tpm2bEncryptedSecret, Tpm2bIdObject, Tpm2bName, Tpm2bPublic, TpmAlgId, TpmCc, TpmEccCurve,
         TpmaObject, TpmtPublic, TpmuAsymScheme, TpmuPublicParms,
     },
+    frame::TpmActivateCredentialCommand,
 };
 use zeroize::Zeroizing;
 
@@ -162,6 +170,7 @@ struct Credential {
 
 impl Credential {
     const HEADER: &[u8; 8] = b"\xba\xdc\xc0\xde\0\0\0\x01";
+    const LIMIT: usize = Self::HEADER.len() + Tpm2bIdObject::SIZE + Tpm2bEncryptedSecret::SIZE;
 
     fn encode(&self) -> Result<Vec<u8>> {
         let mut bytes = vec![0; Self::HEADER.len() + self.blob.len() + self.secret.len()];
@@ -170,6 +179,25 @@ impl Credential {
         self.blob.marshal(&mut writer)?;
         self.secret.marshal(&mut writer)?;
         Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self> {
+        let data = bytes
+            .strip_prefix(Self::HEADER)
+            .context("expected a tpm2-tools v1 credential")?;
+        let (blob, rest) = Tpm2bIdObject::unmarshal(data)?;
+        let (secret, rest) = Tpm2bEncryptedSecret::unmarshal(rest)?;
+        ensure!(rest.is_empty(), "trailing credential data");
+        let (mac, encrypted) = Tpm2b::<32>::cast_prefix(blob.as_ref())?;
+        ensure!(
+            mac.size() == 32 && (3..=34).contains(&encrypted.len()),
+            "invalid SHA-256 credential blob"
+        );
+        ensure!(
+            matches!(secret.as_ref().len(), 68 | 256),
+            "invalid encrypted seed size"
+        );
+        Ok(Self { blob, secret })
     }
 }
 
@@ -227,5 +255,122 @@ impl Task for Challenge {
         let bytes = ek.wrap(&ak, &*plaintext)?.encode()?;
         write_binary(writer, Some(&self.secret), &plaintext[2..])?;
         write_binary(writer, self.output.as_deref(), &bytes)
+    }
+}
+
+/// Recover the challenge secret with the AK and EK.
+#[derive(FromArgs, Debug)]
+#[argh(subcommand, name = "activate", help_triggers("-h", "--help", "help"))]
+pub struct Activate {
+    /// attestation key handle
+    #[argh(positional)]
+    ak: ObjectHandle,
+    /// endorsement key handle
+    #[argh(positional)]
+    ek: ObjectHandle,
+    /// binary credential file (default: standard input)
+    #[argh(option, short = 'I')]
+    input: Option<PathBuf>,
+    /// new binary output file (default: hexadecimal on standard output)
+    #[argh(option, short = 'O')]
+    output: Option<PathBuf>,
+}
+
+impl Task for Activate {
+    fn validate(&self) -> Result<()> {
+        ensure!(self.ak != self.ek, "AK and EK must be distinct");
+        Ok(())
+    }
+
+    fn run(&self, context: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
+        let credential =
+            Credential::decode(&read_binary(self.input.as_deref(), Credential::LIMIT)?)?;
+        let (device, state) = context.parts()?;
+        let cc = TpmCc::ActivateCredential;
+        let ek_handle = self.ek.into();
+        ensure!(
+            !state.auth_map.contains_key(&ek_handle),
+            "authorize the endorsement hierarchy, not the EK"
+        );
+        let ek = state.load_key_by_handle(device, ek_handle)?;
+        let (public, ek_name) = device.read_public(ek).map_err(device_err)?;
+        state.remember_object_name(ek, &public, ek_name)?;
+        let policy = CreatePrimary::ek_policy(state, device)?;
+        let valid = match public.parameters {
+            TpmuPublicParms::Rsa(p) => {
+                p.key_bits.value() == 2048
+                    && p.symmetric == default_symmetric()
+                    && p.scheme.scheme == TpmAlgId::Null
+                    && credential.secret.as_ref().len() == 256
+            }
+            TpmuPublicParms::Ecc(p) => {
+                p.curve_id == TpmEccCurve::NistP256
+                    && p.symmetric == default_symmetric()
+                    && p.scheme.scheme == TpmAlgId::Null
+                    && credential.secret.as_ref().len() == 68
+            }
+            _ => false,
+        };
+        ensure!(
+            valid
+                && public.name_alg == TpmAlgId::Sha256
+                && public.auth_policy == policy.digest
+                && public.object_attributes
+                    == (TpmaObject::FIXED_TPM
+                        | TpmaObject::FIXED_PARENT
+                        | TpmaObject::SENSITIVE_DATA_ORIGIN
+                        | TpmaObject::ADMIN_WITH_POLICY
+                        | TpmaObject::RESTRICTED
+                        | TpmaObject::DECRYPT),
+            "expected a matching TCG low-range EK"
+        );
+        let steps = replay_policy(&policy.common, &policy.paths)?;
+        let (ak, key, auth) = state.resolve_auth_with(device, self.ak.into(), cc, |public| {
+            AttestationKey::try_from(public)
+        })?;
+        let command = TpmActivateCredentialCommand {
+            handles: [ak, ek],
+            credential_blob: credential.blob,
+            secret: credential.secret,
+        };
+        let mut session = TpmPolicySession::builder()
+            .with_auth_hash(public.name_alg)
+            .open(device)
+            .map_err(device_err)?;
+        let result = state
+            .run_policy(device, &session, &steps, cc)
+            .and_then(|()| {
+                let response = match &auth {
+                    Auth::Password(value) => device.transmit_with_policy(
+                        &command,
+                        &mut TpmPassword(value.as_ref()),
+                        &(),
+                        &mut session,
+                    ),
+                    Auth::Hmac(value) => {
+                        let hmac = state.hmac_session(device)?;
+                        let input = TpmHmacAuth {
+                            auth_value: value,
+                            names: &[key.name, ek_name],
+                        };
+                        device.transmit_with_policy(&command, hmac, &input, &mut session)
+                    }
+                    Auth::Policy(handle) => {
+                        let ak_session = state
+                            .sessions
+                            .get_mut(handle)
+                            .context("missing AK session")?;
+                        device.transmit_with_policy(&command, ak_session, &(), &mut session)
+                    }
+                }
+                .map_err(device_err)?;
+                response.validate(cc)?;
+                let (parameters, _) = response.parameters_and_auth(cc)?;
+                let recovered = Tpm2b::<32>::cast(parameters)?;
+                ensure!(!recovered.is_empty(), "empty credential response");
+                write_secret(writer, self.output.as_deref(), recovered.data())
+            });
+        state.sessions.insert(session.handle(), session);
+        result
     }
 }

@@ -195,6 +195,19 @@ Write only the encrypted challenge, bound to the AK Name, to standard output
 or a new file specified by
 .BR \-O .
 The binary format is compatible with tpm2-tools version 1 credential files.
+.TP
+.B activate \fIak ek
+On the client, read the binary challenge from standard input or
+.BR \-I .
+Specify the AK handle first and the matching TCG low-range EK handle second.
+Authorize the AK with its password, HMAC or cached policy.
+For the EK, the command runs PolicySecret with the endorsement hierarchy.
+Supply any hierarchy authorization with
+.B \-A
+for handle 4000000b, not the EK handle.
+Write the recovered secret in hexadecimal to standard output or as raw bytes
+in a new private file with
+.BR \-O .
 .SS Attestation quotes
 .TP
 .B quote \fIak\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
@@ -525,6 +538,7 @@ Place these options after the command.
 .TP
 .BI "\-I, \-\-input " file
 Read input for
+.BR activate ,
 .BR extend ,
 .BR import ,
 .BR load ,
@@ -565,6 +579,7 @@ or standard input.
 .TP
 .BI "\-O, \-\-output " file
 Write output from
+.BR activate ,
 .BR challenge ,
 .BR create ,
 .BR import ,
@@ -802,6 +817,8 @@ A guest's context cache is separate from the host's emulator state.
 .SH NOTES
 An unbound HMAC session authenticates commands and responses.
 Parameters travel in cleartext, including data returned by
+.B activate
+and
 .BR unseal .
 Only
 .B random \-\-bind
@@ -814,6 +831,7 @@ variables.
 Restrict access to password files, signing keys, secrets and unsealed data.
 On Windows, use a volume that supports persistent ACLs, such as NTFS, for
 .BR "challenge \-\-secret" ,
+.BR "activate \-O" ,
 .BR "random \-O" ,
 and
 .BR "unseal \-O" .
@@ -842,6 +860,27 @@ tpm2sh read 01c00002 > ek.pem
 .P
 Send ak.pub and ek.pem to the verifier.
 Keep ak.tpm and the cache on the client.
+.SS Bind the attestation key to the certified TPM
+On the verifier, supply the manufacturer roots, issuer chain and current
+revocation lists:
+.P
+.EX
+tpm2sh challenge \-\-ek ek.pem \-\-ak ak.pub \-\-ca roots.pem \e
+    \-\-intermediates issuers.pem \-\-crl lists.pem \e
+    \-\-secret expected.bin \-O challenge.bin
+.EE
+.P
+Keep expected.bin private and send only challenge.bin to the client.
+On the client, use the same handles and cache as during provisioning:
+.P
+.EX
+tpm2sh activate "$ak" "$ek" \-I challenge.bin \-O response.bin
+.EE
+.P
+Return response.bin over an authenticated, confidential channel.
+On the verifier, accept only an exact match with expected.bin for this
+session and AK, then discard the challenge and both copies of the secret.
+Enroll ak.pub only after a match.
 .SS Verify PCRs 0, 2 and 7
 Generate a fresh nonce on the verifier and send it to the client:
 .P

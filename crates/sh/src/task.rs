@@ -485,12 +485,7 @@ impl TaskState<'_> {
                 names.push(name);
             }
         }
-        let session = match &mut self.hmac {
-            Some(session) => session,
-            None => self
-                .hmac
-                .insert(TpmHmacSession::builder().open(device).map_err(device_err)?),
-        };
+        let session = self.hmac_session(device)?;
         let input = TpmHmacAuth {
             auth_value,
             names: &names,
@@ -498,6 +493,13 @@ impl TaskState<'_> {
         device
             .transmit_authorized_with(command, session, &input)
             .map_err(device_err)
+    }
+
+    pub(crate) fn hmac_session(&mut self, device: &mut TpmDevice) -> Result<&mut TpmHmacSession> {
+        Ok(match &mut self.hmac {
+            Some(session) => session,
+            slot @ None => slot.insert(TpmHmacSession::builder().open(device).map_err(device_err)?),
+        })
     }
 
     pub(crate) fn remember_object_name(
@@ -623,7 +625,7 @@ impl TaskState<'_> {
         }
     }
 
-    fn run_policy(
+    pub(crate) fn run_policy(
         &mut self,
         device: &mut TpmDevice,
         session: &TpmPolicySession,

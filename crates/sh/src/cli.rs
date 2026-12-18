@@ -6,8 +6,9 @@
 
 use crate::{
     command::{
-        Algorithm, Challenge, Create, CreatePrimary, Delete, Evict, Extend, Import, Load, PcrEvent,
-        Quote, Random, Read, ResetLock, ReturnCode, Seal, Sign, Unseal, Verify, common::parse_auth,
+        Activate, Algorithm, Challenge, Create, CreatePrimary, Delete, Evict, Extend, Import, Load,
+        PcrEvent, Quote, Random, Read, ResetLock, ReturnCode, Seal, Sign, Unseal, Verify,
+        common::parse_auth,
     },
     task::{Auth, TaskContext},
 };
@@ -91,6 +92,7 @@ pub struct TopLevel {
 #[derive(FromArgs, Debug)]
 #[argh(subcommand)]
 pub enum Command {
+    Activate(Activate),
     Algorithm(Algorithm),
     Challenge(Challenge),
     Create(Create),
@@ -119,6 +121,7 @@ pub enum Command {
 impl Command {
     pub(crate) fn dispatch(&self, run: impl FnOnce(&dyn Task) -> Result<()>) -> Result<()> {
         let task: &dyn Task = match self {
+            Self::Activate(cmd) => cmd,
             Self::Algorithm(cmd) => cmd,
             Self::Challenge(cmd) => cmd,
             Self::Create(cmd) => cmd,
