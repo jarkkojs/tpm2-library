@@ -42,6 +42,7 @@ logs report command names and lengths, not payloads.
 For password or policy authorization, call `transmit_authorized` with a
 `TpmPassword` or `TpmPolicySession`. For HMAC authorization, pass a
 `TpmHmacSession` and `TpmHmacAuth` to `transmit_authorized_with`.
+`transmit_with_policy` authorizes a second handle with a policy session.
 
 Supply trusted object and NV index Names in handle order. Repeat the Name
 if a handle occurs twice. The device derives PCR, hierarchy, and session

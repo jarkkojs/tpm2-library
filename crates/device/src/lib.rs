@@ -370,6 +370,55 @@ impl TpmDevice {
         })
     }
 
+    /// Authorizes two handles, with a policy session for the second handle.
+    ///
+    /// # Errors
+    /// Returns an error if either authorization, the exchange or response verification fails.
+    pub fn transmit_with_policy<C: TpmFrame, A>(
+        &mut self,
+        command: &C,
+        first: &mut impl TpmAuthorization<A>,
+        input: &A,
+        policy: &mut TpmPolicySession,
+    ) -> Result<&TpmResponse, TpmDeviceError> {
+        self.frame.zeroize();
+        let sessions = [
+            first.prepare(command, input)?,
+            policy.prepare(command, &())?,
+        ];
+        self.exchange(command, &sessions, |response| {
+            let cc = command.cc();
+            let (parameters, area) = response
+                .parameters_and_auth(cc)
+                .map_err(TpmDeviceError::Unmarshal)?;
+            let (auth, area) =
+                TpmsAuthResponse::unmarshal(area).map_err(TpmDeviceError::Unmarshal)?;
+            let (second, rest) =
+                TpmsAuthResponse::unmarshal(area).map_err(TpmDeviceError::Unmarshal)?;
+            if !rest.is_empty() {
+                return Err(TpmDeviceError::InvalidAuthorization(cc));
+            }
+            first.finish(
+                &TpmAuthorizationResponse {
+                    cc,
+                    parameters,
+                    nonce_caller: &sessions[0].nonce,
+                    auth,
+                },
+                input,
+            )?;
+            policy.finish(
+                &TpmAuthorizationResponse {
+                    cc,
+                    parameters,
+                    nonce_caller: &sessions[1].nonce,
+                    auth: second,
+                },
+                &(),
+            )
+        })
+    }
+
     fn exchange<C: TpmFrame>(
         &mut self,
         command: &C,
@@ -839,7 +888,7 @@ pub struct TpmAuthorizationResponse<'a> {
     pub parameters: &'a [u8],
     /// Nonce sent with this command.
     pub nonce_caller: &'a Tpm2bNonce,
-    /// The single response authorization.
+    /// Response authorization for this session.
     pub auth: TpmsAuthResponse,
 }
 
