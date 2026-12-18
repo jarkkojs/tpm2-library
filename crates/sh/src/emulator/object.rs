@@ -8,7 +8,7 @@ mod wrapping;
 
 use self::sealed::Sealed;
 
-use super::{Authorization, Emulator, PcrBank};
+use super::{Emulator, PcrBank, session::AuthValue};
 use crate::{
     command::{default_symmetric, storage_primary_template},
     handle::handle_type,
@@ -358,15 +358,27 @@ impl ObjectStore {
         })
     }
 
-    pub(super) fn unseal(
-        &self,
-        request: TpmUnsealCommand,
-        auth: &Authorization,
-    ) -> Result<TpmUnsealResponse, TpmRc> {
-        match self.get(request.handles[0])? {
-            Object::Sealed(child) => child.unseal(auth),
+    pub(super) fn name(&self, handle: TpmHandle) -> Result<&Tpm2bName, TpmRc> {
+        Ok(&self.get(handle)?.public().name)
+    }
+
+    fn sealed(&self, handle: TpmHandle) -> Result<&Sealed, TpmRc> {
+        match self.get(handle)? {
+            Object::Sealed(child) => Ok(child),
             Object::Primary(_) => Err(Emulator::indexed(TpmRcBase::Type, TpmRcIndex::Handle(1))),
         }
+    }
+
+    pub(super) fn unseal_auth(
+        &self,
+        handle: TpmHandle,
+    ) -> Result<(&TpmReadPublicResponse, &AuthValue), TpmRc> {
+        let child = self.sealed(handle)?;
+        Ok((&child.public, &child.auth))
+    }
+
+    pub(super) fn unseal(&self, request: TpmUnsealCommand) -> Result<TpmUnsealResponse, TpmRc> {
+        self.sealed(request.handles[0])?.unseal()
     }
 
     pub(super) fn read_public(

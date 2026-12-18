@@ -18,12 +18,9 @@ use self::{
 use openssl::{hash, rand};
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
-    TpmError, TpmUnmarshal, TpmWriter,
+    TpmError, TpmWriter,
     constant::TPM_MAX_COMMAND_SIZE,
-    data::{
-        Tpm2bDigest, TpmAlgId, TpmCc, TpmRc, TpmRcBase, TpmRcFmt1, TpmRcIndex, TpmRh, TpmSt, TpmSu,
-        TpmaSession, TpmsAuthCommand, TpmsAuthResponse,
-    },
+    data::{Tpm2bDigest, TpmAlgId, TpmCc, TpmRc, TpmRcBase, TpmRcFmt1, TpmRcIndex, TpmSu},
     frame::{
         TpmCommand, TpmFlushContextCommand, TpmFlushContextResponse, TpmGetRandomCommand,
         TpmGetRandomResponse, TpmResponseValue, TpmSelfTestCommand, TpmSelfTestResponse,
@@ -31,7 +28,7 @@ use tpm2_protocol::{
         tpm_marshal_response,
     },
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Default)]
 enum Power {
@@ -92,19 +89,9 @@ impl Emulator {
     }
 
     pub(crate) fn execute(&mut self, locality: u8, frame: &[u8], buf: &mut Zeroizing<Vec<u8>>) {
-        let (response, auth) = match self.dispatch(locality, frame) {
-            Ok(response) => response,
-            Err(rc) => return tpm2_service::error_response(rc, buf),
-        };
-        buf.resize(TPM_MAX_COMMAND_SIZE, 0);
-        let mut writer = TpmWriter::new(buf);
-        let rc = TpmRc::Fmt0(TpmRcBase::Success);
-        if let Err(err) = tpm_marshal_response(&response, rc, auth.as_slice(), &mut writer) {
-            log::error!("cannot marshal TPM response: {err}");
-            return tpm2_service::error_response(Self::FAILURE, buf);
+        if let Err(rc) = self.dispatch(locality, frame, buf) {
+            tpm2_service::error_response(rc, buf);
         }
-        let len = writer.len();
-        buf.truncate(len);
     }
 
     fn parameter_error(err: TpmError) -> TpmRc {
@@ -118,58 +105,12 @@ impl Emulator {
         }
     }
 
-    fn authorize(&self, cmd: &TpmCommand, cc: TpmCc) -> Result<Option<Authorization>, TpmRc> {
-        let sessions = cmd.tag().map_err(|_| TpmRc::Fmt0(TpmRcBase::BadTag))? == TpmSt::Sessions;
-        if !matches!(
-            cc,
-            TpmCc::PcrExtend
-                | TpmCc::PcrEvent
-                | TpmCc::PcrReset
-                | TpmCc::CreatePrimary
-                | TpmCc::EvictControl
-                | TpmCc::Create
-                | TpmCc::Load
-                | TpmCc::Unseal
-        ) {
-            return if sessions {
-                Err(TpmRc::Fmt0(TpmRcBase::AuthContext))
-            } else {
-                Ok(None)
-            };
-        }
-        if !sessions {
-            return Err(TpmRc::Fmt0(TpmRcBase::AuthMissing));
-        }
-        let size = TpmRc::Fmt0(TpmRcBase::AuthSize);
-        let area = cmd.auth_area().map_err(|_| size)?;
-        let (auth, rest) = TpmsAuthCommand::unmarshal(area).map_err(|_| size)?;
-        if !rest.is_empty() {
-            return Err(TpmRc::Fmt0(TpmRcBase::AuthContext));
-        }
-        let session = TpmRcIndex::Session(1);
-        if auth.session_attributes.bits() & !TpmaSession::CONTINUE_SESSION.bits() != 0 {
-            return Err(Self::indexed(TpmRcBase::Attributes, session));
-        }
-        if auth.session_handle.value() != TpmRh::Pw.value() {
-            if cc != TpmCc::Unseal {
-                return Err(TpmRc::Fmt0(TpmRcBase::AuthContext));
-            }
-            return self.sessions.authorize(&auth, &self.pcrs).map(Some);
-        }
-        if !auth.nonce.is_empty() {
-            return Err(Self::indexed(TpmRcBase::Nonce, session));
-        }
-        if cc != TpmCc::Unseal && !auth.hmac.is_empty() {
-            return Err(Self::indexed(TpmRcBase::BadAuth, session));
-        }
-        Ok(Some(Authorization::Password(auth.hmac)))
-    }
-
     fn dispatch(
         &mut self,
         locality: u8,
         frame: &[u8],
-    ) -> Result<(TpmResponseValue, Option<TpmsAuthResponse>), TpmRc> {
+        buf: &mut Zeroizing<Vec<u8>>,
+    ) -> Result<(), TpmRc> {
         if frame.len() > TPM_MAX_COMMAND_SIZE {
             return Err(TpmRc::Fmt0(TpmRcBase::CommandSize));
         }
@@ -185,13 +126,19 @@ impl Emulator {
         if !matches!(self.power, Power::Started) && cc != TpmCc::Startup {
             return Err(TpmRc::Fmt0(TpmRcBase::Initialize));
         }
-        let auth = self.authorize(cmd, cc)?;
-        let response = self.run_command(cmd, cc, locality, auth.as_ref())?;
-        let auth = auth
-            .as_ref()
-            .map(|auth| self.sessions.finish(auth))
-            .transpose()?;
-        Ok((response, auth))
+        let auth = Authorization::check(self, cmd, cc)?;
+        let response = self.run_command(cmd, cc, locality)?;
+        buf.as_mut_slice().zeroize();
+        buf.resize(TPM_MAX_COMMAND_SIZE, 0);
+        let mut writer = TpmWriter::new(buf);
+        let rc = TpmRc::Fmt0(TpmRcBase::Success);
+        tpm_marshal_response(&response, rc, &auth.responses, &mut writer).map_err(|err| {
+            log::error!("cannot marshal TPM response: {err}");
+            Self::FAILURE
+        })?;
+        let len = writer.len();
+        buf.truncate(len);
+        auth.finish(&mut self.sessions, cc, buf)
     }
 
     fn startup(
@@ -220,7 +167,6 @@ impl Emulator {
         cmd: &TpmCommand,
         cc: TpmCc,
         locality: u8,
-        auth: Option<&Authorization>,
     ) -> Result<TpmResponseValue, TpmRc> {
         match cc {
             TpmCc::Startup => self
@@ -282,10 +228,29 @@ impl Emulator {
                 .sessions
                 .policy_pcr(&cmd.unmarshal().map_err(Self::parameter_error)?, &self.pcrs)
                 .map(TpmResponseValue::PolicyPcr),
+            TpmCc::PolicyAuthValue => self
+                .sessions
+                .policy_auth_value(cmd.unmarshal().map_err(Self::parameter_error)?)
+                .map(TpmResponseValue::PolicyAuthValue),
+            TpmCc::PolicyPassword => self
+                .sessions
+                .policy_password(cmd.unmarshal().map_err(Self::parameter_error)?)
+                .map(TpmResponseValue::PolicyPassword),
             TpmCc::PolicyGetDigest => self
                 .sessions
                 .get_digest(&cmd.unmarshal().map_err(Self::parameter_error)?)
                 .map(TpmResponseValue::PolicyGetDigest),
+            _ => self.object_command(cmd, cc, locality),
+        }
+    }
+
+    fn object_command(
+        &mut self,
+        cmd: &TpmCommand,
+        cc: TpmCc,
+        locality: u8,
+    ) -> Result<TpmResponseValue, TpmRc> {
+        match cc {
             TpmCc::FlushContext => {
                 let request = cmd
                     .unmarshal::<TpmFlushContextCommand>()
@@ -297,18 +262,6 @@ impl Emulator {
                     TpmFlushContextResponse::default(),
                 ))
             }
-            _ => self.object_command(cmd, cc, locality, auth),
-        }
-    }
-
-    fn object_command(
-        &mut self,
-        cmd: &TpmCommand,
-        cc: TpmCc,
-        locality: u8,
-        auth: Option<&Authorization>,
-    ) -> Result<TpmResponseValue, TpmRc> {
-        match cc {
             TpmCc::ContextSave => self
                 .objects
                 .save_context(cmd.unmarshal().map_err(Self::parameter_error)?)
@@ -331,10 +284,7 @@ impl Emulator {
                 .map(TpmResponseValue::Load),
             TpmCc::Unseal => self
                 .objects
-                .unseal(
-                    cmd.unmarshal().map_err(Self::parameter_error)?,
-                    auth.ok_or(TpmRc::Fmt0(TpmRcBase::AuthMissing))?,
-                )
+                .unseal(cmd.unmarshal().map_err(Self::parameter_error)?)
                 .map(TpmResponseValue::Unseal),
             TpmCc::CreatePrimary => self
                 .objects
@@ -377,6 +327,6 @@ impl Emulator {
         if digest.as_ref() != SHA256_ABC {
             return Err(Self::FAILURE);
         }
-        rand::rand_bytes(&mut [0; Self::MAX_DIGEST_SIZE]).map_err(|_| Self::FAILURE)
+        rand::rand_bytes(&mut [0; Self::DIGEST_SIZE]).map_err(|_| Self::FAILURE)
     }
 }

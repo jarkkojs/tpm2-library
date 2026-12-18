@@ -29,6 +29,7 @@ impl Emulator {
         (TpmCc::ContextLoad, TpmaCc::R_HANDLE.bits()),
         (TpmCc::ContextSave, 1 << 25),
         (TpmCc::FlushContext, 0),
+        (TpmCc::PolicyAuthValue, 1 << 25),
         (TpmCc::ReadPublic, 1 << 25),
         (TpmCc::StartAuthSession, TpmaCc::R_HANDLE.bits() | (2 << 25)),
         (TpmCc::GetCapability, 0),
@@ -37,6 +38,7 @@ impl Emulator {
         (TpmCc::PolicyPcr, 1 << 25),
         (TpmCc::PcrExtend, Self::PCR_WRITE),
         (TpmCc::PolicyGetDigest, 1 << 25),
+        (TpmCc::PolicyPassword, 1 << 25),
     ];
 
     fn page<T: Copy, const N: usize>(

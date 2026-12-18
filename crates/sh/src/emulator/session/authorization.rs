@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Jarkko Sakkinen
+
+use super::{Emulator, Session, SessionKind, SessionStore, protection::Protection, unseal::Proof};
+use tpm2_protocol::{
+    TpmUnmarshal,
+    data::{
+        Tpm2bAuth, TpmCc, TpmRc, TpmRcBase, TpmRcIndex, TpmRh, TpmSt, TpmaSession, TpmsAuthCommand,
+        TpmsAuthResponse,
+    },
+    frame::{TpmAuthResponses, TpmCommand, TpmUnsealCommand},
+};
+
+#[derive(Default)]
+pub(in crate::emulator) struct Authorization {
+    pub(in crate::emulator) responses: TpmAuthResponses,
+    slots: [Option<usize>; 1],
+    protection: Option<Protection>,
+}
+
+impl Authorization {
+    const CONTEXT: TpmRc = TpmRc::Fmt0(TpmRcBase::AuthContext);
+
+    pub(in crate::emulator) fn check(
+        emulator: &Emulator,
+        cmd: &TpmCommand,
+        cc: TpmCc,
+    ) -> Result<Self, TpmRc> {
+        let required = matches!(
+            cc,
+            TpmCc::PcrExtend
+                | TpmCc::PcrEvent
+                | TpmCc::PcrReset
+                | TpmCc::CreatePrimary
+                | TpmCc::EvictControl
+                | TpmCc::Create
+                | TpmCc::Load
+                | TpmCc::Unseal
+        );
+        let mut result = Self::default();
+        if cmd.tag().map_err(|_| TpmRc::Fmt0(TpmRcBase::BadTag))? != TpmSt::Sessions {
+            return if required {
+                Err(TpmRc::Fmt0(TpmRcBase::AuthMissing))
+            } else {
+                Ok(result)
+            };
+        }
+        if !required {
+            return Err(Self::CONTEXT);
+        }
+        let size = TpmRc::Fmt0(TpmRcBase::AuthSize);
+        let area = cmd.auth_area().map_err(|_| size)?;
+        let (first, rest) = TpmsAuthCommand::unmarshal(area).map_err(|_| size)?;
+        if !rest.is_empty() {
+            return Err(Self::CONTEXT);
+        }
+        result.add(emulator, cmd, cc, &first)?;
+        Ok(result)
+    }
+
+    fn add(
+        &mut self,
+        emulator: &Emulator,
+        cmd: &TpmCommand,
+        cc: TpmCc,
+        auth: &TpmsAuthCommand,
+    ) -> Result<(), TpmRc> {
+        let index = TpmRcIndex::Session(1);
+        let handle = auth.session_handle.value();
+        let slot = if handle == TpmRh::Pw.value() {
+            None
+        } else {
+            Some(
+                emulator
+                    .sessions
+                    .slot(handle)
+                    .ok_or(Emulator::indexed(TpmRcBase::Handle, index))?,
+            )
+        };
+        let session = slot.and_then(|i| emulator.sessions.loaded[i].as_ref());
+        let attrs = auth.session_attributes;
+        let failure = Emulator::indexed(TpmRcBase::BadAuth, index);
+        let proof = if cc == TpmCc::Unseal {
+            let request = cmd
+                .unmarshal::<TpmUnsealCommand>()
+                .map_err(Emulator::parameter_error)?;
+            let (public, value) = emulator.objects.unseal_auth(request.handles[0])?;
+            value.authorize(public, &emulator.pcrs, session, &auth.hmac)?
+        } else {
+            match session.map(|s| &s.kind) {
+                None if auth.hmac.is_empty() => Proof::Plain,
+                None => return Err(failure),
+                Some(SessionKind::Hmac(_)) => Proof::Mac {
+                    auth_value: &[],
+                    failure,
+                },
+                _ => return Err(Self::CONTEXT),
+            }
+        };
+        let allowed = TpmaSession::CONTINUE_SESSION;
+        if !allowed.contains(attrs) {
+            return Err(Emulator::indexed(TpmRcBase::Attributes, index));
+        }
+        if auth.nonce.len() > session.map_or(0, |s| s.hash().size()) {
+            return Err(Emulator::indexed(TpmRcBase::Nonce, index));
+        }
+        let mut response = TpmsAuthResponse::default();
+        if let Some(session) = session {
+            if let Proof::Mac {
+                auth_value,
+                failure,
+            } = proof
+            {
+                let protection = Protection::new(session, auth, auth_value);
+                protection.verify(cmd, cc, &emulator.objects, &auth.hmac, failure)?;
+                self.protection = Some(protection);
+                response.hmac =
+                    Tpm2bAuth::try_from(&[0; Emulator::MAX_DIGEST_SIZE][..session.hash().size()])
+                        .map_err(|_| Emulator::FAILURE)?;
+            }
+            response.nonce = Session::nonce(session.nonce_tpm.len())?;
+            response.session_attributes = attrs;
+        } else {
+            response.session_attributes = TpmaSession::CONTINUE_SESSION;
+        }
+        self.slots[0] = slot;
+        self.responses
+            .try_push(response)
+            .map_err(|_| Emulator::FAILURE)
+    }
+
+    pub(in crate::emulator) fn finish(
+        self,
+        sessions: &mut SessionStore,
+        cc: TpmCc,
+        frame: &mut [u8],
+    ) -> Result<(), TpmRc> {
+        if let Some(protection) = self.protection {
+            protection.finish(cc, self.responses.last().ok_or(Emulator::FAILURE)?, frame)?;
+        }
+        for (slot, auth) in self.slots.into_iter().zip(self.responses.iter()) {
+            let Some(slot) = slot else { continue };
+            let entry = &mut sessions.loaded[slot];
+            if auth
+                .session_attributes
+                .contains(TpmaSession::CONTINUE_SESSION)
+            {
+                let session = entry.as_mut().ok_or(Emulator::FAILURE)?;
+                if let SessionKind::Policy(policy) = &mut session.kind {
+                    policy.restart()?;
+                }
+                session.nonce_tpm = auth.nonce;
+            } else {
+                *entry = None;
+            }
+        }
+        Ok(())
+    }
+}

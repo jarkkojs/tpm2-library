@@ -1,21 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use super::{
-    Authorization, Emulator, Object, ObjectStore, PcrBank, Primary, PrimaryId,
-    wrapping::WrappingKey,
-};
-use crate::io::write_object;
-use openssl::{memcmp, rand::rand_bytes};
+use super::{Emulator, Object, ObjectStore, PcrBank, Primary, PrimaryId, wrapping::WrappingKey};
+use crate::{emulator::session::AuthValue, io::write_object};
+use openssl::rand::rand_bytes;
 use tpm2_crypto::{TpmHash, tpm_make_name};
 use tpm2_protocol::{
     TpmUnmarshal,
-    constant::MAX_DIGEST_SIZE,
     data::{
-        Tpm2bAuth, Tpm2bCreationData, Tpm2bDigest, Tpm2bPrivate, Tpm2bPublic, Tpm2bSensitive,
-        Tpm2bSensitiveData, TpmAlgId, TpmRc, TpmRcBase, TpmRcIndex, TpmaLocality, TpmaObject,
-        TpmsCreationData, TpmtPublic, TpmtSensitive, TpmuPublicId, TpmuPublicParms,
-        TpmuSensitiveComposite,
+        Tpm2bCreationData, Tpm2bDigest, Tpm2bPrivate, Tpm2bPublic, Tpm2bSensitive,
+        Tpm2bSensitiveData, TpmAlgId, TpmRc, TpmaLocality, TpmaObject, TpmsCreationData,
+        TpmtPublic, TpmtSensitive, TpmuPublicId, TpmuPublicParms, TpmuSensitiveComposite,
     },
     frame::{TpmCreateCommand, TpmCreateResponse, TpmReadPublicResponse, TpmUnsealResponse},
 };
@@ -25,7 +20,7 @@ pub(super) struct Sealed {
     pub(super) parent: PrimaryId,
     pub(super) public: TpmReadPublicResponse,
     pub(super) private: Box<[u8]>,
-    auth: Zeroizing<[u8; MAX_DIGEST_SIZE]>,
+    pub(super) auth: AuthValue,
     data: Zeroizing<Vec<u8>>,
 }
 
@@ -54,37 +49,12 @@ impl Sealed {
         Ok(hash)
     }
 
-    fn password(value: &Tpm2bAuth) -> Zeroizing<[u8; MAX_DIGEST_SIZE]> {
-        let mut padded = Zeroizing::new([0; MAX_DIGEST_SIZE]);
-        padded[..value.len()].copy_from_slice(value);
-        padded
-    }
-
-    pub(super) fn unseal(&self, auth: &Authorization) -> Result<TpmUnsealResponse, TpmRc> {
-        let public = &self.public.out_public;
-        let index = TpmRcIndex::Session(1);
-        match auth {
-            Authorization::Password(password) => {
-                if !public
-                    .object_attributes
-                    .contains(TpmaObject::USER_WITH_AUTH)
-                {
-                    return Err(TpmRc::Fmt0(TpmRcBase::AuthUnavailable));
-                }
-                if !memcmp::eq(self.auth.as_ref(), Self::password(password).as_ref()) {
-                    return Err(Emulator::indexed(TpmRcBase::BadAuth, index));
-                }
-            }
-            Authorization::Policy { digest, .. } => {
-                if public.auth_policy != *digest {
-                    return Err(Emulator::indexed(TpmRcBase::PolicyFail, index));
-                }
-            }
-        }
+    pub(super) fn unseal(&self) -> Result<TpmUnsealResponse, TpmRc> {
+        let out_data =
+            Tpm2bSensitiveData::try_from(self.data.as_slice()).map_err(|_| Emulator::FAILURE)?;
         Ok(TpmUnsealResponse {
             handles: [],
-            out_data: Tpm2bSensitiveData::try_from(self.data.as_slice())
-                .map_err(|_| Emulator::FAILURE)?,
+            out_data,
         })
     }
 }
@@ -173,7 +143,7 @@ impl Primary {
             parent: self.id,
             public,
             private: private.into(),
-            auth: Sealed::password(&sensitive.auth_value),
+            auth: AuthValue::from(&sensitive.auth_value),
             data: Zeroizing::new(data.to_vec()),
         })
     }
