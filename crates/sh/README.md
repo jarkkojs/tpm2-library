@@ -213,6 +213,9 @@ accommodate a final CRLF.
 Linux, subject to the umask, or an owner-only ACL on Windows. Neither command
 overwrites an existing file.
 
+TPMKey output uses the same private permissions. It can replace an existing
+regular file atomically, but does not follow symbolic links.
+
 ## Authorization
 
 Set a new object's authorization value with `--password`. For an existing

@@ -14,7 +14,7 @@ name = "tpm2sh"
 path = "src/main.rs"
 
 [features]
-selftest = ["dep:rand", "dep:tempfile"]
+selftest = ["dep:rand"]
 
 [dependencies]
 anyhow = "1.0"
@@ -28,6 +28,7 @@ openssl.workspace = true
 pem.workspace = true
 strum.workspace = true
 tabled = { version = "0.22", default-features = false, features = ["std", "derive", "ansi"] }
+tempfile.workspace = true
 tpm2-crypto.workspace = true
 tpm2-device.workspace = true
 tpm2-policy-language.workspace = true
@@ -40,7 +41,6 @@ zeroize.workspace = true
 libc = "0.2.177"
 rand = { version = "0.10", default-features = false, optional = true }
 rustix = { version = "1.1", features = ["fs", "process"] }
-tempfile = { version = "3.10", optional = true }
 tpm2-service = { workspace = true, features = ["qemu"] }
 
 [target.'cfg(windows)'.dependencies]

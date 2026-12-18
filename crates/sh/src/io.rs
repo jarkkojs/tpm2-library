@@ -170,6 +170,7 @@ pub(crate) fn write_secret(
 }
 
 /// Writes the key in PEM format to `output`, or to `writer` if no path is set.
+/// Replace regular files atomically, without following symbolic links.
 ///
 /// # Errors
 ///
@@ -185,7 +186,18 @@ pub fn write_key_data(
         "TPMKey exceeds {MAX_KEY_INPUT} bytes"
     );
     if let Some(path) = output {
-        fs::write(path, pem.as_bytes())?;
+        match path.symlink_metadata() {
+            Ok(meta) => ensure!(meta.is_file(), "key output must be a regular file"),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        let dir = path.parent().unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::Builder::new().make_in(dir, create_private)?;
+        file.write_all(pem.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.into_temp_path()
+            .persist(path)
+            .map_err(|err| err.error)?;
     } else {
         writer.write_all(pem.as_bytes())?;
     }
