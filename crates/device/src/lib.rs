@@ -55,7 +55,7 @@ use tpm2_protocol::{
         tpm_marshal_command,
     },
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Errors that can occur when talking to a TPM device.
 #[derive(Debug, thiserror::Error)]
@@ -234,15 +234,18 @@ fn frame_size(header: &[u8]) -> Result<usize, TpmDeviceError> {
 /// [`InvalidFrameSize`](crate::TpmDeviceError::InvalidFrameSize) when the
 /// header declares an out-of-range size.
 pub fn read_frame<R: Read>(reader: &mut R, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError> {
-    buf.clear();
+    buf.as_mut_slice().zeroize();
     buf.resize(TPM_HEADER_SIZE, 0);
-    reader.read_exact(buf)?;
-
-    let size = frame_size(buf)?;
-    buf.resize(size, 0);
-    reader.read_exact(&mut buf[TPM_HEADER_SIZE..])?;
-
-    Ok(())
+    let result = reader
+        .read_exact(buf)
+        .map_err(TpmDeviceError::Io)
+        .and_then(|()| {
+            let size = frame_size(buf)?;
+            buf.resize(size, 0);
+            reader.read_exact(&mut buf[TPM_HEADER_SIZE..])?;
+            Ok(())
+        });
+    result.inspect_err(|_| buf.zeroize())
 }
 
 /// Writes one complete marshaled TPM frame to a blocking stream and flushes it.
@@ -290,8 +293,7 @@ impl<S: Read + Write> TpmTransport for TpmStreamTransport<S> {
 
 pub struct TpmDevice {
     transport: Box<dyn TpmTransport>,
-    command: Vec<u8>,
-    response: Vec<u8>,
+    frame: Zeroizing<Vec<u8>>,
 }
 
 impl std::fmt::Debug for TpmDevice {
@@ -312,8 +314,7 @@ impl TpmDevice {
     pub fn new(transport: Box<dyn TpmTransport>) -> Self {
         Self {
             transport,
-            command: Vec::with_capacity(TPM_MAX_COMMAND_SIZE),
-            response: Vec::with_capacity(TPM_MAX_COMMAND_SIZE),
+            frame: Zeroizing::new(Vec::with_capacity(TPM_MAX_COMMAND_SIZE)),
         }
     }
 
@@ -330,25 +331,7 @@ impl TpmDevice {
         command: &C,
         sessions: &[TpmsAuthCommand],
     ) -> Result<&TpmResponse, TpmDeviceError> {
-        let cc = command.cc();
-        let sent = self
-            .prepare_command(command, sessions)
-            .and_then(|()| self.transport.send(&self.command));
-        if cc == TpmCc::Create {
-            self.command.zeroize();
-        }
-        sent?;
-        self.transport.recv(&mut self.response)?;
-
-        let response = TpmResponse::cast(&self.response).map_err(TpmDeviceError::Unmarshal)?;
-        let outcome = TpmResponseView::cast(cc, response).map_err(TpmDeviceError::Unmarshal)?;
-        if cc != TpmCc::GetRandom {
-            trace!("{} R: {}", cc, hex::encode(&self.response));
-        }
-        match outcome {
-            TpmResponseOutcome::Dispatched(_) => Ok(response),
-            TpmResponseOutcome::Rejected(rc) => Err(TpmDeviceError::TpmRc(rc)),
-        }
+        self.exchange(command, sessions, |_| Ok(()))
     }
 
     /// Transmits a command with one authorization and checks its response.
@@ -373,39 +356,62 @@ impl TpmDevice {
         authorization: &mut impl TpmAuthorization<A>,
         input: &A,
     ) -> Result<&TpmResponse, TpmDeviceError> {
-        let session = authorization.prepare(command, input)?;
-        let response = self.transmit(command, std::slice::from_ref(&session))?;
-        let reply = TpmAuthorizationResponse::new(command.cc(), response, &session.nonce)?;
-        authorization.finish(&reply, input)?;
-        Ok(response)
+        let session = authorization
+            .prepare(command, input)
+            .inspect_err(|_| self.frame.zeroize())?;
+        self.exchange(command, std::slice::from_ref(&session), |response| {
+            let reply = TpmAuthorizationResponse::new(command.cc(), response, &session.nonce)?;
+            authorization.finish(&reply, input)
+        })
     }
 
-    fn prepare_command<C: TpmFrame>(
+    fn exchange<C: TpmFrame>(
+        &mut self,
+        command: &C,
+        sessions: &[TpmsAuthCommand],
+        verify: impl FnOnce(&TpmResponse) -> Result<(), TpmDeviceError>,
+    ) -> Result<&TpmResponse, TpmDeviceError> {
+        let cc = command.cc();
+        self.frame.as_mut_slice().zeroize();
+        let sent = self.send_command(command, sessions);
+        self.frame.zeroize();
+        sent?;
+        self.receive_response(cc, verify)
+            .inspect_err(|_| self.frame.zeroize())?;
+        TpmResponse::cast(&self.frame).map_err(TpmDeviceError::Unmarshal)
+    }
+
+    fn receive_response(
+        &mut self,
+        cc: TpmCc,
+        verify: impl FnOnce(&TpmResponse) -> Result<(), TpmDeviceError>,
+    ) -> Result<(), TpmDeviceError> {
+        self.transport.recv(&mut self.frame)?;
+        trace!("{cc} response: {} bytes", self.frame.len());
+        let response = TpmResponse::cast(&self.frame).map_err(TpmDeviceError::Unmarshal)?;
+        match TpmResponseView::cast(cc, response).map_err(TpmDeviceError::Unmarshal)? {
+            TpmResponseOutcome::Dispatched(_) => verify(response),
+            TpmResponseOutcome::Rejected(rc) => Err(TpmDeviceError::TpmRc(rc)),
+        }
+    }
+
+    fn send_command<C: TpmFrame>(
         &mut self,
         command: &C,
         sessions: &[TpmsAuthCommand],
     ) -> Result<(), TpmDeviceError> {
-        let cc = command.cc();
         let tag = if sessions.is_empty() {
             TpmSt::NoSessions
         } else {
             TpmSt::Sessions
         };
 
-        self.command.resize(TPM_MAX_COMMAND_SIZE, 0);
-
-        let len = {
-            let mut writer = TpmWriter::new(&mut self.command);
-            tpm_marshal_command(command, tag, sessions, &mut writer)
-                .map_err(TpmDeviceError::Marshal)?;
-            writer.len()
-        };
-        self.command.truncate(len);
-
-        if cc != TpmCc::Create {
-            trace!("{} C: {}", cc, hex::encode(&self.command));
-        }
-        Ok(())
+        self.frame.resize(TPM_MAX_COMMAND_SIZE, 0);
+        let mut writer = TpmWriter::new(&mut self.frame);
+        tpm_marshal_command(command, tag, sessions, &mut writer)
+            .map_err(TpmDeviceError::Marshal)?;
+        trace!("{} command: {} bytes", command.cc(), writer.len());
+        self.transport.send(writer.as_bytes())
     }
 
     /// Collects capability entries across all pages returned by the TPM.
@@ -752,7 +758,7 @@ impl TpmDevice {
 /// via `tpm2_protocol`), keeping this type focused on transport and framing.
 pub struct TpmResponder {
     transport: Box<dyn TpmTransport>,
-    command: Vec<u8>,
+    command: Zeroizing<Vec<u8>>,
 }
 
 impl std::fmt::Debug for TpmResponder {
@@ -767,7 +773,7 @@ impl TpmResponder {
     pub fn new(transport: Box<dyn TpmTransport>) -> Self {
         Self {
             transport,
-            command: Vec::with_capacity(TPM_MAX_COMMAND_SIZE),
+            command: Zeroizing::new(Vec::with_capacity(TPM_MAX_COMMAND_SIZE)),
         }
     }
 
@@ -779,7 +785,10 @@ impl TpmResponder {
     /// [`UnexpectedEof`](std::io::ErrorKind::UnexpectedEof) when the peer
     /// disconnects. Propagates other transport errors.
     pub fn recv_command(&mut self) -> Result<&[u8], TpmDeviceError> {
-        self.transport.recv(&mut self.command)?;
+        self.command.as_mut_slice().zeroize();
+        self.transport
+            .recv(&mut self.command)
+            .inspect_err(|_| self.command.zeroize())?;
         Ok(&self.command)
     }
 
@@ -789,6 +798,7 @@ impl TpmResponder {
     ///
     /// Propagates errors from [`TpmTransport::send`].
     pub fn send_response(&mut self, frame: &[u8]) -> Result<(), TpmDeviceError> {
+        self.command.zeroize();
         self.transport.send(frame)
     }
 
@@ -807,15 +817,14 @@ impl TpmResponder {
         H: FnMut(&[u8]) -> Vec<u8>,
     {
         loop {
-            match self.transport.recv(&mut self.command) {
-                Ok(()) => {}
+            let response = match self.recv_command() {
+                Ok(command) => Zeroizing::new(handler(command)),
                 Err(TpmDeviceError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                     return Ok(());
                 }
                 Err(e) => return Err(e),
-            }
-            let response = handler(&self.command);
-            self.transport.send(&response)?;
+            };
+            self.send_response(&response)?;
         }
     }
 }

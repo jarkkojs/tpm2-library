@@ -1,8 +1,8 @@
 # tpm2-device
 
 `tpm2-device` sends TPM 2.0 commands, checks responses, and manages sessions.
-`TpmDevice` owns the command and response buffers. A `TpmTransport` supplies
-the I/O operations.
+`TpmDevice` reuses one buffer for commands and responses. A `TpmTransport`
+supplies the I/O operations.
 
 ## Open a device
 
@@ -29,8 +29,10 @@ or an inactive TBS service yields `TpmDeviceError::MissingDevice`.
 
 ## Send a command
 
-`transmit` returns a view into the response buffer. Call `unmarshal` before
-sending the next command to retain an owned response body.
+`transmit` borrows the response from the device. Call `unmarshal` before
+sending the next command to retain an owned response body. The device wipes
+the command after sending and the response before reuse or on drop. Trace
+logs report command names and frame lengths, not payloads.
 
 For password or policy authorization, pass a `TpmPassword` or a
 `TpmPolicySession` to `transmit_authorized`. For HMAC authorization, pass a

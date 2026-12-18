@@ -76,7 +76,7 @@ impl TpmDevice {
             None => self.random_fill(output, None),
         };
         if result.is_err() {
-            self.response.zeroize();
+            self.frame.zeroize();
             output.zeroize();
         }
         result
@@ -168,7 +168,7 @@ impl TpmDevice {
                 });
             }
             output[..received].copy_from_slice(bytes);
-            self.response.zeroize();
+            self.frame.zeroize();
             output = &mut output[received..];
         }
         Ok(())

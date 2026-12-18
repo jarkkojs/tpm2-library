@@ -17,6 +17,7 @@ use windows_sys::Win32::{
         Tbsip_Submit_Command,
     },
 };
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{TpmDeviceError, TpmTransport, frame_size};
 
@@ -58,7 +59,7 @@ fn tbs_error(function: &str, result: u32) -> TpmDeviceError {
 /// over by the following [`recv`](TpmTransport::recv).
 pub struct TpmTbsDevice {
     context: *mut c_void,
-    response: Vec<u8>,
+    response: Zeroizing<Vec<u8>>,
 }
 
 impl TpmTbsDevice {
@@ -94,13 +95,14 @@ impl TpmTbsDevice {
 
         Ok(Self {
             context,
-            response: Vec::with_capacity(TPM_MAX_COMMAND_SIZE),
+            response: Zeroizing::new(Vec::with_capacity(TPM_MAX_COMMAND_SIZE)),
         })
     }
 }
 
 impl TpmTransport for TpmTbsDevice {
     fn send(&mut self, frame: &[u8]) -> Result<(), TpmDeviceError> {
+        self.response.as_mut_slice().zeroize();
         self.response.clear();
 
         let command_len = u32::try_from(frame.len()).map_err(|_| {
@@ -130,7 +132,7 @@ impl TpmTransport for TpmTbsDevice {
             )
         };
         if result != TBS_SUCCESS {
-            self.response.clear();
+            self.response.zeroize();
             return Err(tbs_error("Tbsip_Submit_Command", result));
         }
 
@@ -139,22 +141,22 @@ impl TpmTransport for TpmTbsDevice {
     }
 
     fn recv(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError> {
-        // Hand the response over without copying. The caller's previous buffer
-        // is kept for the next send(), and is emptied so that a recv() without
-        // a send() in between fails instead of returning stale data.
-        std::mem::swap(&mut self.response, buf);
-        self.response.clear();
-
-        let size = frame_size(buf)?;
-        if buf.len() < size {
+        buf.as_mut_slice().zeroize();
+        buf.clear();
+        let size = frame_size(&self.response).inspect_err(|_| self.response.zeroize())?;
+        let actual = self.response.len();
+        if actual < size {
+            self.response.zeroize();
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
-        if buf.len() > size {
+        if actual > size {
+            self.response.zeroize();
             return Err(TpmDeviceError::Unmarshal(TpmError::TrailingData {
                 offset: size,
-                actual: buf.len() - size,
+                actual: actual - size,
             }));
         }
+        std::mem::swap(buf, &mut self.response);
         Ok(())
     }
 }

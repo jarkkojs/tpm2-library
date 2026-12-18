@@ -17,7 +17,8 @@ use std::{
 };
 
 use crate::{TPM_HEADER_SIZE, TpmDeviceError, TpmTransport, frame_size};
-use tpm2_protocol::TpmError;
+use tpm2_protocol::{TpmError, constant::TPM_MAX_COMMAND_SIZE};
+use zeroize::Zeroize;
 
 impl From<nix::Error> for TpmDeviceError {
     fn from(err: nix::Error) -> Self {
@@ -73,6 +74,38 @@ impl TpmPosixDevice {
             Ok(0)
         }
     }
+
+    fn receive_frame(&mut self, buf: &mut [u8]) -> Result<usize, TpmDeviceError> {
+        let start_time = Instant::now();
+        let mut total_size: Option<usize> = None;
+        let mut used = 0;
+
+        loop {
+            if (self.interrupted)() {
+                return Err(TpmDeviceError::Interrupted);
+            }
+            if start_time.elapsed() > self.timeout {
+                return Err(TpmDeviceError::Timeout);
+            }
+
+            used += self.receive(&mut buf[used..])?;
+            if total_size.is_none() && used >= TPM_HEADER_SIZE {
+                total_size = Some(frame_size(&buf[..used])?);
+            }
+
+            if let Some(size) = total_size {
+                if used == size {
+                    return Ok(size);
+                }
+                if used > size {
+                    return Err(TpmDeviceError::Unmarshal(TpmError::TrailingData {
+                        offset: size,
+                        actual: used - size,
+                    }));
+                }
+            }
+        }
+    }
 }
 
 impl TpmTransport for TpmPosixDevice {
@@ -83,41 +116,10 @@ impl TpmTransport for TpmPosixDevice {
     }
 
     fn recv(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError> {
-        buf.clear();
-        let start_time = Instant::now();
-        let mut total_size: Option<usize> = None;
-        let mut temp_buf = [0u8; 1024];
-
-        loop {
-            if (self.interrupted)() {
-                return Err(TpmDeviceError::Interrupted);
-            }
-            if start_time.elapsed() > self.timeout {
-                return Err(TpmDeviceError::Timeout);
-            }
-
-            let n = self.receive(&mut temp_buf)?;
-            if n > 0 {
-                buf.extend_from_slice(&temp_buf[..n]);
-            }
-
-            if total_size.is_none() && buf.len() >= TPM_HEADER_SIZE {
-                total_size = Some(frame_size(buf)?);
-            }
-
-            if let Some(size) = total_size {
-                if buf.len() == size {
-                    break;
-                }
-                if buf.len() > size {
-                    return Err(TpmDeviceError::Unmarshal(TpmError::TrailingData {
-                        offset: size,
-                        actual: buf.len() - size,
-                    }));
-                }
-            }
-        }
-
+        buf.as_mut_slice().zeroize();
+        buf.resize(TPM_MAX_COMMAND_SIZE, 0);
+        let size = self.receive_frame(buf).inspect_err(|_| buf.zeroize())?;
+        buf.truncate(size);
         Ok(())
     }
 }
