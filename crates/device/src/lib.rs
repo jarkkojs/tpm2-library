@@ -204,7 +204,7 @@ pub trait TpmTransport {
     fn recv(&mut self, buf: &mut Vec<u8>) -> Result<(), TpmDeviceError>;
 }
 
-const TPM_HEADER_SIZE: usize = 10;
+const TPM_HEADER_SIZE: usize = tpm2_protocol::frame::TPM_HEADER_SIZE as usize;
 
 /// Returns the total frame length declared by a TPM frame header.
 ///

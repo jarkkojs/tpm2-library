@@ -19,7 +19,8 @@ pub(crate) use self::unmarshal::TpmDispatch;
 
 use crate::constant::MAX_SESSIONS;
 
-const TPM_HEADER_SIZE: u32 = 10;
+/// Wire size in bytes of a TPM command or response header.
+pub const TPM_HEADER_SIZE: u32 = 10;
 
 /// A fixed-capacity list for command authorization sessions.
 pub type TpmAuthCommands = TpmList<crate::data::TpmsAuthCommand, MAX_SESSIONS>;
