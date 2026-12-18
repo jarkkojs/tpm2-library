@@ -7,7 +7,6 @@ use std::fmt::Debug;
 use tpm2_protocol::{
     TpmError, TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
     basic::{TpmHandle, TpmInt32, TpmUint16, TpmUint32},
-    constant::TPM_MAX_COMMAND_SIZE,
     data::{
         Tpm2bDigest, Tpm2bMaxBuffer, Tpm2bName, Tpm2bPublic, TpmCc, TpmEo, TpmiYesNo, TpmlDigest,
         TpmlPcrSelection, TpmtSignature,
@@ -22,14 +21,48 @@ use tpm2_protocol::{
 };
 
 const ZERO_HANDLE: TpmHandle = TpmUint32::new(0);
+const POLICY_HEADER_SIZE: usize = TpmCc::SIZE + TpmUint32::SIZE;
 
 /// A trait representing a single TPM policy command step.
 pub trait VtpmPolicyCommand: Debug + Send + Sync {
     /// Returns the TPM command code.
     fn cc(&self) -> TpmCc;
 
-    /// Returns marshaled body.
+    /// Returns the marshaled body. For compatibility, typed commands log
+    /// encoding failures and return an empty vector. Prefer [`Self::try_body`].
     fn body(&self) -> Vec<u8>;
+
+    /// Returns the marshaled body without the command code or size prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the command exceeds the cache record limit,
+    /// encoding fails, or the size differs from [`Self::len`].
+    fn try_body(&self) -> Result<Vec<u8>, VtpmError> {
+        let size = self.len();
+        if size > crate::MAX_RECORD_SIZE {
+            return Err(VtpmError::RecordTooLarge(size));
+        }
+        let len = size
+            .checked_sub(POLICY_HEADER_SIZE)
+            .ok_or_else(|| VtpmError::InvalidPolicy(self.cc()))?;
+        let mut body = vec![0; len];
+        let mut writer = TpmWriter::new(&mut body);
+        self.marshal_body(&mut writer).map_err(VtpmError::Marshal)?;
+        if writer.len() != len {
+            return Err(VtpmError::InvalidPolicy(self.cc()));
+        }
+        Ok(body)
+    }
+
+    /// Writes the command body without its command code or size prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns the encoding error if the body is invalid or does not fit.
+    fn marshal_body(&self, writer: &mut TpmWriter) -> Result<(), TpmError> {
+        writer.write_bytes(&self.body())
+    }
 
     /// Returns the length of the marshaled command (CC + size + body) in bytes.
     fn len(&self) -> usize;
@@ -305,13 +338,19 @@ pub(crate) fn vtpm_marshal_policy_list(
     count.marshal(writer).map_err(VtpmError::Marshal)?;
 
     for command in policies {
-        command.cc().marshal(writer).map_err(VtpmError::Marshal)?;
-
-        let body = command.body();
-        let body_len =
-            TpmUint32::try_from(body.len()).map_err(|_| VtpmError::RecordTooLarge(body.len()))?;
+        let cc = command.cc();
+        let len = command
+            .len()
+            .checked_sub(POLICY_HEADER_SIZE)
+            .ok_or(VtpmError::InvalidPolicy(cc))?;
+        let body_len = TpmUint32::try_from(len).map_err(|_| VtpmError::RecordTooLarge(len))?;
+        cc.marshal(writer).map_err(VtpmError::Marshal)?;
         body_len.marshal(writer).map_err(VtpmError::Marshal)?;
-        writer.write_bytes(&body).map_err(VtpmError::Marshal)?;
+        let start = writer.len();
+        command.marshal_body(writer).map_err(VtpmError::Marshal)?;
+        if writer.len().checked_sub(start) != Some(len) {
+            return Err(VtpmError::InvalidPolicy(cc));
+        }
     }
     Ok(())
 }
@@ -370,8 +409,12 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
         self.body.clone()
     }
 
+    fn marshal_body(&self, writer: &mut TpmWriter) -> Result<(), TpmError> {
+        writer.write_bytes(&self.body)
+    }
+
     fn len(&self) -> usize {
-        TpmCc::SIZE + TpmUint32::SIZE + self.body.len()
+        POLICY_HEADER_SIZE + self.body.len()
     }
 
     #[allow(clippy::too_many_lines)]
@@ -518,24 +561,18 @@ impl VtpmPolicyCommand for VtpmPolicyAuthorizeCommand {
     }
 
     fn body(&self) -> Vec<u8> {
-        let mut buf = vec![0u8; TPM_MAX_COMMAND_SIZE];
-        let len = {
-            let mut writer = TpmWriter::new(&mut buf);
-            if self.marshal(&mut writer).is_err() {
-                return Vec::new();
-            }
-            writer.len()
-        };
-        buf.truncate(len);
-        buf
+        self.try_body().unwrap_or_else(|error| {
+            log::error!("PolicyAuthorize: {error:#}");
+            Vec::new()
+        })
+    }
+
+    fn marshal_body(&self, writer: &mut TpmWriter) -> Result<(), TpmError> {
+        self.marshal(writer)
     }
 
     fn len(&self) -> usize {
-        TpmCc::SIZE
-            + TpmUint32::SIZE
-            + self.key_sign.len()
-            + self.policy_ref.len()
-            + self.policy_signature.len()
+        POLICY_HEADER_SIZE + TpmSized::len(self)
     }
 
     fn to_command(&self) -> Result<TpmCommandValue, VtpmError> {
@@ -596,24 +633,18 @@ impl VtpmPolicyCommand for VtpmPolicySecretCommand {
     }
 
     fn body(&self) -> Vec<u8> {
-        let mut buf = vec![0u8; TPM_MAX_COMMAND_SIZE];
-        let len = {
-            let mut writer = TpmWriter::new(&mut buf);
-            if self.marshal(&mut writer).is_err() {
-                return Vec::new();
-            }
-            writer.len()
-        };
-        buf.truncate(len);
-        buf
+        self.try_body().unwrap_or_else(|error| {
+            log::error!("PolicySecret: {error:#}");
+            Vec::new()
+        })
+    }
+
+    fn marshal_body(&self, writer: &mut TpmWriter) -> Result<(), TpmError> {
+        self.marshal(writer)
     }
 
     fn len(&self) -> usize {
-        TpmCc::SIZE
-            + TpmUint32::SIZE
-            + self.object_handle_hint.len()
-            + self.object_name.len()
-            + self.policy_ref.len()
+        POLICY_HEADER_SIZE + TpmSized::len(self)
     }
 
     fn to_command(&self) -> Result<TpmCommandValue, VtpmError> {

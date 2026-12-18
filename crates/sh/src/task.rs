@@ -277,7 +277,7 @@ impl TaskState<'_> {
         let mut policy = Vec::new();
         let mut prefix = None;
         for cmd in self.save_vtpm_policy(device, commands)? {
-            let step = TpmKeyPolicyCommand::new(cmd.cc(), cmd.body());
+            let step = TpmKeyPolicyCommand::new(cmd.cc(), cmd.try_body()?);
             if step.cc() == TpmCc::PolicyOr {
                 paths.push(TpmKeyAuthPolicy::new(None, std::mem::take(&mut policy)));
                 prefix = Some(step);
@@ -652,7 +652,7 @@ impl TaskState<'_> {
         session: TpmHandle,
         vtpm_cmd: &dyn VtpmPolicyCommand,
     ) -> Result<()> {
-        let body = vtpm_cmd.body();
+        let body = vtpm_cmd.try_body()?;
         let (vtpm_secret_cmd, rest) = VtpmPolicySecretCommand::unmarshal(&body)?;
 
         if !rest.is_empty() {

@@ -76,7 +76,7 @@ fn try_path(device: &mut TpmDevice, session: &TpmPolicySession, path: &[Step]) -
             .map_err(device_err)?;
         return Ok(true);
     }
-    let body = last.body();
+    let body = last.try_body()?;
     let (auth, rest) = VtpmPolicyAuthorizeCommand::unmarshal(&body)?;
     ensure!(rest.is_empty(), "trailing PolicyAuthorize data");
     authorize(device, session.handle(), auth)
