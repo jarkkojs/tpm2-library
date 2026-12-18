@@ -24,6 +24,12 @@ fn list(directory: &Path) -> Result<(), VtpmError> {
 }
 ```
 
+Use `VtpmCache::from_snapshot` only after a complete scan of persistent TPM
+handles. It compares each cached Name with the live Name at the same handle
+and removes missing or replaced objects and their descendants. If discovery
+fails, do not pass a partial map. For offline use, `VtpmCache::new` skips
+this comparison.
+
 ## Save and restore a context
 
 1. Save the transient object's context on the TPM. Pass the result to

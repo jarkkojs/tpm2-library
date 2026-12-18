@@ -327,10 +327,7 @@ impl<'a> VtpmCache<'a> {
         handles: HashMap<Tpm2bName, TpmHandle>,
     ) -> Result<Self, VtpmError> {
         for handle in handles.values() {
-            let ht = (handle.value() >> 24) as u8;
-            if ht != TpmHt::Persistent as u8 {
-                return Err(VtpmError::InvalidHandleType(ht));
-            }
+            Self::check_persistent(*handle)?;
         }
 
         fs::create_dir_all(cache_dir)?;
@@ -354,6 +351,49 @@ impl<'a> VtpmCache<'a> {
         }
 
         Ok(cache)
+    }
+
+    /// Opens a cache using a complete snapshot of persistent handles and Names.
+    /// Unlike [`Self::new`], this removes records for missing or replaced
+    /// persistent objects and their descendants. Never pass a partial snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for non-persistent handles or if opening the cache or
+    /// removing stale records fails.
+    pub fn from_snapshot(
+        cache_dir: &'a Path,
+        snapshot: HashMap<TpmHandle, Tpm2bName>,
+    ) -> Result<Self, VtpmError> {
+        for &handle in snapshot.keys() {
+            Self::check_persistent(handle)?;
+        }
+        let mut cache = Self::new(cache_dir, HashMap::new())?;
+        let stale: Vec<_> = cache
+            .names
+            .iter()
+            .filter_map(|(&handle, name)| {
+                (handle.value() >> 24 == TpmHt::Persistent as u32
+                    && snapshot.get(&handle) != Some(name))
+                .then_some(handle)
+            })
+            .collect();
+        for handle in stale {
+            log::debug!("dropping stale persistent entry {handle:08x}");
+            cache.remove(handle)?;
+        }
+        for (handle, name) in snapshot {
+            cache.handles.entry(name).or_insert(handle);
+        }
+        Ok(cache)
+    }
+
+    fn check_persistent(handle: TpmHandle) -> Result<(), VtpmError> {
+        let ht = (handle.value() >> 24) as u8;
+        if ht != TpmHt::Persistent as u8 {
+            return Err(VtpmError::InvalidHandleType(ht));
+        }
+        Ok(())
     }
 
     fn cache_dir(&self) -> &Path {
@@ -600,10 +640,7 @@ impl<'a> VtpmCache<'a> {
         parent_public: &TpmtPublic,
         policy: Option<&[Box<dyn VtpmPolicyCommand>]>,
     ) -> Result<(), VtpmError> {
-        let ht = (handle.value() >> 24) as u8;
-        if ht != TpmHt::Persistent as u8 {
-            return Err(VtpmError::InvalidHandleType(ht));
-        }
+        Self::check_persistent(handle)?;
 
         let key = VtpmKey {
             version: TpmUint32::new(VERSION),
@@ -667,6 +704,7 @@ impl<'a> VtpmCache<'a> {
                         self.publish_name(key.handle, name);
                         self.contexts.insert(key.handle, key);
                     }
+                    Err(err @ VtpmError::Io(_)) => return Err(err),
                     Err(e) => {
                         // Self-heal: a record that fails to load (stale,
                         // corrupt, trailing bytes or oversized) is unusable

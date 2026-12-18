@@ -6,6 +6,7 @@ mod authorize;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
+    path::Path,
     rc::Rc,
 };
 
@@ -85,11 +86,19 @@ impl<'a> TaskState<'a> {
     /// name for a cached key fails, or a cache operation fails.
     pub fn new(
         device: Option<Rc<RefCell<TpmDevice>>>,
-        cache: Option<VtpmCache<'a>>,
+        cache_dir: Option<&'a Path>,
         progress: Option<Box<dyn TaskStateProgress>>,
         auth_map: HashMap<TpmHandle, Auth>,
     ) -> Result<Self> {
-        let mut state = Self {
+        let cache = match (cache_dir, device.as_ref()) {
+            (Some(dir), Some(dev)) => {
+                let names = fetch_device_names(&mut dev.borrow_mut(), TpmHt::Persistent)?;
+                Some(VtpmCache::from_snapshot(dir, names)?)
+            }
+            (Some(dir), None) => Some(VtpmCache::new(dir, HashMap::new())?),
+            (None, _) => None,
+        };
+        Ok(Self {
             device,
             cache,
             progress,
@@ -99,16 +108,7 @@ impl<'a> TaskState<'a> {
             virt_handles: HashMap::new(),
             phys_handles: HashSet::new(),
             auth_map,
-        };
-
-        if state.cache.is_some()
-            && let Some(device_rc) = state.device.clone()
-        {
-            let mut dev = device_rc.borrow_mut();
-            state.validate_persistent_handles(&mut dev)?;
-        }
-
-        Ok(state)
+        })
     }
 
     /// Removes a session from the task's state and flushes it from the TPM.
@@ -550,56 +550,6 @@ impl<'a> TaskState<'a> {
         }
 
         Ok(vtpm_policy)
-    }
-
-    /// Best-effort validation of persistent handles in the vTPM cache.
-    ///
-    /// For each cached entry whose vhandle is in the persistent handle range,
-    /// this:
-    ///    * checks whether the TPM still has an object at that handle
-    ///    * compares the cached public area against the TPM's view by name
-    ///      (`Tpm2bName`)
-    ///    * removes the cache entry when the handle is gone or the name changes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if computing the cached name fails or removing an entry
-    /// from the cache fails.
-    fn validate_persistent_handles(&mut self, device: &mut TpmDevice) -> Result<()> {
-        let Some(cache) = self.cache.as_mut() else {
-            return Ok(());
-        };
-        let mut persistent_vhandles = Vec::new();
-        for (vhandle, _) in cache.key_iter() {
-            if handle_type(vhandle.value()) == Some(TpmHt::Persistent) {
-                persistent_vhandles.push(vhandle);
-            }
-        }
-
-        for vhandle in persistent_vhandles {
-            let Some(key) = cache.find_by_handle(vhandle) else {
-                continue;
-            };
-
-            match device.read_public(vhandle) {
-                Ok((_public, name_on_tpm)) => {
-                    let cached_name = tpm_make_name(key.public())?;
-
-                    if cached_name != name_on_tpm {
-                        log::debug!("dropping stale persistent entry {vhandle:08x}: name mismatch");
-                        cache.remove(vhandle)?;
-                    }
-                }
-                Err(e) => {
-                    log::debug!(
-                        "dropping stale persistent entry {vhandle:08x}: read_public failed: {e}"
-                    );
-                    cache.remove(vhandle)?;
-                }
-            }
-        }
-
-        Ok(())
     }
 
     fn refresh_key(

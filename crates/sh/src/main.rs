@@ -43,8 +43,6 @@ use std::{
 use argh::{EarlyExit, FromArgs};
 use indicatif::ProgressBar;
 use tpm2_device::TpmDevice;
-use tpm2_protocol::data::TpmHt;
-use tpm2_vtpm::VtpmCache;
 
 /// A global flag to signal graceful teardown of the application.
 ///
@@ -201,25 +199,12 @@ fn run_task(
     writer: &mut dyn std::io::Write,
     is_tty: bool,
 ) -> Result<()> {
-    let cache = if let Some(vtpm_dir) = vtpm_dir {
-        let persistent_handles = if let Some(device_rc) = &shared_device {
-            let mut device = device_rc.borrow_mut();
-            let name_map = command::common::fetch_device_names(&mut device, TpmHt::Persistent)?;
-            name_map.into_iter().map(|(h, name)| (name, h)).collect()
-        } else {
-            HashMap::new()
-        };
-        Some(VtpmCache::new(vtpm_dir, persistent_handles)?)
-    } else {
-        None
-    };
-
     let progress: Option<Box<dyn TaskStateProgress>> = if is_tty {
         Some(Box::new(CliProgress(ProgressBar::new_spinner())))
     } else {
         None
     };
 
-    let mut job = TaskState::new(shared_device, cache, progress, auth_map)?;
+    let mut job = TaskState::new(shared_device, vtpm_dir, progress, auth_map)?;
     command.run(&mut job, writer, is_tty)
 }

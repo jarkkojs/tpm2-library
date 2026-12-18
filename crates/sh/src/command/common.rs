@@ -18,16 +18,16 @@ use std::{
     str::FromStr,
 };
 use tpm2_crypto::{TpmPublicTemplate, tpm_make_name};
-use tpm2_device::TpmDevice;
+use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_policy_language::{TpmCompiledPolicy, TpmPolicyContext, TpmPolicyExpression};
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
     constant::MAX_DIGEST_SIZE,
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bName, Tpm2bPublic, Tpm2bSensitiveCreate, TpmAlgId,
-        TpmEccCurve, TpmHt, TpmRh, TpmaObject, TpmlPcrSelection, TpmsEccParms, TpmsEccPoint,
-        TpmtEccScheme, TpmtKdfScheme, TpmtPublic, TpmtSymDefObject, TpmuPublicId, TpmuPublicParms,
-        TpmuSymKeyBits, TpmuSymMode,
+        TpmEccCurve, TpmHt, TpmRcBase, TpmRh, TpmaObject, TpmlPcrSelection, TpmsEccParms,
+        TpmsEccPoint, TpmtEccScheme, TpmtKdfScheme, TpmtPublic, TpmtSymDefObject, TpmuPublicId,
+        TpmuPublicParms, TpmuSymKeyBits, TpmuSymMode,
     },
     frame::{
         TpmAuthCommands, TpmCommandValue as TpmCommand, TpmCreatePrimaryCommand,
@@ -408,18 +408,33 @@ pub fn resolve_public_template(
 ///
 /// # Errors
 ///
-/// Returns an error if fetching handles fails.
+/// Returns an error if enumeration or reading a live object fails.
 pub fn fetch_device_names(
     device: &mut TpmDevice,
     class: TpmHt,
 ) -> Result<HashMap<TpmHandle, Tpm2bName>> {
-    let mut map = HashMap::new();
     let handles = device.fetch_handles(class).map_err(device_err)?;
-
-    for h in handles {
-        if let Ok((_, name)) = device.read_public(h) {
-            map.insert(h, name);
+    let mut map = HashMap::with_capacity(handles.len());
+    for handle in handles {
+        let (public, name) = match device.read_public(handle) {
+            Ok(object) => object,
+            Err(TpmDeviceError::TpmRc(rc))
+                if matches!(rc.base(), TpmRcBase::Handle | TpmRcBase::ReferenceH0) =>
+            {
+                continue;
+            }
+            Err(err) => {
+                return Err(device_err(err))
+                    .with_context(|| format!("reading public area of {handle:08x}"));
+            }
+        };
+        if class == TpmHt::Persistent {
+            ensure!(
+                tpm_make_name(&public)? == name,
+                "object Name mismatch: {handle:08x}"
+            );
         }
+        map.insert(handle, name);
     }
 
     Ok(map)
