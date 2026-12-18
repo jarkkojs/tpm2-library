@@ -444,13 +444,10 @@ impl TpmDevice {
                 break;
             }
 
-            let Some(last) = items.last() else {
-                break;
-            };
-
+            let last = items.last().ok_or(TpmDeviceError::MissingCapability(cap))?;
             let next = next_prop(last);
             if next <= prop {
-                break;
+                return Err(TpmDeviceError::MissingCapability(cap));
             }
             prop = next;
         }
@@ -485,7 +482,7 @@ impl TpmDevice {
     pub fn fetch_handles(&mut self, class: TpmHt) -> Result<Vec<TpmHandle>, TpmDeviceError> {
         let class_prefix = (class as u32) << 24;
 
-        self.get_capability(
+        let mut handles = self.get_capability(
             TpmCap::Handles,
             class_prefix,
             Self::CAPABILITY_PAGE_SIZE,
@@ -493,14 +490,24 @@ impl TpmDevice {
                 TpmuCapabilities::Handles(handles) => Ok(handles),
                 _ => Err(TpmDeviceError::MissingCapability(TpmCap::Handles)),
             },
-            |last| last.value().saturating_add(1),
-        )
-        .map(|handles| {
-            handles
-                .into_iter()
-                .filter(|handle| handle.value() >> 24 == class as u32)
-                .collect()
-        })
+            |last| (class_prefix | (last.value() & 0x00ff_ffff)).saturating_add(1),
+        )?;
+        if class == TpmHt::Persistent {
+            if handles
+                .iter()
+                .any(|handle| handle.value() >> 24 != class as u32)
+                || !handles.is_sorted_by(|a, b| a.value() < b.value())
+            {
+                return Err(TpmDeviceError::MissingCapability(TpmCap::Handles));
+            }
+        } else {
+            handles.retain(|handle| {
+                let kind = handle.value() >> 24;
+                kind == class as u32
+                    || (class == TpmHt::LOADED_SESSION && kind == TpmHt::PolicySession as u32)
+            });
+        }
+        Ok(handles)
     }
 
     /// Retrieves all available ECC curves supported by the TPM.
