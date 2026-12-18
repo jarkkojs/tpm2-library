@@ -6,26 +6,29 @@ pub(super) mod policy;
 use crate::{
     cli::Task,
     command::common::{create_storage_primary, parent_hierarchy},
-    error::device_err,
-    handle::handle_type,
     io::read_key_input,
-    task::{Auth, TaskContext, TaskState},
+    task::{Auth, TaskContext},
 };
 use anyhow::{Context, Result, anyhow};
 use argh::FromArgs;
 use std::path::PathBuf;
-use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     TpmUnmarshal,
-    basic::{TpmHandle, TpmUint32},
+    basic::TpmUint32,
     data::{
-        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmHt, TpmtSymDefObject,
+        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmtPublic,
+        TpmtSymDefObject,
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand};
 use tpm2_vtpm::{
     MAX_POLICY_COMMANDS, VtpmError, VtpmPolicyCommand, vtpm_policy_command_from_parts,
+};
+#[cfg(target_os = "linux")]
+use {
+    crate::handle::handle_type,
+    tpm2_protocol::{basic::TpmHandle, data::TpmHt},
 };
 
 pub(super) fn replay_policy(
@@ -129,24 +132,20 @@ impl Task for Load {
         let private = Self::parse_private(tpm_key.private())?;
 
         let (device, task_state) = context.parts()?;
-        let (parent_public, parent_handle, mut auth) =
+        let (parent_handle, parent_public, mut auth) =
             if let Some(hierarchy) = parent_hierarchy(parent) {
                 // The hierarchy names the parent in the cache.
                 let handle = create_storage_primary(task_state, device, hierarchy)?;
-                (Tpm2bPublic::default(), handle, Auth::default())
+                (handle, TpmtPublic::default(), Auth::default())
             } else {
-                let (parent_public, parent_handle_ref) =
-                    Self::parent_from_handle(task_state, device, TpmUint32::new(parent))?;
-                let (parent_handle, _, auth) = task_state.resolve_auth(
-                    device,
-                    parent_handle_ref,
-                    if tpm_key.secret().is_empty() {
-                        TpmCc::Load
-                    } else {
-                        TpmCc::Import
-                    },
-                )?;
-                (parent_public, parent_handle, auth)
+                let command = if tpm_key.secret().is_empty() {
+                    TpmCc::Load
+                } else {
+                    TpmCc::Import
+                };
+                task_state.resolve_auth_with(device, TpmUint32::new(parent), command, |public| {
+                    Ok(public.clone())
+                })?
             };
 
         let object_private = if tpm_key.secret().is_empty() {
@@ -191,7 +190,7 @@ impl Task for Load {
             device,
             object_handle,
             &cmd.in_public.inner,
-            &parent_public.inner,
+            &parent_public,
             policy_blob,
         )?;
 
@@ -339,33 +338,6 @@ impl Load {
             return Err(anyhow!("malformed data"));
         }
         Ok(private)
-    }
-
-    fn parent_from_handle(
-        task_state: &mut TaskState,
-        device: &mut TpmDevice,
-        parent: TpmHandle,
-    ) -> Result<(Tpm2bPublic, TpmHandle)> {
-        let value = parent.value();
-
-        if let Some(cache) = &task_state.cache
-            && handle_type(value) != Some(TpmHt::Persistent)
-        {
-            let key = cache
-                .find_by_handle(TpmUint32::new(value))
-                .ok_or_else(|| anyhow!("parent missing"))?;
-            Ok((
-                Tpm2bPublic {
-                    inner: key.public().clone(),
-                },
-                parent,
-            ))
-        } else {
-            let (public, _) = device
-                .read_public(TpmUint32::new(value))
-                .map_err(device_err)?;
-            Ok((Tpm2bPublic { inner: public }, parent))
-        }
     }
 }
 

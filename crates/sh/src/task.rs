@@ -242,15 +242,48 @@ impl TaskState<'_> {
         handle: TpmHandle,
         command: TpmCc,
     ) -> Result<(TpmHandle, TpmAlgId, Auth)> {
-        let (phys_handle, policy, name_alg) = self.fetch_policy(device, handle)?;
+        self.resolve_auth_with(device, handle, command, |public| Ok(public.name_alg))
+    }
 
-        if let Some(auth) = self.auth_map.get(&handle).cloned() {
-            return Ok((phys_handle, name_alg, auth));
+    pub(crate) fn resolve_auth_with<T>(
+        &mut self,
+        device: &mut TpmDevice,
+        handle: TpmHandle,
+        command: TpmCc,
+        prepare: impl FnOnce(&TpmtPublic) -> Result<T>,
+    ) -> Result<(TpmHandle, T, Auth)> {
+        let phys_handle = self.load_key_by_handle(device, handle)?;
+        let auth = self.auth_map.get(&handle).cloned();
+        let hmac = matches!(auth, Some(Auth::Hmac(_)));
+        let device_public;
+        let (public, policy) = if let Some(cache) = &self.cache
+            && handle_type(handle.value()) == Some(TpmHt::Transient)
+        {
+            let key = cache
+                .find_by_handle(handle)
+                .ok_or_else(|| anyhow!("handle not found: {handle:08x}"))?;
+            if hmac {
+                self.names.insert(phys_handle, tpm_make_name(key.public())?);
+            }
+            (key.public(), key.policy())
+        } else {
+            let (public, name) = device.read_public(phys_handle).map_err(device_err)?;
+            if hmac {
+                self.remember_object_name(phys_handle, &public, name)?;
+            }
+            device_public = public;
+            (&device_public, &[][..])
+        };
+        let prepared = prepare(public)?;
+
+        if let Some(auth) = auth {
+            return Ok((phys_handle, prepared, auth));
         }
 
         if !policy.is_empty() {
+            let policy = policy.to_vec();
             let session = TpmPolicySession::builder()
-                .with_auth_hash(name_alg)
+                .with_auth_hash(public.name_alg)
                 .open(device)
                 .map_err(device_err)?;
             if let Err(e) = self.run_policy(device, &session, &policy, command) {
@@ -261,10 +294,10 @@ impl TaskState<'_> {
             }
             let vhandle = session.handle();
             self.sessions.insert(vhandle, session);
-            return Ok((phys_handle, name_alg, Auth::Policy(vhandle)));
+            return Ok((phys_handle, prepared, Auth::Policy(vhandle)));
         }
 
-        Ok((phys_handle, name_alg, Auth::default()))
+        Ok((phys_handle, prepared, Auth::default()))
     }
 
     /// Converts policy commands to [`TpmKeyPolicyCommand`] entries for a key file.
@@ -584,49 +617,6 @@ impl TaskState<'_> {
                 _ => Err(TpmDeviceError::TpmRc(rc)),
             },
             Err(e) => Err(e),
-        }
-    }
-
-    /// Loads an object and retrieves its policy and Name algorithm.
-    ///
-    /// This loads the context associated with the handle first.
-    ///
-    /// If the handle is a vTPM handle, details are fetched from the cache.
-    /// Otherwise, details are read from the device.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if loading the context fails, the handle cannot be
-    /// found, or reading the public area fails.
-    #[allow(clippy::type_complexity)]
-    fn fetch_policy(
-        &mut self,
-        device: &mut TpmDevice,
-        handle: TpmHandle,
-    ) -> Result<(TpmHandle, Vec<Box<dyn VtpmPolicyCommand>>, TpmAlgId)> {
-        let phys_handle = self.load_key_by_handle(device, handle)?;
-        let hmac = matches!(self.auth_map.get(&handle), Some(Auth::Hmac(_)));
-        if let Some(cache) = &self.cache
-            && handle_type(handle.value()) == Some(TpmHt::Transient)
-        {
-            let key = cache
-                .find_by_handle(handle)
-                .ok_or_else(|| anyhow!("handle not found: {handle:08x}"))?;
-            if hmac {
-                self.names.insert(phys_handle, tpm_make_name(key.public())?);
-            }
-            let policy = if self.auth_map.contains_key(&handle) {
-                Vec::new()
-            } else {
-                key.policy().to_vec()
-            };
-            Ok((phys_handle, policy, key.public().name_alg))
-        } else {
-            let (public, name) = device.read_public(phys_handle).map_err(device_err)?;
-            if hmac {
-                self.remember_object_name(phys_handle, &public, name)?;
-            }
-            Ok((phys_handle, Vec::new(), public.name_alg))
         }
     }
 
