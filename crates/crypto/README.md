@@ -1,12 +1,11 @@
 # tpm2-crypto
 
-Compute TPM 2.0 object Names, hashes, message authentication codes, and
-session keys on the host. The crate uses OpenSSL. It does not open a TPM.
+`tpm2-crypto` computes TPM 2.0 object Names, hashes, HMACs and session keys
+with OpenSSL, without a TPM.
 
-## Hash several buffers
+## Digest input and output
 
-Pass the buffers in wire order. The hash covers their concatenation, without
-separators or length fields. For example, these calls both hash `abc`:
+`TpmHash` hashes buffers in order without separators or length fields.
 
 ```rust
 use tpm2_crypto::{TpmCryptoError, TpmHash};
@@ -17,35 +16,30 @@ fn main() -> Result<(), TpmCryptoError> {
     let mut bytes = [0; 32];
     let n = hash.digest_into(&[b"a", b"bc"], &mut bytes)?;
     assert_eq!(digest.as_ref(), &bytes[..n]);
-    println!("{n} bytes");
     Ok(())
 }
 ```
 
-`digest_into` writes 32 bytes here. Use `digest_tpm2b` when a TPM structure
-expects a `Tpm2bDigest`, or `digest` to keep the result in a `Vec<u8>`.
+`digest_into` returns the number of bytes written. `digest_tpm2b` returns a
+`Tpm2bDigest` and `digest` returns a `Vec<u8>`.
 
 ## Identify an object
 
-Pass the `TPMT_PUBLIC` returned by the TPM to `tpm_make_name`. The function
-marshals the public area, hashes it with `nameAlg`, and prepends the two-byte
-algorithm identifier. A SHA-256 Name is 34 bytes. The outer `TPM2B_PUBLIC`
-length is not part of the hash.
+`tpm_make_name` prepends the two-byte `nameAlg` identifier to the hash of
+the marshaled `TPMT_PUBLIC`. The hash excludes the `TPM2B_PUBLIC` length.
+A SHA-256 Name is 34 bytes.
 
-A handle can refer to a different object after a reload. Compare the Name
-with a trusted value before using the object for authorization. A creation
-template alone does not include the public key the TPM will generate.
+A reload may reassign a handle. Before authorization, compare the Name with a
+trusted value. A creation template lacks the generated public key.
 
 ## Authenticate data and derive keys
 
-`hmac_verify` returns `TpmCryptoError::MacMismatch` if the supplied tag has
-the wrong length or value. Use `hmac_into` to produce a tag in a buffer you
-own. When authorizing a command with [tpm2-device], supply trusted object
-Names. The session tracks the nonces used to authenticate each exchange.
+`hmac_into` writes the tag to the supplied buffer. `hmac_verify` returns
+`TpmCryptoError::MacMismatch` for an incorrect tag length or value.
 
-`kdfa_into` and `kdfe_into` take a key length in bits and return a byte
-count. For example, request 256 bits for a 16-byte AES key followed by a
-16-byte initialization vector. `KDFa` requires a nonempty HMAC key.
+`kdfa_into` and `kdfe_into` take a bit count and return a byte count. Request
+256 bits for a 16-byte AES key and a 16-byte initialization vector. `KDFa`
+requires a nonempty HMAC key.
 
 ## Hash selection
 

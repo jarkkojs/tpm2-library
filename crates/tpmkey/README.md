@@ -1,14 +1,12 @@
 # tpm2-tpmkey
 
-Read and write [TPMKey] files in PEM or DER format. A file describes a TPM
-object, its parent, and any policy commands needed to use it. Reading the
-file does not load the object or reveal the sealed data.
+`TpmKeyFile` encodes and decodes [TPMKey] objects, parent handles and policy
+commands in PEM or DER format. Decoding requires no TPM and does not expose
+sealed data.
 
 ## Inspect a PEM file
 
-Pass the path to a PEM file produced by `tpm2sh seal` or `tpm2sh create`.
-The program prints the object type, parent handle, and number of commands
-in the main policy. It does not open a TPM.
+`tpm2sh seal` and `tpm2sh create` produce PEM files labeled `TSS2 PRIVATE KEY`.
 
 ```rust
 use tpm2_tpmkey::TpmKeyFile;
@@ -24,8 +22,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The PEM label is `TSS2 PRIVATE KEY`. For a binary file use `from_der`.
-`to_der` and `to_pem` change the encoding, not the parent or authorization.
+Use `from_der` for binary input. `to_der` and `to_pem` preserve the parent
+handle and authorization policy.
 The `public` and `private` accessors borrow the encoded TPM values, including
 their two-byte length fields.
 
@@ -51,7 +49,7 @@ branches by position. Preserve their order when rewriting the file.
 A policy command stores the command code separately from the body. The body
 is not a command frame. Supply the session handle and authorization area
 when replaying it. `PolicyAuthorize` and `PolicySecret` use field layouts
-specific to TPMKey. See the [API reference] before constructing either body.
+specific to TPMKey.
 
 `with_owned_policy` takes ownership of a command vector. Use `with_policy`
 to keep the original vector and copy the commands into the file.

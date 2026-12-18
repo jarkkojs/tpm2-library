@@ -1,16 +1,12 @@
 # tpm2-vtpm
 
-Keep a TPM object handle across invocations of a program. `VtpmCache` maps
-virtual handles and object Names to saved contexts. The caller still needs
-the TPM to save and load those contexts.
-
-This is a context cache, not a software TPM. To serve a TPM to a virtual
-machine, see [tpm2-service] or [tpm2sh].
+`VtpmCache` maps virtual handles and object Names to saved contexts across
+processes. Restore each context on the TPM that saved it. The cache does not
+emulate a TPM.
 
 ## List cached objects
 
-Run this program with a cache directory as its argument. It prints one
-hexadecimal handle per record without querying a TPM.
+`key_iter` lists cached handles without querying a TPM.
 
 ```rust
 use std::collections::HashMap;
@@ -62,8 +58,8 @@ policy. It can hold up to 24 replay commands. Each copy of `PolicyOR` counts.
 
 `save_transient` and `save_persistent` copy borrowed policy commands. Use
 `save_transient_with_policy` or `save_persistent_with_policy` with `Cow::Owned`
-to transfer the command vector. If `flush` fails, correct the error and retry
-while the cache is open. A failed write does not replace the previous record.
+to transfer the command vector. A failed `flush` preserves the previous
+record and can be retried while the cache is open.
 
 ## See also
 

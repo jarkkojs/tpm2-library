@@ -25,8 +25,7 @@ tpm2sh \- manage TPM 2.0 objects and measurements or serve a software TPM
 .YS
 .SH DESCRIPTION
 .B tpm2sh
-executes one command on a Trusted Platform Module (TPM) 2.0 and exits.
-It reads and writes keys and sealed data in the ASN.1 TPMKey format.
+manages TPM 2.0 keys, signs messages, seals data and verifies attestations.
 On Linux the default device is the resource manager,
 .IR /dev/tpmrm0 .
 On Windows,
@@ -43,8 +42,8 @@ do not open a TPM.
 .P
 On Linux,
 .B serve
-provides a software TPM to one QEMU guest.
-It runs in the foreground and does not open the host TPM.
+emulates a TPM for one QEMU guest without opening the host TPM.
+It runs in the foreground.
 The optional
 .B selftest
 command runs the same emulator in process without QEMU.
@@ -54,11 +53,9 @@ The
 .BR import ,
 and
 .B seal
-commands write a TPMKey file.
+commands write ASN.1 TPMKey files.
 .B load
-reads the file and prints the handle of the loaded object.
-Use that handle in subsequent commands such as
-.BR unseal .
+reads a TPMKey file and prints the object handle.
 .P
 The resource manager releases transient objects when the device closes.
 To use a transient handle across invocations, give each command the same
@@ -617,9 +614,8 @@ For
 .B seal
 and
 .BR "load \-\-kernel" ,
-the argument can also be
-.BI file: path
-(see below).
+the argument also accepts
+.BI file: path\fR.
 .TP
 .BI "\-\-policy " expression
 Set the object's authorization policy.

@@ -1,14 +1,11 @@
 # tpm2-policy-language
 
-Compile a TPM 2.0 authorization policy without opening a device. The result
-contains a digest for the object's public area and commands for a policy
-session. Compilation does not authorize an operation on the TPM.
+`TpmPolicyExpression::compile` produces an `authPolicy` digest and a sequence
+of policy session commands without accessing a TPM.
 
-## Require a particular command
+## Command restriction
 
-This example restricts a policy session to `TPM2_Unseal`. It needs no object
-Names or register values, so the context can be empty. Add both
-`tpm2-policy-language` and [tpm2-protocol] to the application's dependencies.
+`cc(unseal)` requires neither object Names nor PCR values.
 
 ```rust
 use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
@@ -24,9 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The program prints `1 command, 32 bytes`. Store the digest in `authPolicy`
-at object creation. To use the policy, supply the live policy session handle
-and run the commands before the operation they authorize.
+Set `authPolicy` to the digest at object creation. Run the commands with a
+live policy session handle before the authorized operation.
 
 ## Expressions
 
@@ -54,10 +50,8 @@ alternatives:
 (pcr(sha256:7) or pcr(sha256:11)) and cc(unseal)
 ```
 
-The compiler emits a `PolicyPCR` and a `PolicyOR` for each alternative,
-then one `PolicyCommandCode`. Replay one matching branch, including its
-`PolicyOR`, followed by the common suffix. Do not execute both branches in
-sequence. The order of the digests in `PolicyOR` affects the result.
+Replay one matching `PolicyPCR` and its `PolicyOR`, then the common
+`PolicyCommandCode`. Reordering the `PolicyOR` digests changes the result.
 
 ## Supply PCR values
 

@@ -1,13 +1,10 @@
 # tpm2-device
 
-Send TPM 2.0 commands through a Linux device, Windows TPM Base Services (TBS),
-or a byte stream. `TpmDevice` runs the command. `TpmTransport` moves complete
-frames in both directions.
+`TpmDevice` exchanges TPM 2.0 command and response frames over a
+`TpmTransport`: a Linux device, Windows TPM Base Services (TBS), or a byte
+stream.
 
-## Query the TPM
-
-This program prints the algorithms reported by the TPM. It opens the Linux
-resource manager on `/dev/tpmrm0` or a TPM 2.0 context on Windows.
+## Query supported algorithms
 
 ```rust
 use tpm2_device::{TpmDevice, TpmDeviceError};
@@ -28,16 +25,15 @@ fn main() -> Result<(), TpmDeviceError> {
 }
 ```
 
-On Linux the caller needs read and write access to the device. On Windows,
-`TpmDeviceError::MissingDevice` can mean that TBS is unavailable or that no
-TPM 2.0 is present. Windows policy may restrict individual commands.
+Linux requires read and write access to the device. On Windows,
+`TpmDeviceError::MissingDevice` indicates an unavailable TBS service or a
+missing TPM 2.0. Windows policy may restrict individual commands.
 
 ## Send a command
 
-`transmit` returns a view into the device's response buffer. Unmarshal the
-body before the next command if you need to keep it. The device wipes the
-command after sending it and the response before reuse or on drop. Trace
-logs report command names and lengths, not payloads.
+`transmit` returns a borrowed response. Unmarshal retained fields before the
+next command. The device wipes commands after transmission and responses on
+reuse or drop. Trace logs contain command names and lengths, not payloads.
 
 For password or policy authorization, call `transmit_authorized` with a
 `TpmPassword` or `TpmPolicySession`. For HMAC authorization, pass a
@@ -66,10 +62,8 @@ AES-128-CFB parameter protection, then flushes the session.
 other end to receive a command with `recv_command` and send the reply with
 `send_response`. The command borrows the responder's buffer.
 
-For a service that can fail while processing a command, see the
-[command service example]. QEMU also needs a control channel for resets,
-locality changes, and descriptor passing. A frame stream alone cannot serve
-its TPM emulator backend.
+The [command service example] handles backend errors. QEMU requires a
+separate control channel for resets, locality changes, and descriptor passing.
 
 ## See also
 

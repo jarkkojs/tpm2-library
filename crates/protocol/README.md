@@ -1,12 +1,12 @@
 # tpm2-protocol
 
-Read and write TPM 2.0 messages in memory. The crate uses `core` and has no
-external dependencies. It needs neither a heap allocator nor a TPM device.
+`tpm2-protocol` encodes and decodes TPM 2.0 messages using `core` and
+caller-supplied storage. It requires no allocator or external crates.
 
 ## Inspect a command and its reply
 
-A TPM response carries a return code, but no command code. Keep the command
-code from the request to interpret the response parameters.
+Retain the request command code to decode the response parameters. The
+response header contains a return code but no command code.
 
 ```rust
 use tpm2_protocol::frame::{TpmCommand, TpmResponse};
@@ -25,30 +25,27 @@ fn main() -> TpmResult<()> {
 }
 ```
 
-The request encodes `TPM2_SelfTest` with `fullTest` clear. The program prints
-`TPM_RC_SUCCESS`. A well-formed error reply can also pass `validate`. Read
-`rc()` to determine whether the command succeeded. Neither operation checks
-a session HMAC.
+The request encodes `TPM2_SelfTest` with `fullTest` clear. `validate` accepts
+well-formed error replies. Check `rc()` for `TPM_RC_SUCCESS`. Neither method
+verifies the session HMAC.
 
 ## Read a stream of frames
 
 `cast` expects exactly one frame. It checks the envelope and borrows the
 input without copying the payload. `validate` also checks the body.
 
-For several frames in one slice, call `cast_prefix` and pass the returned
-tail to the next call. It does not read more bytes from a device. For a
-blocking stream, [tpm2-device] provides `read_frame` and `write_frame`.
+`cast_prefix` returns the first frame and the remaining bytes. For blocking
+streams, [tpm2-device] provides `read_frame` and `write_frame`.
 
-Keep the input intact while using a borrowed view. To reuse its storage,
-first unmarshal the fields you need into owned values. Decoding errors
-return `TpmError`.
+Unmarshal retained fields into owned values before reusing the input buffer.
+Decoding errors return `TpmError`.
 
 ## Encode a value
 
 `TpmSized::SIZE` gives an upper bound. `TpmSized::len` gives the encoded
 length of a particular value, including length and count fields. Construct a
 `TpmWriter` over a mutable slice, call `TpmMarshal::marshal`, and send only
-`writer.as_bytes()`. The unused part of the slice is not part of the message.
+`writer.as_bytes()`.
 
 ## Tests
 

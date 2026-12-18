@@ -1,24 +1,16 @@
 # tpm2-library
 
-`tpm2-library` provides Rust interfaces to the Trusted Platform Module (TPM)
-2.0. The workspace includes seven libraries and [tpm2sh(1)], a command-line
-utility for Linux and Windows.
-
-Use [tpm2-protocol] to inspect a TPM message in memory. Use [tpm2-device] to
-send commands through a Linux device file or Windows TPM Base Services (TBS).
-Use [tpm2-service] to serve TPM commands or connect a software TPM to QEMU.
+Rust libraries for the Trusted Platform Module (TPM) 2.0 and [tpm2sh(1)],
+a command-line utility for Linux and Windows.
 
 ## Installation
 
-Choose the x64 or ARM64 build for your system from [GitHub Releases][releases].
-Verify the download against the accompanying `.sha256` file. On Windows,
-extract the ZIP and run `.\tpm2sh.exe --version` from the `tpm2sh` directory.
-On Linux, make the AppImage executable and run it directly. See [tpm2sh] for
-PowerShell examples and installation from source.
+Download the x64 or ARM64 package from [GitHub Releases][releases]. Verify its
+`.sha256` checksum. On Linux, make the AppImage executable. On Windows,
+extract the ZIP file. [tpm2sh] lists the PowerShell commands.
 
-To install the Linux utility and its manual page, build from the repository
-root. The build requires Rust 1.95 or later, `pkg-config`, and the OpenSSL
-development files.
+Building the Linux executable and manual page requires Rust 1.95 or later,
+`pkg-config`, and the OpenSSL development files.
 
 ```sh
 make install PREFIX="$HOME/.local"
@@ -29,40 +21,34 @@ For the executable alone, run `cargo install tpm2sh`.
 
 ## Usage
 
-Decode a return code locally:
+`return-code` runs without a TPM. `algorithm` and `read` query the device.
 
 ```console
 $ tpm2sh return-code 0x101
 TPM_RC_FAILURE
+$ tpm2sh algorithm
+$ tpm2sh read
 ```
 
-List the algorithms and objects on the TPM:
+Linux defaults to `/dev/tpmrm0`; `-d device` overrides it. Windows uses TPM
+Base Services (TBS), which may restrict individual commands. Transient handles
+require the same `--vtpm` context directory across invocations.
 
-```sh
-tpm2sh algorithm
-tpm2sh read
-```
-
-On Linux, both commands open `/dev/tpmrm0`. Use `-d device` before the command
-to select another device. On Windows, both use TPM Base Services (TBS), which
-may restrict individual commands. To reuse a transient handle across commands,
-give each invocation the same `--vtpm` context directory.
+Remote attestation requires a TPM on the client (`activate`, `quote`), not on
+the server (`challenge`, `verify`). [tpm2sh(1)] lists the trust inputs and
+wire formats.
 
 ## Serve a TPM to QEMU
 
-On Linux, start one server for each guest:
+Linux only. Use a separate state directory and socket for each guest.
 
 ```sh
 tpm2sh --vtpm ./guest-state serve -s "${XDG_RUNTIME_DIR:?}/guest-tpm.sock"
 ```
 
-Here `--vtpm` selects the guest's persistent TPM state, not the context cache.
+For `serve`, `--vtpm` selects persistent guest state, not the context cache.
 Protect `guest-state/emulator.state`: it contains unencrypted hierarchy keys.
 See [QEMU setup] for the guest command line, firmware startup, and limits.
-
-Use [tpm2-service] to drive a [command service] from your own event loop.
-The caller owns I/O and backend execution. For synchronous execution,
-implement `TpmBackend`. The QEMU adapter also requires `TpmReset`.
 
 ## Libraries
 
@@ -76,10 +62,8 @@ implement `TpmBackend`. The QEMU adapter also requires `TpmReset`.
 | [tpm2-tpmkey]          | PEM and DER encodings of ASN.1 TPMKey files         |
 | [tpm2-vtpm]            | Virtual handles for saved object contexts           |
 
-`tpm2-protocol` uses `core` and caller-supplied storage. It can run on targets
-without a heap allocator. The `tpm2-service` core also runs without `std`,
-but requires an allocator for its command and reply buffers. The optional
-host adapters require `std`. The cryptographic operations use OpenSSL.
+`tpm2-protocol` requires only `core`. The `tpm2-service` core requires
+`alloc`, its host adapters require `std`, and `tpm2-crypto` requires OpenSSL.
 
 ## Build and test
 
@@ -108,13 +92,11 @@ exercise the device.
 
 ### Replaying tests
 
-On Linux, `tpm2sh selftest` runs shell commands against a fresh in-process
-instance of the `serve` emulator. It checks direct and cached operations,
-then verifies rollback against a snapshot. It never opens a TPM device or
-uses the kernel keyring.
+On Linux, `tpm2sh selftest` checks direct and cached operations and verifies
+rollback against a snapshot. It uses a fresh in-process emulator, not the host
+TPM or kernel keyring.
 
-CI uses seed `0x1234`. To replay a single case, use its reported seed and
-step count:
+Replay a case with its reported seed and step count. CI uses seed `0x1234`.
 
 ```sh
 cargo run -p tpm2sh --features selftest -- \
@@ -129,9 +111,9 @@ cargo test -p tpm2-protocol --test message --test return_code -- --seed 0x1234
 
 ## Contributing
 
-Send [pull requests][prs] against `main`. Describe the problem, the change,
-and the checks you ran. Run `make ci` before submission. For device changes,
-include the TPM model and kernel version or identify the checks you skipped.
+Run `make ci` before submitting [pull requests][prs] against `main`.
+Describe the problem, change, and test results. For device changes, include
+the TPM model, kernel version, and any skipped checks.
 
 Keep platform integration for TPM services in [tpm2-service], independent of
 `tpm2sh` and its emulator. Contributions to each crate use that crate's license.
@@ -150,8 +132,7 @@ address.
 
 ## Releases
 
-The crates share a version. Major releases may change the API or ABI. Minor
-releases add compatible interfaces. Patch releases contain fixes.
+All crates share a version. API or ABI breaks require a major release.
 
 On a clean `main` branch, run `scripts/release.sh <next-version>`. The script
 updates the version and manual page, runs CI, commits the changes, and signs a
@@ -209,12 +190,10 @@ release assets before publishing. Set `GH_REPO=OWNER/REPO` to select a fork.
 ## License
 
 The libraries use `MIT OR Apache-2.0`. `tpm2sh` uses `GPL-2.0-or-later`.
-Each crate includes the applicable license files.
 
 [tpm2-protocol]: crates/protocol
 [tpm2-device]: crates/device
 [tpm2-service]: crates/service
-[command service]: crates/service/README.md#serve-a-client
 [QEMU setup]: crates/sh/README.md#serve-a-tpm-to-qemu
 [tpm2-crypto]: crates/crypto
 [tpm2-policy-language]: crates/policy-language

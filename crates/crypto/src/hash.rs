@@ -237,10 +237,8 @@ impl TpmHash {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
-    /// hash algorithm is not recognized.
-    /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
-    /// provided key is empty.
+    /// Returns [`TpmCryptoError::InvalidHash`] for SHAKE algorithms or
+    /// [`TpmCryptoError::MissingKey`] for an empty key.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn hmac(&self, key: &[u8], data_chunks: &[&[u8]]) -> Result<Vec<u8>, TpmCryptoError> {
         let mut hmac = vec![0; self.size()];
@@ -289,8 +287,8 @@ impl TpmHash {
     ///
     /// Returns [`MacMismatch`](crate::TpmCryptoError::MacMismatch)
     /// when the HMAC does not match the expected value.
-    /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
-    /// hash algorithm is not recognized.
+    /// Returns [`TpmCryptoError::InvalidHash`] for SHAKE algorithms or
+    /// [`TpmCryptoError::MissingKey`] for an empty key.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
     pub fn hmac_verify(
         &self,
@@ -312,10 +310,8 @@ impl TpmHash {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
-    /// hash algorithm is not recognized.
-    /// Returns [`MissingKey`](crate::TpmCryptoError::MissingKey) when the
-    /// provided key is empty.
+    /// Returns [`TpmCryptoError::InvalidHash`] for SHAKE algorithms or
+    /// [`TpmCryptoError::MissingKey`] for an empty key.
     /// Returns [`InvalidKdfKeyBits`](crate::TpmCryptoError::InvalidKdfKeyBits)
     /// when `key_bits` does not fit in a TPM `UINT32`.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
@@ -420,8 +416,7 @@ impl TpmHash {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidHash`](crate::TpmCryptoError::InvalidHash) when the
-    /// hash algorithm is not recognized.
+    /// Returns [`TpmCryptoError::InvalidMessageDigestNid`] if the digest is unavailable.
     /// Returns [`InvalidKdfKeyBits`](crate::TpmCryptoError::InvalidKdfKeyBits)
     /// when `key_bits` does not fit in a TPM `UINT32`.
     /// Returns [`Openssl`](crate::TpmCryptoError::Openssl) when libcrypto fails.
