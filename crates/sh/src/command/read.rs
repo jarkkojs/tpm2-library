@@ -7,6 +7,7 @@ use crate::{
     command::print_table,
     error::device_err,
     handle::handle_type,
+    io::write_object,
     task::{TaskContext, TaskState},
 };
 use anyhow::{Result, anyhow};
@@ -19,7 +20,7 @@ use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_policy_language::TpmPolicyExpression;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint16, TpmUint32},
-    data::{TpmAlgId, TpmHt, TpmPt, TpmRcBase, TpmRh, TpmaNv, TpmtPublic},
+    data::{Tpm2bPublic, TpmAlgId, TpmHt, TpmPt, TpmRcBase, TpmRh, TpmaNv, TpmtPublic},
     frame::{TpmCommandValue as TpmCommand, TpmNvReadCommand, TpmNvReadResponse},
 };
 use tpm2_vtpm::{VtpmCache, VtpmKey, VtpmPolicyCommand};
@@ -54,9 +55,28 @@ pub struct Read {
     /// list physical transient handles instead of cached handles
     #[argh(switch)]
     pub no_cache: bool,
+
+    /// write the object's binary TPM2B_PUBLIC to standard output
+    #[argh(switch)]
+    public: bool,
 }
 
 impl Task for Read {
+    fn validate(&self) -> Result<()> {
+        if self.public {
+            let handle = self.handle.and_then(|h| h.require_value().ok());
+            anyhow::ensure!(
+                !self.no_cache
+                    && matches!(
+                        handle.and_then(handle_type),
+                        Some(TpmHt::Transient | TpmHt::Persistent)
+                    ),
+                "--public requires a transient or persistent object handle without --no-cache"
+            );
+        }
+        Ok(())
+    }
+
     fn run(
         &self,
         context: &mut TaskContext,
@@ -68,7 +88,11 @@ impl Task for Read {
             let handle_val = handle
                 .require_value()
                 .map_err(|_| anyhow!("handle pattern not allowed: {handle}"))?;
-            Self::inspect_handle(session, device, writer, handle_val, &handle.to_string())
+            if handle_type(handle_val) == Some(TpmHt::NvIndex) {
+                Self::inspect_nv_index(session, device, writer, handle_val)
+            } else {
+                self.inspect_object(session, device, writer, handle_val)
+            }
         } else {
             Self::list_handles(session, device, writer, is_tty, self.no_cache)
         }
@@ -76,20 +100,6 @@ impl Task for Read {
 }
 
 impl Read {
-    fn inspect_handle(
-        session: &mut TaskState,
-        device: &mut TpmDevice,
-        writer: &mut dyn std::io::Write,
-        handle_val: u32,
-        handle_str: &str,
-    ) -> Result<()> {
-        if handle_type(handle_val) == Some(TpmHt::NvIndex) {
-            Self::inspect_nv_index(session, device, writer, handle_val)
-        } else {
-            Self::inspect_object(session, device, writer, handle_val, handle_str)
-        }
-    }
-
     fn hierarchy_name(rh: TpmRh) -> &'static str {
         match rh {
             TpmRh::Owner => "owner",
@@ -132,47 +142,58 @@ impl Read {
     }
 
     fn inspect_object(
+        &self,
         session: &mut TaskState,
         device: &mut TpmDevice,
         writer: &mut dyn std::io::Write,
         handle_val: u32,
-        handle_str: &str,
     ) -> Result<()> {
         let handle = TpmHandle::new(handle_val);
         let device_public;
-        let (public, hierarchy_str, parent_str, policy_str) = if let Some(cache) = &session.cache
-            && let Some(key) = cache.find_by_handle(handle)
-        {
-            let public = key.public();
-            let hierarchy_str =
-                Self::resolve_hierarchy_str(Some(key.context().hierarchy), handle_val);
-            let parent_str = Self::resolve_parent_str(cache, key);
-            let policy_str = Self::format_policy(key.policy())
-                .unwrap_or_else(|| hex::encode(public.auth_policy));
-            (public, hierarchy_str, parent_str, policy_str)
+        let cached = session
+            .cache
+            .as_ref()
+            .and_then(|cache| cache.find_by_handle(handle).map(|key| (cache, key)));
+        let public = if let Some((_, key)) = cached {
+            key.public()
         } else {
             match device.read_public(handle) {
-                Ok((public, _)) => {
-                    let hierarchy_str = Self::resolve_hierarchy_str(None, handle_val);
-                    let policy_str = hex::encode(public.auth_policy);
+                Ok((public, name)) => {
+                    if self.public {
+                        anyhow::ensure!(
+                            tpm_make_name(&public)? == name,
+                            "object Name mismatch: {handle_val:08x}"
+                        );
+                    }
                     device_public = public;
-                    (
-                        &device_public,
-                        hierarchy_str,
-                        "unknown".to_string(),
-                        policy_str,
-                    )
+                    &device_public
                 }
                 Err(TpmDeviceError::TpmRc(rc))
                     if rc.base() == TpmRcBase::Handle || rc.base() == TpmRcBase::ReferenceH0 =>
                 {
-                    return Err(anyhow!("unknown handle: {handle_str}"));
+                    return Err(anyhow!("unknown handle: {handle_val:08x}"));
                 }
                 Err(e) => return Err(device_err(e)),
             }
         };
+        if self.public {
+            writer.write_all(&write_object(&Tpm2bPublic {
+                inner: public.clone(),
+            })?)?;
+            writer.flush()?;
+            return Ok(());
+        }
 
         let alg_str = Self::format_algorithm(public);
+        let hierarchy_str =
+            Self::resolve_hierarchy_str(cached.map(|(_, key)| key.context().hierarchy), handle_val);
+        let parent_str = cached.map_or_else(
+            || "unknown".to_string(),
+            |(cache, key)| Self::resolve_parent_str(cache, key),
+        );
+        let policy_str = cached
+            .and_then(|(_, key)| Self::format_policy(key.policy()))
+            .unwrap_or_else(|| hex::encode(public.auth_policy));
 
         writeln!(writer, "algorithm: {alg_str}")?;
         writeln!(writer, "hierarchy: {hierarchy_str}")?;
