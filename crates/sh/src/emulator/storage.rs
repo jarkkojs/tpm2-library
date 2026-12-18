@@ -21,13 +21,14 @@ use zeroize::Zeroizing;
 pub(crate) struct PersistentEmulator {
     directory: File,
     emulator: Emulator,
+    startup_clear: bool,
 }
 
 impl PersistentEmulator {
     const STATE: &str = "emulator.state";
     const TEMP: &str = ".emulator.state.tmp";
 
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path, startup_clear: bool) -> Result<Self> {
         DirBuilder::new().recursive(true).mode(0o700).create(path)?;
         let directory = File::options()
             .read(true)
@@ -63,6 +64,7 @@ impl PersistentEmulator {
         };
         let mut server = Self {
             directory,
+            startup_clear,
             emulator: Emulator {
                 objects,
                 ..Emulator::default()
@@ -98,8 +100,7 @@ impl PersistentEmulator {
 
 impl TpmBackend for PersistentEmulator {
     fn reset(&mut self) -> Result<(), TpmRc> {
-        self.emulator.reset();
-        Ok(())
+        self.emulator.reset(self.startup_clear)
     }
 }
 

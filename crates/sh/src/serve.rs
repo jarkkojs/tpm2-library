@@ -17,11 +17,13 @@ use tpm2_service::Qemu;
 pub struct Serve {
     #[argh(option, short = 's', description = "path for the QEMU control socket")]
     socket: PathBuf,
+    #[argh(switch, description = "issue Startup(CLEAR) on cold boot")]
+    startup_clear: bool,
 }
 
 impl Serve {
     pub(crate) fn run(&self, directory: &Path) -> Result<()> {
-        let mut emulator = PersistentEmulator::open(directory)
+        let mut emulator = PersistentEmulator::open(directory, self.startup_clear)
             .with_context(|| format!("cannot open emulator state in {}", directory.display()))?;
         Qemu::serve(&self.socket, &mut emulator, &TEARDOWN)
             .with_context(|| format!("cannot serve QEMU on {}", self.socket.display()))

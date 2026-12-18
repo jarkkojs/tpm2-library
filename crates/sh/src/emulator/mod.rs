@@ -61,10 +61,19 @@ impl Emulator {
         })
     }
 
-    pub(crate) fn reset(&mut self) {
-        if matches!(self.power, Power::Started) {
-            self.power = Power::Cold;
+    pub(crate) fn reset(&mut self, startup_clear: bool) -> Result<(), TpmRc> {
+        if matches!(self.power, Power::Resume) {
+            return Ok(());
         }
+        self.power = Power::Cold;
+        if startup_clear {
+            let request = TpmStartupCommand {
+                handles: [],
+                startup_type: TpmSu::Clear,
+            };
+            self.startup(request, 0)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn execute(&mut self, locality: u8, frame: &[u8], buf: &mut Zeroizing<Vec<u8>>) {
