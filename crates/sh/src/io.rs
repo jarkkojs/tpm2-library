@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use std::{
     fs,
@@ -127,11 +127,11 @@ pub(crate) fn read_key_input(input: Option<&Path>) -> Result<Zeroizing<Vec<u8>>>
 
 /// Read files verbatim. Allow a final CRLF on stdin even at the payload limit.
 pub(crate) fn read_file_input(input: Option<&Path>, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
-    if let Some(path) = input {
-        return read_bounded(fs::File::open(path)?, limit);
+    if input.is_some() {
+        return read_binary(input, limit);
     }
 
-    let mut bytes = read_bounded(io::stdin().lock(), limit + 2)?;
+    let mut bytes = read_binary(None, limit + 2)?;
     if let Ok(text) = str::from_utf8(&bytes) {
         let trimmed = text.trim_start();
         let start = text.len() - trimmed.len();
@@ -145,6 +145,16 @@ pub(crate) fn read_file_input(input: Option<&Path>, limit: usize) -> Result<Zero
     Ok(bytes)
 }
 
+pub(crate) fn read_binary(input: Option<&Path>, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    match input {
+        Some(path) => {
+            let file =
+                fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+            read_bounded(file, limit).with_context(|| format!("reading {}", path.display()))
+        }
+        None => read_bounded(io::stdin().lock(), limit),
+    }
+}
 pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
     // Leave spare capacity even after the overflow probe: read_to_end must
     // never grow the allocation and release an unwiped copy of the input.

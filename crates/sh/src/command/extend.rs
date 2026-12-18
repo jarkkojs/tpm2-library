@@ -5,17 +5,12 @@ use crate::{
     cli::Task,
     error::device_err,
     handle::{Handle, handle_type},
-    io::{parse_u32, read_bounded},
+    io::{parse_u32, read_binary},
     task::TaskContext,
 };
 use anyhow::{Context, Result, ensure};
 use argh::FromArgs;
-use std::{
-    fs::File,
-    io::{self, Write},
-    path::PathBuf,
-    str::FromStr,
-};
+use std::{io::Write, path::PathBuf, str::FromStr};
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
     basic::TpmHandle,
@@ -84,10 +79,9 @@ impl Task for Extend {
             Target::Pcr { bank, .. } => bank.size(),
             Target::Nv(_) => MAX_NV_BUFFER_SIZE,
         };
-        let bytes = match (self.data.as_deref(), &self.input) {
-            (Some(data), _) => data,
-            (_, Some(path)) => &read_bounded(File::open(path)?, limit)?,
-            _ => &read_bounded(io::stdin().lock(), limit)?,
+        let bytes = match self.data.as_deref() {
+            Some(data) => data,
+            None => &read_binary(self.input.as_deref(), limit)?,
         };
         ensure!(bytes.len() <= limit, "input exceeds {limit} bytes");
         ensure!(!bytes.is_empty(), "missing input data");
