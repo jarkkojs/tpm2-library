@@ -24,7 +24,7 @@ mod expression;
 pub use error::TpmPolicyError;
 pub use expression::{TpmCompiledPolicy, TpmPolicyExpression};
 
-use std::{collections::HashMap, fmt, iter::Peekable, slice::Iter};
+use std::{collections::HashMap, fmt, iter::Peekable};
 
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
@@ -211,106 +211,62 @@ impl fmt::Display for Token<'_> {
     }
 }
 
-fn tokenize(input: &str) -> Vec<Token<'_>> {
-    let mut tokens = Vec::new();
-    let mut chars = input.char_indices().peekable();
+struct Tokens<'a>(&'a str);
 
-    while let Some((i, c)) = chars.next() {
-        match c {
-            '(' => tokens.push(Token::LParen),
-            ')' => tokens.push(Token::RParen),
-            ',' => tokens.push(Token::Comma),
-            c if c.is_whitespace() => {}
-            _ => {
-                let start = i;
-                let mut end = i + c.len_utf8();
+impl<'a> Iterator for Tokens<'a> {
+    type Item = Token<'a>;
 
-                while let Some(&(_, next_char)) = chars.peek() {
-                    if next_char.is_whitespace() || "(),".contains(next_char) {
-                        break;
-                    }
-                    let (next_i, _) = chars.next().unwrap();
-                    end = next_i + next_char.len_utf8();
-                }
+    fn next(&mut self) -> Option<Self::Item> {
+        let input = self.0.trim_start();
+        let end = match input.as_bytes().first()? {
+            b'(' | b')' | b',' => 1,
+            _ => input
+                .find(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ','))
+                .unwrap_or(input.len()),
+        };
+        let (word, rest) = input.split_at(end);
+        self.0 = rest;
+        Some(match word {
+            "(" => Token::LParen,
+            ")" => Token::RParen,
+            "," => Token::Comma,
+            "and" => Token::And,
+            "or" => Token::Or,
+            _ => Token::Ident(word),
+        })
+    }
+}
 
-                let ident_slice = &input[start..end];
-                match ident_slice {
-                    "and" => tokens.push(Token::And),
-                    "or" => tokens.push(Token::Or),
-                    _ => tokens.push(Token::Ident(ident_slice)),
-                }
-            }
+fn parse_or(
+    tokens: &mut Peekable<Tokens<'_>>,
+    context: &TpmPolicyContext,
+) -> Result<TpmPolicyExpression, TpmPolicyError> {
+    let mut expr = parse_and(tokens, context)?;
+    while tokens.next_if_eq(&Token::Or).is_some() {
+        let rhs = parse_and(tokens, context)?;
+        if let TpmPolicyExpression::Or(terms) = &mut expr {
+            terms.push(rhs);
+        } else {
+            expr = TpmPolicyExpression::Or(vec![expr, rhs]);
         }
     }
-    tokens
+    Ok(expr)
 }
 
-fn parse_expression<'a>(
-    tokens: &mut Peekable<Iter<'a, Token<'a>>>,
+fn parse_and(
+    tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
-    parse_or(tokens, context)
-}
-
-fn parse_binary_expression<'a, F, G>(
-    tokens: &mut Peekable<Iter<'a, Token<'a>>>,
-    mut operand_parser: F,
-    operator: &Token,
-    mut expression_combiner: G,
-    context: &TpmPolicyContext,
-) -> Result<TpmPolicyExpression, TpmPolicyError>
-where
-    F: FnMut(
-        &mut Peekable<Iter<'a, Token<'a>>>,
-        &TpmPolicyContext,
-    ) -> Result<TpmPolicyExpression, TpmPolicyError>,
-    G: FnMut(TpmPolicyExpression, TpmPolicyExpression) -> TpmPolicyExpression,
-{
-    let mut node = operand_parser(tokens, context)?;
-    while tokens.peek() == Some(&operator) {
-        tokens.next();
-        let rhs = operand_parser(tokens, context)?;
-        node = expression_combiner(node, rhs);
+    let mut expr = parse_primary(tokens, context)?;
+    while tokens.next_if_eq(&Token::And).is_some() {
+        let rhs = parse_primary(tokens, context)?;
+        if let TpmPolicyExpression::And(factors) = &mut expr {
+            factors.push(rhs);
+        } else {
+            expr = TpmPolicyExpression::And(vec![expr, rhs]);
+        }
     }
-    Ok(node)
-}
-
-fn parse_or<'a>(
-    tokens: &mut Peekable<Iter<'a, Token<'a>>>,
-    context: &TpmPolicyContext,
-) -> Result<TpmPolicyExpression, TpmPolicyError> {
-    parse_binary_expression(
-        tokens,
-        parse_and,
-        &Token::Or,
-        |lhs, rhs| match lhs {
-            TpmPolicyExpression::Or(mut terms) => {
-                terms.push(rhs);
-                TpmPolicyExpression::Or(terms)
-            }
-            _ => TpmPolicyExpression::Or(vec![lhs, rhs]),
-        },
-        context,
-    )
-}
-
-fn parse_and<'a>(
-    tokens: &mut Peekable<Iter<'a, Token<'a>>>,
-    context: &TpmPolicyContext,
-) -> Result<TpmPolicyExpression, TpmPolicyError> {
-    parse_binary_expression(
-        tokens,
-        parse_primary,
-        &Token::And,
-        |lhs, rhs| match lhs {
-            TpmPolicyExpression::And(mut factors) => {
-                factors.push(rhs);
-                TpmPolicyExpression::And(factors)
-            }
-            _ => TpmPolicyExpression::And(vec![lhs, rhs]),
-        },
-        context,
-    )
+    Ok(expr)
 }
 
 fn command_name(code: TpmCc) -> impl Iterator<Item = char> {
@@ -320,8 +276,9 @@ fn command_name(code: TpmCc) -> impl Iterator<Item = char> {
         .filter(|&ch| ch != '_')
         .map(|ch| ch.to_ascii_lowercase())
 }
-fn parse_primary<'a>(
-    tokens: &mut Peekable<Iter<'a, Token<'a>>>,
+
+fn parse_primary(
+    tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
     let token = tokens.next().ok_or(TpmPolicyError::UnexpectedEnd)?;
@@ -329,20 +286,20 @@ fn parse_primary<'a>(
     match token {
         Token::LParen => {
             let expr = parse_or(tokens, context)?;
-            if tokens.next() != Some(&Token::RParen) {
+            if tokens.next() != Some(Token::RParen) {
                 return Err(TpmPolicyError::ParenthesisMismatch);
             }
             Ok(expr)
         }
-        Token::Ident(name) => match *name {
+        Token::Ident(name) => match name {
             "authvalue" => {
-                if tokens.next() != Some(&Token::LParen) || tokens.next() != Some(&Token::RParen) {
+                if tokens.next() != Some(Token::LParen) || tokens.next() != Some(Token::RParen) {
                     return Err(TpmPolicyError::InvalidExpression);
                 }
                 Ok(TpmPolicyExpression::AuthValue)
             }
             "cc" => {
-                if tokens.next() != Some(&Token::LParen) {
+                if tokens.next() != Some(Token::LParen) {
                     return Err(TpmPolicyError::InvalidExpression);
                 }
                 let code = match tokens.next() {
@@ -350,17 +307,17 @@ fn parse_primary<'a>(
                         .iter()
                         .copied()
                         .find(|&cc| command_name(cc).eq(name.chars()))
-                        .ok_or_else(|| TpmPolicyError::InvalidToken((*name).to_owned()))?,
+                        .ok_or_else(|| TpmPolicyError::InvalidToken(name.to_owned()))?,
                     Some(token) => return Err(TpmPolicyError::InvalidToken(token.to_string())),
                     None => return Err(TpmPolicyError::UnexpectedEnd),
                 };
-                if tokens.next() != Some(&Token::RParen) {
+                if tokens.next() != Some(Token::RParen) {
                     return Err(TpmPolicyError::ParenthesisMismatch);
                 }
                 Ok(TpmPolicyExpression::CommandCode(code))
             }
-            "pcr" => Ok(parse_pcr_call(tokens, context)?),
-            "secret" => Ok(parse_secret_call(tokens, context)?),
+            "pcr" => parse_pcr_call(tokens, context),
+            "secret" => parse_secret_call(tokens, context),
             _ => parse_literal(name),
         },
         _ => Err(TpmPolicyError::InvalidToken(token.to_string())),
@@ -388,8 +345,8 @@ fn parse_digest(value: &str) -> Option<Tpm2bDigest> {
     Tpm2bDigest::try_from(&*digest).ok()
 }
 
-fn parse_pcr_call<'a>(
-    tokens: &mut Peekable<Iter<'a, Token<'a>>>,
+fn parse_pcr_call(
+    tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
     match tokens.next() {
@@ -432,8 +389,8 @@ fn parse_pcr_call<'a>(
     })
 }
 
-fn parse_secret_call<'a>(
-    tokens: &mut Peekable<Iter<'a, Token<'a>>>,
+fn parse_secret_call(
+    tokens: &mut Peekable<Tokens<'_>>,
     context: &TpmPolicyContext,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
     match tokens.next() {
@@ -449,9 +406,9 @@ fn parse_secret_call<'a>(
     let auth_handle =
         parse_or(tokens, context).map_err(|e| TpmPolicyError::InvalidToken(e.to_string()))?;
 
-    let copy_ref = if tokens.next_if_eq(&&Token::Comma).is_some() {
+    let copy_ref = if tokens.next_if_eq(&Token::Comma).is_some() {
         let ident = match tokens.next() {
-            Some(Token::Ident(s)) => *s,
+            Some(Token::Ident(s)) => s,
             Some(token) => return Err(TpmPolicyError::InvalidToken(token.to_string())),
             None => return Err(TpmPolicyError::UnexpectedEnd),
         };

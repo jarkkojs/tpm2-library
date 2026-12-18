@@ -147,9 +147,8 @@ impl TpmPolicyExpression {
         input: &str,
         context: &TpmPolicyContext,
     ) -> Result<TpmPolicyExpression, TpmPolicyError> {
-        let tokens = crate::tokenize(input);
-        let mut iter = tokens.iter().peekable();
-        let expr = crate::parse_expression(&mut iter, context)?;
+        let mut iter = crate::Tokens(input).peekable();
+        let expr = crate::parse_or(&mut iter, context)?;
 
         match iter.next() {
             None => Ok(expr),
