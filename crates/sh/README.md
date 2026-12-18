@@ -1,10 +1,23 @@
 # tpm2sh
 
-`tpm2sh` creates keys, seals data, and reads measurements from a TPM 2.0 on
-Linux and Windows. Each invocation runs one command. See [tpm2sh(1)] for the
-command syntax, policy language, and Linux trusted key requirements.
+Use `tpm2sh` to create keys, seal data, and read measurements from a TPM 2.0.
+On Linux, `tpm2sh serve` also provides a software TPM for one QEMU guest.
+See [tpm2sh(1)] for command syntax, policy expressions, and exit status.
 
 ## Installation
+
+### Linux
+
+Download the AppImage for your architecture from [GitHub Releases] or install
+from source. A source build needs Rust 1.95 or later, `pkg-config`, and the
+OpenSSL development files. From the repository root, run:
+
+```sh
+make install PREFIX="$HOME/.local"
+```
+
+This installs `bin/tpm2sh` and `share/man/man1/tpm2sh.1` under `PREFIX`.
+For the executable alone, run `cargo install tpm2sh`.
 
 ### Windows
 
@@ -22,113 +35,153 @@ Set-Location tpm2sh
 .\tpm2sh.exe random 32 -O seed.bin
 ```
 
-`return-code` runs offline and prints `TPM_RC_FAILURE`. The other commands
-use Windows TPM Base Services (TBS). They require a TPM 2.0 and an available
-TBS service. Windows policy may block individual TPM commands. There is no
-`-d` option. `load --kernel`, `load --password`, `serve`, and `selftest` are
-Linux-only.
+Use a volume with persistent access control lists (ACLs), such as NTFS, for
+binary output. Windows TPM Base Services (TBS) must be running to query the
+TPM. Windows policy may restrict individual commands.
 
-Use a private directory on a volume with persistent access control lists
-(ACLs), such as NTFS. On Windows, `random -O` and `unseal -O` create a new
-file with an owner-only ACL. Neither command replaces an existing file.
+## Query a device
 
-### Linux
-
-```sh
-cargo install tpm2sh
+```console
+$ tpm2sh return-code 0x101
+TPM_RC_FAILURE
+$ tpm2sh -d /dev/tpmrm0 algorithm
 ```
 
-To install the executable and manual page from source, run `make install`
-at the repository root. The default device is `/dev/tpmrm0`. Use `-d` before
-the command to select another device:
+`return-code` decodes a number without opening a device. `algorithm` lists
+algorithms supported by the TPM. `read` lists handles. Give `read` a handle
+to inspect an object or read a nonvolatile (NV) index.
 
-```sh
-tpm2sh -d /dev/tpmrm0 algorithm
-```
-
-`algorithm` lists supported algorithms. `read` lists handles. Use `read handle`
-to inspect an object or read the contents of an NV index.
+On Linux, `-d` selects a device before the command. The default is
+`/dev/tpmrm0`. Windows uses TBS and has no `-d` option. `serve`, `selftest`,
+`load --kernel`, and `load --password` are Linux-only.
 
 ## Serve a TPM to QEMU
 
-On Linux, choose a separate state directory for each guest:
+On the Linux host, choose a private state directory for each guest. Use a
+separate socket path for each running server. In one terminal, run:
 
 ```sh
-tpm2sh --vtpm ./guest-state serve --socket "$XDG_RUNTIME_DIR/tpm2sh.sock"
+socket="${XDG_RUNTIME_DIR:?}/guest-tpm.sock"
+tpm2sh --vtpm ./guest-state serve --socket "$socket"
 ```
 
-`serve` requires an explicit `--vtpm` and ignores `TPM2SH_VTPM`. It creates
-and locks the directory before opening the socket. An existing directory must
-belong to you and must not be writable by other users. The server updates
-`emulator.state` atomically and refuses to start if the file is corrupt.
-Protect this file and its backups: it contains unencrypted hierarchy keys.
-Deleting the file gives the guest a new TPM identity on the next start.
-
-In another terminal, add these options to the QEMU command line:
+Wait for `listening on` before starting QEMU. In another terminal, boot an
+existing x86-64 guest from `guest.qcow2`:
 
 ```sh
--chardev socket,id=chrtpm,path="$XDG_RUNTIME_DIR/tpm2sh.sock" \
--tpmdev emulator,id=tpm0,chardev=chrtpm \
--device tpm-crb,tpmdev=tpm0
+socket="${XDG_RUNTIME_DIR:?}/guest-tpm.sock"
+qemu-system-x86_64 -machine q35 -m 2G \
+    -drive file=guest.qcow2,format=qcow2,if=virtio \
+    -chardev socket,id=chrtpm,path="$socket" \
+    -tpmdev emulator,id=tpm0,chardev=chrtpm \
+    -device tpm-crb,tpmdev=tpm0
 ```
 
-The emulator serves one guest and exits when QEMU disconnects. It implements
-Startup, Shutdown, SelfTest, GetCapability, GetRandom, PCR_Read, PCR_Extend,
-PCR_Event, PCR_Reset, CreatePrimary, ReadPublic, EvictControl, FlushContext,
-Create, Load, Unseal, StartAuthSession, PolicyPCR, PolicyGetDigest,
-ContextSave, and ContextLoad.
-The SHA-256 bank has 24 PCRs. At locality 0, PCRs 16 and 23 can be reset.
+To use the TIS interface, replace `tpm-crb` with `tpm-tis`. In a Linux guest
+with the corresponding TPM driver, run `tpm2sh algorithm` to check the
+connection. The guest uses its own `/dev/tpmrm0`, not the host socket.
 
-CreatePrimary accepts the `ecc-nist-p256:sha256` storage template with empty
-sensitive data and authorization. Reusing the state directory preserves the
-owner, endorsement and platform keys and up to seven persistent objects.
-The null hierarchy, three transient slots, sessions and PCRs start fresh
-with each server process.
+[tpm2-service] accepts the QEMU control connection and removes the listening
+socket. QEMU passes a second socket for command frames. The server runs in
+the foreground until QEMU disconnects or requests shutdown. Start it again
+before the next VM launch. It never opens the host TPM.
 
-`seal` and `load` support SHA-256 sealed data under a storage primary.
-The parent encrypts and authenticates the private blob. To reload a TPMKey
-file after a restart, use the same state directory and a non-null parent.
-Use `-A <handle>:<hex>` for password-protected `unseal`. PCR writes,
-CreatePrimary, EvictControl, Create, and Load require empty passwords.
+### Startup
 
-The emulator supports three unsalted, unbound SHA-256 policy or trial
-sessions. For a secret sealed with `--policy 'pcr(sha256:16)'`, use PolicyPCR
-with the original PCR selection before Unseal. A PCR update invalidates an
-outstanding assertion. Trial sessions compute digests but cannot authorize
-Unseal. Successful authorization resets a continued session and flushes a
-one-shot session. FlushContext and TPM restart also release sessions.
+Normally the firmware issues `TPM2_Startup`. If the guest kernel reports
+`TPM2_SelfTest: TPM error 256` followed by `starting up the TPM manually`,
+the firmware skipped this step. Restart the server with:
 
-Inside the guest, `--vtpm` selects the shell's separate context cache.
-ContextSave leaves the original handle loaded. ContextLoad restores a copy
-in a free transient slot. The emulator encrypts and authenticates each
-context. Contexts survive a state resume, but not Startup(CLEAR) or a new
-server process. Unlike a TPMKey file, a cached context is not a backup.
+```sh
+tpm2sh --vtpm ./guest-state serve -s "$socket" --startup-clear
+```
 
-Session contexts, HMAC sessions, and dictionary attack protection (`--lock`)
-are not supported.
+This issues `Startup(CLEAR)` at locality 0 on cold boot. Omit the option if
+firmware already initializes the TPM. After `Shutdown(STATE)`, the guest
+still issues `Startup(STATE)` to resume.
 
-The emulator does not access the host TPM or support migration. It is not a
-hardware trust anchor.
+### State files
 
-## Test the shell with the emulator
+`serve` requires `--vtpm` on the command line. It ignores `TPM2SH_VTPM`.
+The server creates and locks the directory before binding the socket. An
+existing directory must belong to you and must not be writable by others.
 
-On Linux, build with the `selftest` feature to run seeded shell commands
-against a fresh instance of the same emulator. No socket, QEMU process,
-physical TPM, or kernel keyring is needed.
+| Location              | Contents                                      |
+| --------------------- | --------------------------------------------- |
+| Host `emulator.state` | Hierarchy keys and up to 7 persistent objects |
+| Guest context cache   | Saved object contexts for later commands      |
+| Guest TPMKey file     | Object blobs, parent, and policy commands     |
+
+Protect `emulator.state` and its backups. The file contains unencrypted
+hierarchy keys. Stop the server before backing it up. The server replaces
+the file atomically and rejects corrupt state. Back up older files before
+upgrading: older versions cannot read the format written on the next update.
+
+Deleting the file gives the guest a new TPM identity. To reload sealed data
+after a restart, keep the same state directory, TPMKey file, and non-null
+parent. The owner, endorsement, and platform hierarchy keys persist. The null
+hierarchy, transient objects, sessions, and PCRs do not.
+
+Inside the guest, `--vtpm` selects a [context cache]. `ContextSave` leaves
+the original object loaded. `ContextLoad` restores a copy in a free slot.
+Saved contexts survive a state resume but not `Startup(CLEAR)` or a server
+restart. A context cache cannot replace a TPMKey file.
+
+### Emulator limits
+
+| Resource         | Supported values                                    |
+| ---------------- | --------------------------------------------------- |
+| PCR bank         | 24 SHA-256 PCRs; 16 and 23 resettable at locality 0 |
+| Storage primary  | ECC P-256 or RSA-2048 with AES-128-CFB              |
+| Transient slots  | 3, shared by primaries, sealed objects, and signers |
+| Session slots    | 3, shared by HMAC, policy, and trial sessions       |
+| Names and hashes | SHA-1, SHA-256, SHA-384, SHA-512                    |
+
+Storage primaries take empty sensitive data and authorization. Each hierarchy
+and template has its own key. The parent protects the private blob. PCRs and
+hierarchies have empty authorization values.
+
+The session hash is independent of the PCR bank. A guest can salt a session
+with a P-256 primary. Its Name algorithm determines the salt length. Linux
+can use AES-128-CFB to protect the sensitive input to `Create` and the output
+of `Unseal` and `GetRandom`. A second HMAC session can protect an `Unseal`
+response when the policy does not use `PolicyAuthValue`.
+
+`PolicyPassword` and `PolicyAuthValue` produce the same digest. The former
+requires a password in the authorization field; the latter requires an HMAC.
+`PolicyOR` accepts two to eight digests and keeps the selected branch's
+requirements. `PolicyRestart` clears assertions without replacing the session.
+A PCR update invalidates an outstanding PCR assertion. Trial sessions can
+compute a digest but cannot authorize `Unseal`.
+
+For signed policies, `LoadExternal` accepts a public P-256 signing key under
+the owner hierarchy. `VerifySignature` returns an ECDSA verification ticket
+bound to the key Name and signed digest. `PolicyAuthorize` checks the ticket,
+policy, and reference without clearing command restrictions. Tickets survive
+flushing the signer and restarting with the same state directory.
+
+The emulator does not support session contexts, binding, RSA salting,
+dictionary attack protection (`--lock`), or migration. It is not a hardware
+trust anchor. [tpm2sh(1)] lists the implemented TPM commands.
+
+## Test the shell without a device
+
+On Linux, run the shell against a fresh instance of the same emulator:
 
 ```sh
 cargo run -p tpm2sh --features selftest -- selftest --seed 0x1234
 ```
 
-Each case uses direct handles or a temporary cache. The test checks the
-loaded objects, sealed data, and PCR policies, then verifies rollback.
-If a case fails, the output includes the command to replay it.
+The default run checks eight cases of 16 steps each, then verifies rollback.
+Cases use direct handles or a temporary cache. No QEMU process, socket,
+physical TPM, or kernel keyring is needed. To repeat a failure, run the
+command printed for that case, including its seed and step count.
 
 ## Seal and unseal data
 
-This example seals three bytes under the owner hierarchy (`40000001`).
-`load` recreates the storage primary and prints a handle. `unseal` uses that
-handle and prints `aabbcc`.
+On Linux, seal three bytes under the owner hierarchy (`40000001`). `load`
+recreates the storage primary, loads the object, and prints its virtual
+handle. The last command prints `aabbcc`.
 
 ```sh
 (
@@ -144,43 +197,45 @@ handle and prints `aabbcc`.
 ```
 
 The Linux resource manager flushes transient objects when the device closes.
-`TPM2SH_VTPM` names the directory where `tpm2sh` saves their contexts between
-commands. The example removes the cache and key file on exit. To retain the
-object across resets, keep the TPMKey file and its authorization value.
+`TPM2SH_VTPM` points `load` and `unseal` at the same cache. The subshell
+removes the cache and key file on exit. To keep the object across resets,
+retain the [TPMKey file] and its authorization value.
 
-Use `-I file` to seal up to 256 bytes verbatim. `unseal -O file` and
-`random -O file` create a new file with mode `0600` on Unix or an owner-only
-ACL on Windows. Neither command overwrites an existing file.
+### Input and output
 
-`pcr-event` accepts up to 1024 bytes. Private keys, signing keys and TPMKey
-files are limited to 64 KiB each. For these inputs and `seal`, the shell trims
-whitespace from valid UTF-8 on standard input. It accepts up to two extra
-bytes before trimming to allow a final CRLF.
+Use `-I file` to preserve binary input. `seal` accepts up to 256 bytes,
+`pcr-event` up to 1024 bytes, and private keys, signing keys, and TPMKey
+files up to 64 KiB each. For these inputs, the shell trims whitespace from
+valid UTF-8 on standard input. It allows two extra bytes before trimming to
+accommodate a final CRLF.
+
+`unseal -O file` and `random -O file` create a new file with mode `0600` on
+Linux, subject to the umask, or an owner-only ACL on Windows. Neither command
+overwrites an existing file.
 
 ## Authorization
 
-`--password` sets the new object's authorization value. The global `-A` option
-supplies the value for an existing handle:
+Set a new object's authorization value with `--password`. For an existing
+handle, put `-A` before the command:
 
 | Entry             | Authorization method          |
 | ----------------- | ----------------------------- |
 | `handle:hex`      | Password                      |
 | `handle:hmac:hex` | Unsalted SHA-256 HMAC session |
 
-Both forms take the authorization value in hexadecimal. The HMAC form requires
-a nonzero value. Repeat `-A` for each handle, for example
-`-A owner:abcd -A 80000000:hmac:1234`. `TPM2SH_AUTH` accepts one entry.
-Command-line entries take precedence for the same handle. Other processes may
-have access to command arguments and environment variables.
+Supply hexadecimal values. The HMAC form requires a nonzero value. Repeat
+`-A` for several handles. `TPM2SH_AUTH` accepts one entry. A command-line
+entry for the same handle takes precedence. Other processes may be able to
+read command arguments and environment variables.
 
-An unbound HMAC session authenticates both directions. Command and response
-parameters travel in cleartext, including data returned by `unseal`.
+An unbound HMAC session authenticates both directions but does not encrypt
+parameters. This includes data returned by `unseal`.
 
 ## Policies
 
-Repeat `--policy` to require several assertions in order. Each argument forms
-one group. The following policy permits `TPM2_Unseal` when either PCR 7 or
-PCR 11 still has its value at creation:
+Each `--policy` argument adds a requirement. Within a group, `or` selects
+alternatives. This example permits only `TPM2_Unseal`, and only if PCR 7 or
+PCR 11 still has the value it held when the object was created:
 
 ```sh
 tpm2sh seal 40000001 sha256 -I secret.bin -O sealed.pem \
@@ -188,11 +243,17 @@ tpm2sh seal 40000001 sha256 -I secret.bin -O sealed.pem \
     --policy 'cc(unseal)'
 ```
 
-A hexadecimal password normally provides a separate way to open the object.
-To require both a PIN and a measured boot state, put `authvalue()` last.
-This example uses a protected file containing a printable ASCII PIN and a
-Linux kernel with embedded policy support. A final LF or CRLF in the PIN
-file is ignored:
+The cache stores the replay sequence, including a `PolicyOR` for each
+alternative. A record can hold at most 24 commands and 16 KiB in total.
+See [tpm2-policy-language] for the expression syntax.
+
+### Require both a PIN and a boot state
+
+A hexadecimal password normally provides a separate authorization path.
+To require both measurements and the PIN, put `authvalue()` last. Use a TPM
+with dictionary attack protection and a Linux kernel with embedded policy
+support. Store the printable ASCII PIN in a protected file. The shell ignores
+one final LF or CRLF.
 
 ```sh
 tpm2sh seal 40000001 sha256 -I volume.key -O vault.pem \
@@ -203,11 +264,10 @@ tpm2sh load 40000001 --kernel vault -I vault.pem --password file:/run/vault.pin
 
 ### Approve another boot state offline
 
-A signing key lets you authorize a new measurement after sealing. Protect the
-private key as an authorization credential. In this example `signer.pem` holds
-an RSA or EC private key. SHA-256 identifies the signer; SHA-384 computes the
-object's policy digest.
-On Windows, quote the entire policy argument, for example
+Seal once with a signing key so you can approve another boot state later.
+Protect `signer.pem` as an authorization credential. In this example SHA-256
+identifies the RSA or EC signer and SHA-384 computes the policy digest.
+On Windows, quote the entire argument, for example
 `'sha256:C:\keys\signer.pem:pcr(sha256:7)'`.
 
 ```sh
@@ -229,9 +289,9 @@ its original policy.
 
 ## Read random bytes
 
-`random` repeats short reads until the TPM supplies the requested count. It
-prints two hexadecimal digits per byte. `-O` creates a new binary file. On
-Linux the mode is 0600, subject to the umask.
+The first command prints 64 hexadecimal digits. The second writes 32 bytes
+to a new binary file. Both repeat short reads until the TPM supplies the
+requested byte count.
 
 ```sh
 tpm2sh random 32
@@ -249,9 +309,9 @@ TPM2SH_AUTH="owner:hmac:$auth" tpm2sh random 32 --bind owner
 
 ## Extend a PCR or an NV index
 
-These commands change TPM state. Use a test device. The first command takes a
-32-byte digest for PCR 16 in the SHA-256 bank. The second assumes an existing
-NV extend index with index writes enabled and its authorization in `auth`.
+Use a test TPM. Both commands change its state. The first takes a 32-byte
+digest for PCR 16 in the SHA-256 bank. The second requires an existing NV
+extend index with index writes enabled. Set `auth` to its authorization value.
 
 ```sh
 tpm2sh extend sha256:16 -I digest.bin
@@ -265,10 +325,11 @@ each active bank, use `pcr-event`.
 
 ## Use one Linux trusted key in two boot images
 
-The normal and recovery images can share a sealed volume key. This procedure
-requires a TPM with SHA-384 support and a kernel that reads `PolicyOR` branches
-from `TPMKey.authPolicy`. Regenerate files with inline `PolicyRestart` branches.
-Keep a separate recovery method until you have tested both images.
+To unlock the same volume in normal and recovery boots, seal its key under
+two PCR alternatives. Use a TPM with SHA-384 support and a kernel that reads
+`PolicyOR` branches from `TPMKey.authPolicy`. Regenerate older files that use
+inline `PolicyRestart` branches. Keep a separate recovery method until both
+boot paths have been tested.
 
 Boot the trusted recovery image. At the point where it would unlock the disk,
 decode the hexadecimal values of PCRs 7 and 11 and hash their concatenation:
@@ -301,8 +362,26 @@ The kernel tries the recovery branch if the normal PCR assertion fails. On
 success, `id` holds the serial number of the trusted key named `volume` in the
 user keyring. Both images can use the same dm-crypt table.
 
+## Exit status
+
+| Status | Meaning                                  |
+| ------ | ---------------------------------------- |
+| 0      | Success                                  |
+| 1      | Command failed                           |
+| 2      | Missing command or invalid command line  |
+| 130    | Interrupted by SIGINT                    |
+
+## See also
+
+[tpm2sh(1)], [tpm2-service], [tpm2-policy-language], [context cache]
+
 ## License
 
-`GPL-2.0-or-later`. See [LICENSE](LICENSE).
+[GPL-2.0-or-later](LICENSE)
 
+[GitHub Releases]: https://github.com/puavo-org/tpm2-library/releases
+[TPMKey file]: ../tpmkey/README.md
+[context cache]: ../vtpm/README.md
+[tpm2-policy-language]: ../policy-language/README.md
+[tpm2-service]: ../service/README.md
 [tpm2sh(1)]: ../../man/man1/tpm2sh.1

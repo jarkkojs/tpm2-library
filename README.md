@@ -1,11 +1,12 @@
 # tpm2-library
 
 `tpm2-library` provides Rust interfaces to the Trusted Platform Module (TPM)
-2.0. The workspace includes six libraries and [tpm2sh(1)], a command-line
+2.0. The workspace includes seven libraries and [tpm2sh(1)], a command-line
 utility for Linux and Windows.
 
 Use [tpm2-protocol] to inspect a TPM message in memory. Use [tpm2-device] to
 send commands through a Linux device file or Windows TPM Base Services (TBS).
+Use [tpm2-service] to serve TPM commands or connect a software TPM to QEMU.
 
 ## Installation
 
@@ -44,11 +45,25 @@ tpm2sh read
 
 On Linux, both commands open `/dev/tpmrm0`. Use `-d device` before the command
 to select another device. On Windows, both use TPM Base Services (TBS), which
-may restrict access to individual commands. Only Linux supports `load --kernel`,
-`serve` and the optional `selftest` command. To use transient handles across
-commands, give each invocation the same `--vtpm` directory. For `serve`,
-`--vtpm` is mandatory and stores the QEMU guest's persistent TPM state.
-See [tpm2sh] for examples.
+may restrict individual commands. To reuse a transient handle across commands,
+give each invocation the same `--vtpm` context directory.
+
+## Serve a TPM to QEMU
+
+On Linux, start one server for each guest:
+
+```sh
+tpm2sh --vtpm ./guest-state serve -s "${XDG_RUNTIME_DIR:?}/guest-tpm.sock"
+```
+
+Here `--vtpm` selects the guest's persistent TPM state, not the context cache.
+Protect `guest-state/emulator.state`: it contains unencrypted hierarchy keys.
+See [QEMU setup] for the guest command line, firmware startup, and limits.
+
+To supply your own TPM, implement `TpmService` and `TpmBackend` from
+[tpm2-service]. A [command service] for a TPM software stack needs only
+`TpmService`. It can serve a client without exposing host reset or depending
+on the shell.
 
 ## Libraries
 
@@ -56,6 +71,7 @@ See [tpm2sh] for examples.
 | ---------------------- | --------------------------------------------------- |
 | [tpm2-protocol]        | Borrowed wire views and fixed-capacity TPM types    |
 | [tpm2-device]          | Transports, command execution, and sessions         |
+| [tpm2-service]         | TPM command services and QEMU integration on Linux  |
 | [tpm2-crypto]          | Names, hashes, HMACs, key derivation, and templates |
 | [tpm2-policy-language] | Policy expressions, command lists, and digests      |
 | [tpm2-tpmkey]          | PEM and DER encodings of ASN.1 TPMKey files         |
@@ -69,7 +85,7 @@ without a heap allocator. The cryptographic operations use OpenSSL.
 ```sh
 make
 make ci
-cargo doc --workspace --no-deps
+cargo doc --workspace --all-features --no-deps
 ```
 
 `make ci` checks README line lengths, builds with `Cargo.lock`, runs the
@@ -116,6 +132,9 @@ Send [pull requests][prs] against `main`. Describe the problem, the change,
 and the checks you ran. Run `make ci` before submission. For device changes,
 include the TPM model and kernel version or identify the checks you skipped.
 
+Keep platform integration for TPM services in [tpm2-service], independent of
+`tpm2sh` and its emulator. Contributions to each crate use that crate's license.
+
 Keep each commit to one logical change. Start the subject with the subsystem
 and an imperative summary, for example `device: Check response sizes`. Explain
 the cause in the body, wrap it at 72 columns, and sign off with `git commit -s`.
@@ -140,7 +159,8 @@ Git tag. Publish the crates separately in dependency order:
 1. `tpm2-protocol`
 2. `tpm2-crypto` and `tpm2-tpmkey`
 3. `tpm2-device`, `tpm2-policy-language`, and `tpm2-vtpm`
-4. `tpm2sh`
+4. `tpm2-service`
+5. `tpm2sh`
 
 After pushing the commit and tag, check out the tag in a clean tree. Build the
 release artifacts, inspect them in `target/artifacts`, then publish them:
@@ -192,6 +212,9 @@ Each crate includes the applicable license files.
 
 [tpm2-protocol]: crates/protocol
 [tpm2-device]: crates/device
+[tpm2-service]: crates/service
+[command service]: crates/service/README.md#serve-a-client
+[QEMU setup]: crates/sh/README.md#serve-a-tpm-to-qemu
 [tpm2-crypto]: crates/crypto
 [tpm2-policy-language]: crates/policy-language
 [tpm2-tpmkey]: crates/tpmkey

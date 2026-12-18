@@ -2,10 +2,15 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 // Copyright (c) 2025 Opinsys Oy
 
-//! Linux and Windows command-line interface for TPM 2.0 devices.
+//! Manage TPM 2.0 objects, policies, and measurements on Linux and Windows.
 //!
-//! Each invocation runs one command. A context directory lets later
-//! invocations reuse transient objects through virtual handles.
+//! Device commands use the Linux resource manager or Windows TPM Base
+//! Services. A context directory lets later invocations reuse a virtual handle.
+//!
+//! On Linux, `serve` connects the software TPM to QEMU through `tpm2-service`.
+//! Its state directory holds the guest's persistent TPM keys, not a cache of
+//! host device contexts. The optional `selftest` command runs the same emulator
+//! in process without opening a socket or device.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
