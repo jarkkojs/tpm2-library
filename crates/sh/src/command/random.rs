@@ -4,6 +4,7 @@
 use crate::{
     cli::{Hierarchy, Task},
     error::device_err,
+    io::write_secret,
     task::{Auth, TaskContext},
 };
 use anyhow::{Result, bail, ensure};
@@ -53,12 +54,6 @@ impl Task for Random {
         };
         let mut bytes = Zeroizing::new(vec![0; usize::from(self.count.get())]);
         device.get_random(&mut bytes, bind).map_err(device_err)?;
-        if let Some(path) = &self.output {
-            crate::io::create_private(path)?.write_all(&bytes)?;
-        } else {
-            let hex = Zeroizing::new(hex::encode(&*bytes));
-            writeln!(writer, "{}", hex.as_str())?;
-        }
-        Ok(())
+        write_secret(writer, self.output.as_deref(), &bytes)
     }
 }

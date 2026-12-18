@@ -155,6 +155,20 @@ pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Zeroizing<
     Ok(bytes)
 }
 
+pub(crate) fn write_secret(
+    writer: &mut dyn Write,
+    output: Option<&Path>,
+    data: &[u8],
+) -> Result<()> {
+    if let Some(path) = output {
+        create_private(path)?.write_all(data)?;
+    } else {
+        let hex = Zeroizing::new(hex::encode(data));
+        writeln!(writer, "{}", hex.as_str())?;
+    }
+    Ok(())
+}
+
 /// Writes the key in PEM format to `output`, or to `writer` if no path is set.
 ///
 /// # Errors

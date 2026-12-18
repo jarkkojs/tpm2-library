@@ -186,9 +186,10 @@ See
 Print the unsealed data as hexadecimal digits followed by a newline.
 With
 .BR \-O ,
-write the original bytes to a file.
-On Windows, the file must not exist and is created with an owner-only
-access control list (ACL).
+write the original bytes to a new file.
+The command refuses to overwrite an existing file.
+On Unix, the creation mode is 0600.
+On Windows, the file has an owner-only access control list (ACL).
 .SS Object management
 .TP
 .BI "evict " "transient persistent"

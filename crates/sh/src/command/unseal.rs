@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2025 Opinsys Oy
 
-use crate::{cli::Task, task::TaskContext};
+use crate::{cli::Task, io::write_secret, task::TaskContext};
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_protocol::{
-    basic::TpmUint32,
+    basic::{Tpm2b, TpmUint32},
+    constant::MAX_SENSITIVE_DATA,
     data::TpmCc,
-    frame::{TpmUnsealCommand, TpmUnsealResponse},
+    frame::TpmUnsealCommand,
 };
 
 /// Read data from a sealed object.
@@ -19,7 +20,7 @@ pub struct Unseal {
     #[argh(positional)]
     pub handle: crate::handle::Handle,
 
-    /// binary output file (default: hexadecimal on standard output)
+    /// new binary output file (default: hexadecimal on standard output)
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 }
@@ -45,17 +46,9 @@ impl Task for Unseal {
         };
 
         let resp = task_state.execute(device, &unseal_cmd, Some(&auth))?;
-        let out_data = resp.unmarshal::<TpmUnsealResponse>()?.out_data;
-
-        if let Some(path) = &self.output {
-            #[cfg(unix)]
-            std::fs::write(path, out_data.as_ref())?;
-            #[cfg(windows)]
-            std::io::Write::write_all(&mut crate::io::create_private(path)?, out_data.as_ref())?;
-        } else {
-            writeln!(writer, "{}", hex::encode(out_data.as_ref()))?;
-        }
-
-        Ok(())
+        resp.validate(TpmCc::Unseal)?;
+        let (parameters, _) = resp.parameters_and_auth(TpmCc::Unseal)?;
+        let data = Tpm2b::<MAX_SENSITIVE_DATA>::cast(parameters)?;
+        write_secret(writer, self.output.as_deref(), data.data())
     }
 }
