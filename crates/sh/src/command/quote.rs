@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (c) 2026 Jarkko Sakkinen
+
+use crate::{
+    cli::Task,
+    command::{credential::AttestationKey, sign::Scheme},
+    handle::ObjectHandle,
+    io::{write_binary, write_object},
+    pcr::PcrSelection,
+    task::TaskContext,
+};
+use anyhow::{Result, bail, ensure};
+use argh::FromArgs;
+use openssl::{
+    rsa::Padding,
+    sign::{RsaPssSaltlen, Verifier},
+};
+use std::{io::Write, path::PathBuf, str::FromStr};
+use tpm2_protocol::{
+    TpmUnmarshal,
+    data::{Tpm2bData, TpmCc, TpmsAttest, TpmtSigScheme, TpmtSignature, TpmuAttest},
+    frame::{TpmQuoteCommand, TpmQuoteResponse},
+};
+
+#[derive(Debug)]
+pub(super) struct Nonce(Tpm2bData);
+
+impl FromStr for Nonce {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self> {
+        ensure!(
+            (32..=128).contains(&value.len()),
+            "expected a 16 to 64 byte hexadecimal nonce"
+        );
+        let mut bytes = [0; 64];
+        let nonce = &mut bytes[..value.len() / 2];
+        hex::decode_to_slice(value, nonce)?;
+        Ok(Self(nonce.as_ref().try_into()?))
+    }
+}
+
+impl AttestationKey {
+    pub(super) fn verify_quote(
+        &self,
+        message: &[u8],
+        signature: &TpmtSignature,
+        nonce: &Nonce,
+        pcrs: &PcrSelection,
+        values: &[u8],
+    ) -> Result<()> {
+        let bytes = self.scheme.signature(signature)?;
+        let md = self.scheme.hash().into();
+        let mut verifier = Verifier::new(md, &self.key)?;
+        if matches!(self.scheme, Scheme::Rsapss(_)) {
+            verifier.set_rsa_padding(Padding::PKCS1_PSS)?;
+            verifier.set_rsa_mgf1_md(md)?;
+            verifier.set_rsa_pss_saltlen(RsaPssSaltlen::DIGEST_LENGTH)?;
+        }
+        ensure!(
+            verifier.verify_oneshot(&bytes, message)?,
+            "invalid quote signature"
+        );
+        let (attest, rest) = TpmsAttest::unmarshal(message)?;
+        ensure!(rest.is_empty(), "trailing attestation data");
+        let TpmuAttest::Quote(quote) = attest.attested else {
+            bail!("expected a TPM quote");
+        };
+        ensure!(attest.extra_data == nonce.0, "quote nonce mismatch");
+        ensure!(quote.pcr_select == pcrs.0, "quote PCR selection mismatch");
+        ensure!(
+            values.len() == pcrs.value_size()?,
+            "invalid PCR data length"
+        );
+        ensure!(
+            quote.pcr_digest == self.scheme.hash().digest_tpm2b(&[values])?,
+            "quote PCR digest mismatch"
+        );
+        Ok(())
+    }
+}
+
+/// Sign a nonce and selected PCRs with a TPM attestation key.
+#[derive(FromArgs, Debug)]
+#[argh(subcommand, name = "quote", help_triggers("-h", "--help", "help"))]
+pub struct Quote {
+    /// attestation key handle
+    #[argh(positional)]
+    ak: ObjectHandle,
+    /// verifier nonce in hexadecimal (16 to 64 bytes)
+    #[argh(option)]
+    nonce: Nonce,
+    /// PCR selection, e.g. sha256:0,2,7
+    #[argh(option)]
+    pcrs: PcrSelection,
+    /// new binary TPMT_SIGNATURE file
+    #[argh(option)]
+    signature: PathBuf,
+    /// new file for raw PCR values in bank and index order
+    #[argh(option)]
+    pcr_values: Option<PathBuf>,
+    /// new binary TPMS_ATTEST file (default: standard output)
+    #[argh(option, short = 'O')]
+    output: Option<PathBuf>,
+}
+
+impl Task for Quote {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.output.as_ref() != Some(&self.signature)
+                && self.pcr_values.as_ref().is_none_or(|path| {
+                    path != &self.signature && Some(path) != self.output.as_ref()
+                }),
+            "quote output files must be distinct"
+        );
+        Ok(())
+    }
+
+    fn run(&self, context: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
+        let (device, state) = context.parts()?;
+        let (ak, key, auth) =
+            state.resolve_auth_with(device, self.ak.into(), TpmCc::Quote, |public| {
+                AttestationKey::try_from(public)
+            })?;
+        let command = TpmQuoteCommand {
+            handles: [ak],
+            qualifying_data: self.nonce.0,
+            in_scheme: TpmtSigScheme::default(),
+            pcr_select: self.pcrs.0,
+        };
+        let response = state
+            .execute(device, &command, Some(&auth))?
+            .unmarshal::<TpmQuoteResponse>()?;
+        let message = write_object(&response.quoted.inner)?;
+        let values = self.pcrs.values(device)?;
+        key.verify_quote(
+            &message,
+            &response.signature,
+            &self.nonce,
+            &self.pcrs,
+            &values,
+        )?;
+        write_binary(
+            writer,
+            Some(&self.signature),
+            &write_object(&response.signature)?,
+        )?;
+        if let Some(path) = &self.pcr_values {
+            write_binary(writer, Some(path), &values)?;
+        }
+        write_binary(writer, self.output.as_deref(), &message)
+    }
+}

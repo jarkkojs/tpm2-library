@@ -146,6 +146,29 @@ It contains no private key material.
 Decode a TPM return code locally.
 Specify a decimal number or a hexadecimal number prefixed with
 .BR 0x .
+.SS Attestation quotes
+.TP
+.B quote \fIak\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
+.B \-\-signature \fIfile\fR [\fB\-\-pcr\-values \fIfile\fR]
+.br
+Sign a verifier nonce and a PCR digest with a restricted attestation key.
+The nonce must contain 16 to 64 bytes encoded in hexadecimal.
+Select PCRs 0 through 23 from SHA-256, SHA-384 or SHA-512 banks, for example
+.BR sha256:0,7+sha384:2 .
+Each bank and each index within a bank may appear only once.
+.IP
+Write the binary TPMS_ATTEST without a size prefix to standard output or
+.BR \-O .
+The signature file contains a binary TPMT_SIGNATURE.
+.B \-\-pcr\-values
+writes raw PCR values in bank order, then ascending index order, without
+headers or separators.
+.IP
+.B quote
+checks the signature and PCR digest before writing output, even when
+.B \-\-pcr\-values
+is omitted.
+A change in the PCR update counter between reads aborts the command.
 .SS Keys and sealed data
 .TP
 .B create\-primary \fR[\fB\-H\fI hierarchy\fR] [\fB\-\-ek\fR] \fIalgorithm
@@ -466,6 +489,7 @@ or standard input.
 Write output from
 .BR create ,
 .BR import ,
+.BR quote ,
 .BR random ,
 .BR seal ,
 .BR sign ,
