@@ -520,15 +520,9 @@ impl TpmPolicySession {
     }
 }
 
-/// Conditionally wraps a list of expressions in `Expression::And`.
-/// If the list contains exactly one item, it is returned directly.
-fn build_and_branch(mut branch: Vec<TpmPolicyExpression>) -> TpmPolicyExpression {
-    if branch.len() == 1 {
-        match branch.pop() {
-            Some(expr) => expr,
-            None => TpmPolicyExpression::And(Vec::new()),
-        }
-    } else {
-        TpmPolicyExpression::And(branch)
+fn build_and_branch(branch: Vec<TpmPolicyExpression>) -> TpmPolicyExpression {
+    match <[_; 1]>::try_from(branch) {
+        Ok([expr]) => expr,
+        Err(terms) => TpmPolicyExpression::And(terms),
     }
 }
