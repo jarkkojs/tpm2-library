@@ -578,14 +578,17 @@ impl TaskState<'_> {
         let mut vtpm_policy = Vec::with_capacity(commands.len());
         for (cmd, auths) in commands {
             let object_name = if let TpmCommand::PolicySecret(inner) = &cmd {
-                if let Some(key) = self
+                let handle = inner.handles[0];
+                if handle_type(handle.value()) == Some(TpmHt::Permanent) {
+                    Tpm2bName::try_from(handle.value().to_be_bytes().as_slice())?
+                } else if let Some(key) = self
                     .cache
                     .as_ref()
-                    .and_then(|cache| cache.find_by_handle(inner.handles[0]))
+                    .and_then(|cache| cache.find_by_handle(handle))
                 {
                     tpm_make_name(key.public())?
                 } else {
-                    let (_, name) = device.read_public(inner.handles[0]).map_err(device_err)?;
+                    let (_, name) = device.read_public(handle).map_err(device_err)?;
                     name
                 }
             } else {
@@ -654,8 +657,17 @@ impl TaskState<'_> {
         }
 
         let name = vtpm_secret_cmd.object_name;
-        let (live_handle, auth) = if name.is_empty() {
-            let hint = vtpm_secret_cmd.object_handle_hint;
+        let hint = vtpm_secret_cmd.object_handle_hint;
+        let (live_handle, auth) = if handle_type(hint.value()) == Some(TpmHt::Permanent) {
+            anyhow::ensure!(
+                matches!(
+                    TpmRh::try_from(hint.value()),
+                    Ok(TpmRh::Owner | TpmRh::Endorsement | TpmRh::Platform | TpmRh::Lockout)
+                ) && name.as_ref() == hint.value().to_be_bytes(),
+                "invalid PolicySecret hierarchy Name"
+            );
+            (hint, self.auth_for(hint))
+        } else if name.is_empty() {
             if self.auth_map.contains_key(&hint) {
                 return Err(anyhow!(
                     "PolicySecret requires a Name for explicit authorization"
