@@ -8,9 +8,9 @@ use tpm2_crypto::{TpmHash, tpm_make_name};
 use tpm2_protocol::{
     TpmUnmarshal,
     data::{
-        Tpm2bCreationData, Tpm2bDigest, Tpm2bPrivate, Tpm2bPublic, Tpm2bSensitive,
-        Tpm2bSensitiveData, TpmAlgId, TpmRc, TpmaLocality, TpmaObject, TpmsCreationData,
-        TpmtPublic, TpmtSensitive, TpmuPublicId, TpmuPublicParms, TpmuSensitiveComposite,
+        Tpm2bCreationData, Tpm2bDigest, Tpm2bPublic, Tpm2bSensitive, Tpm2bSensitiveData, TpmAlgId,
+        TpmRc, TpmaLocality, TpmaObject, TpmsCreationData, TpmtPublic, TpmtSensitive, TpmuPublicId,
+        TpmuPublicParms, TpmuSensitiveComposite,
     },
     frame::{TpmCreateCommand, TpmCreateResponse, TpmReadPublicResponse, TpmUnsealResponse},
 };
@@ -103,12 +103,11 @@ impl Primary {
             },
         };
         let plaintext = Zeroizing::new(write_object(&sensitive).map_err(|_| Emulator::FAILURE)?);
-        let wrapped =
+        let out_private =
             WrappingKey::derive(self.id.hash, self.seed.as_ref(), &name)?.wrap(&plaintext)?;
         Ok(TpmCreateResponse {
             handles: [],
-            out_private: Tpm2bPrivate::try_from(wrapped.as_slice())
-                .map_err(|_| Emulator::FAILURE)?,
+            out_private,
             out_public,
             creation_data: Tpm2bCreationData { inner: creation },
             creation_hash,

@@ -98,10 +98,9 @@ impl ObjectStore {
         let mut buffer = [0; MAX_BUFFER_SIZE];
         let payload = object.payload(&mut buffer)?;
         let binding = Self::context_binding(&context);
-        let wrapped = WrappingKey::derive(TpmHash::Sha256, self.context_seed.as_ref(), &binding)?
-            .wrap(payload)?;
         context.context_blob =
-            Tpm2b::try_from(wrapped.as_slice()).map_err(|_| Emulator::FAILURE)?;
+            WrappingKey::derive(TpmHash::Sha256, self.context_seed.as_ref(), &binding)?
+                .wrap(payload)?;
         if context.len() > MAX_BUFFER_SIZE {
             return Err(Emulator::FAILURE);
         }
