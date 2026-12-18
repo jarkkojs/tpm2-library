@@ -8,7 +8,7 @@ use std::{
     path::Path,
 };
 
-use crate::{command::common::fetch_device_names, error::device_err, handle::handle_type};
+use crate::{command::common::fetch_device_names, error::device_err};
 
 use anyhow::{Result, anyhow};
 use tpm2_crypto::tpm_make_name;
@@ -207,7 +207,7 @@ impl TaskState<'_> {
         let mut handles_to_remove = Vec::new();
 
         for (vhandle, key) in cache.key_iter() {
-            if handle_type(vhandle.value()) == Some(TpmHt::Persistent) {
+            if TpmHt::from_handle(vhandle.value()) == Some(TpmHt::Persistent) {
                 continue;
             }
             match Self::refresh_key(device, vhandle, key.context().clone()) {
@@ -257,7 +257,7 @@ impl TaskState<'_> {
         let hmac = matches!(auth, Some(Auth::Hmac(_)));
         let device_public;
         let (public, policy) = if let Some(cache) = &self.cache
-            && handle_type(handle.value()) == Some(TpmHt::Transient)
+            && TpmHt::from_handle(handle.value()) == Some(TpmHt::Transient)
         {
             let key = cache
                 .find_by_handle(handle)
@@ -375,7 +375,7 @@ impl TaskState<'_> {
             return Ok(phandle);
         }
 
-        if handle_type(target.value()) == Some(TpmHt::Persistent) {
+        if TpmHt::from_handle(target.value()) == Some(TpmHt::Persistent) {
             return Ok(target);
         }
 
@@ -477,7 +477,7 @@ impl TaskState<'_> {
             if let Some(name) = self.names.get(&handle) {
                 names.push(*name);
             } else if matches!(
-                handle_type(handle.value()),
+                TpmHt::from_handle(handle.value()),
                 Some(TpmHt::Transient | TpmHt::Persistent)
             ) {
                 let (public, name) = device.read_public(handle).map_err(device_err)?;
@@ -581,7 +581,7 @@ impl TaskState<'_> {
         for (cmd, auths) in commands {
             let object_name = if let TpmCommand::PolicySecret(inner) = &cmd {
                 let handle = inner.handles[0];
-                if handle_type(handle.value()) == Some(TpmHt::Permanent) {
+                if TpmHt::from_handle(handle.value()) == Some(TpmHt::Permanent) {
                     Tpm2bName::try_from(handle.value().to_be_bytes().as_slice())?
                 } else if let Some(key) = self
                     .cache
@@ -660,7 +660,7 @@ impl TaskState<'_> {
 
         let name = vtpm_secret_cmd.object_name;
         let hint = vtpm_secret_cmd.object_handle_hint;
-        let (live_handle, auth) = if handle_type(hint.value()) == Some(TpmHt::Permanent) {
+        let (live_handle, auth) = if TpmHt::from_handle(hint.value()) == Some(TpmHt::Permanent) {
             anyhow::ensure!(
                 matches!(
                     TpmRh::try_from(hint.value()),

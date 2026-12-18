@@ -8,9 +8,9 @@
 //! Services. A context directory lets later invocations reuse a virtual handle.
 //!
 //! On Linux, `serve` connects the software TPM to QEMU through `tpm2-service`.
-//! Its state directory holds the guest's persistent TPM keys, not a cache of
-//! host device contexts. The optional `selftest` command runs the same emulator
-//! in process without opening a socket or device.
+//! Its state directory holds the guest's persistent TPM keys. The optional
+//! `selftest` command runs the same emulator in process without opening a
+//! socket or device.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]

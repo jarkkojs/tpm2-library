@@ -145,8 +145,8 @@ fn random_error_rc(rng: &mut Rng) -> TpmRc {
 }
 
 /// Command and response handle areas from the Part 3 command tables.
-/// In particular, FlushContext's handle is a *parameter*, not a handle-area
-/// entry. Never infer these sizes by probing the production frame parser.
+/// In particular, FlushContext carries its handle in the parameter area.
+/// Never infer these sizes by probing the production frame parser.
 fn command_model() -> Vec<Command> {
     (0x11f..=0x1a1)
         .chain([0x2000_0000])

@@ -360,7 +360,7 @@ impl<'a> VtpmCache<'a> {
             .names
             .iter()
             .filter_map(|(&handle, name)| {
-                (handle.value() >> 24 == TpmHt::Persistent as u32
+                (TpmHt::from_handle(handle.value()) == Some(TpmHt::Persistent)
                     && snapshot.get(&handle) != Some(name))
                 .then_some(handle)
             })
@@ -455,8 +455,9 @@ impl<'a> VtpmCache<'a> {
         let mut chain = Vec::new();
         let mut visited = HashSet::new();
 
-        let ht = (target_handle.value() >> 24) as u8;
-        if ht == TpmHt::Persistent as u8 && self.handles.values().any(|&h| h == target_handle) {
+        if TpmHt::from_handle(target_handle.value()) == Some(TpmHt::Persistent)
+            && self.handles.values().any(|&h| h == target_handle)
+        {
             return Ok(vec![target_handle]);
         }
 
@@ -726,8 +727,8 @@ impl<'a> VtpmCache<'a> {
                 continue;
             };
 
-            let ht = (virtual_handle >> 24) as u8;
-            if ht == TpmHt::Transient as u8 || ht == TpmHt::Persistent as u8 {
+            let ht = TpmHt::from_handle(virtual_handle);
+            if matches!(ht, Some(TpmHt::Transient | TpmHt::Persistent)) {
                 match VtpmKey::load(&path, TpmHandle::new(virtual_handle), &mut buffer) {
                     Ok(key) => {
                         let name = tpm_make_name(&key.public)?;
@@ -749,7 +750,7 @@ impl<'a> VtpmCache<'a> {
                         }
                     }
                 }
-            } else if ht == TpmHt::HmacSession as u8 || ht == TpmHt::PolicySession as u8 {
+            } else if matches!(ht, Some(TpmHt::HmacSession | TpmHt::PolicySession)) {
                 log::debug!("removing stale session file: {}", path.display());
                 if let Err(e) = fs::remove_file(&path) {
                     log::warn!("failed to remove stale session {}: {}", path.display(), e);

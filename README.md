@@ -34,9 +34,8 @@ Linux defaults to `/dev/tpmrm0`; `-d device` overrides it. Windows uses TPM
 Base Services (TBS), which may restrict individual commands. Transient handles
 require the same `--vtpm` context directory across invocations.
 
-Remote attestation requires a TPM on the client (`activate`, `quote`), not on
-the server (`challenge`, `verify`). [tpm2sh(1)] lists the trust inputs and
-wire formats.
+Remote attestation requires a TPM only on the client (`activate`, `quote`).
+[tpm2sh(1)] lists the trust inputs and wire formats.
 
 ## Serve a TPM to QEMU
 
@@ -46,7 +45,7 @@ Linux only. Use a separate state directory and socket for each guest.
 tpm2sh --vtpm ./guest-state serve -s "${XDG_RUNTIME_DIR:?}/guest-tpm.sock"
 ```
 
-For `serve`, `--vtpm` selects persistent guest state, not the context cache.
+For `serve`, `--vtpm` selects the persistent guest state directory.
 Protect `guest-state/emulator.state`: it contains unencrypted hierarchy keys.
 See [QEMU setup] for the guest command line, firmware startup, and limits.
 
@@ -86,15 +85,13 @@ four release packages below. To check just the Windows builds, run:
 make ci CI_PACKAGE=1 PLATFORMS='win32-x64 win32-arm64'
 ```
 
-Cross-compilation checks the executable architecture and imports, not the
-TPM or TBS service. Run the PowerShell example in [tpm2sh] on Windows to
-exercise the device.
+Cross-compilation checks only the executable architecture and imports. Run
+the PowerShell example in [tpm2sh] on Windows to exercise the TPM through TBS.
 
 ### Replaying tests
 
 On Linux, `tpm2sh selftest` checks direct and cached operations and verifies
-rollback against a snapshot. It uses a fresh in-process emulator, not the host
-TPM or kernel keyring.
+rollback against a snapshot. It uses a fresh in-process emulator.
 
 Replay a case with its reported seed and step count. CI uses seed `0x1234`.
 

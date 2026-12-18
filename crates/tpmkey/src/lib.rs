@@ -444,7 +444,7 @@ impl TpmKeyFile {
         self.private.bytes()
     }
 
-    /// Returns the object type from the public area, not the Name algorithm.
+    /// Returns the object type from the public area.
     #[must_use]
     pub const fn public_alg(&self) -> TpmAlgId {
         self.public_alg
@@ -525,7 +525,7 @@ impl TpmKeyFile {
     pub fn to_der(&self) -> Result<Vec<u8>, TpmKeyError> {
         self.validate_fields()?;
 
-        if self.rsa_parent && (self.parent.value() >> 24) != TpmHt::Permanent as u32 {
+        if self.rsa_parent && TpmHt::from_handle(self.parent.value()) != Some(TpmHt::Permanent) {
             return Err(TpmKeyError::InvalidParent(self.parent.value()));
         }
 
@@ -623,7 +623,9 @@ impl TpmKeyFile {
         };
         kind.validate_algorithm(public_alg)?;
 
-        if asn1.rsa_parent == Some(true) && (asn1.parent >> 24) != TpmHt::Permanent as u32 {
+        if asn1.rsa_parent == Some(true)
+            && TpmHt::from_handle(asn1.parent) != Some(TpmHt::Permanent)
+        {
             return Err(TpmKeyError::InvalidParent(asn1.parent));
         }
 

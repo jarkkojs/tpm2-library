@@ -154,13 +154,13 @@ Specify a decimal number or a hexadecimal number prefixed with
 Verify the endorsement key (EK) certificate and create an activation challenge
 without opening a TPM.
 .B \-\-ek
-requires one PEM or DER certificate (up to 64 KiB), not a bare public key.
+requires one PEM or DER certificate (up to 64 KiB).
 .IP
 Supply trusted manufacturer roots with
 .BR \-\-ca .
 Obtain them independently of the client.
 .B \-\-intermediates
-supplies untrusted certificates for chain building, not trust anchors.
+supplies untrusted intermediate certificates for chain building.
 Each file accepts a PEM bundle or one DER certificate, up to 1 MiB.
 OpenSSL checks the chain, signatures and validity periods in strict mode
 at authentication level 2.
@@ -201,7 +201,7 @@ Authorize the AK with its password, HMAC or cached policy.
 For the EK, the command runs PolicySecret with the endorsement hierarchy.
 Supply any hierarchy authorization with
 .B \-A
-for handle 4000000b, not the EK handle.
+for handle 4000000b.
 Write the recovered secret in hexadecimal to standard output or as raw bytes
 in a new private file with
 .BR \-O .
@@ -248,8 +248,7 @@ replays a binary PC Client Spec ID Event03 log against the selected PCRs
 The log must include every extension of those PCRs up to the quote.
 Limits: 16 MiB, 65,536 events and eight declared algorithms.
 .IP
-Replay checks the digest sequence for each selected PCR, not the order
-of events across PCRs.
+Replay checks the digest sequence of each selected PCR independently.
 It also hashes the logged data for separators, actions, S-CRTM versions,
 EFI actions, EFI driver configuration variables and EFI GPT events.
 Other event data and event types are not authenticated by the quote.

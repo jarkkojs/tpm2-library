@@ -41,12 +41,6 @@ impl fmt::Display for HandleError {
 
 impl std::error::Error for HandleError {}
 
-/// Returns the handle-type byte (`TpmHt`) encoded in the high octet of a handle.
-#[must_use]
-pub fn handle_type(handle: u32) -> Option<TpmHt> {
-    TpmHt::try_from((handle >> 24) as u8).ok()
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ObjectHandle(TpmHandle);
 
@@ -57,7 +51,7 @@ impl FromStr for ObjectHandle {
         let handle = input.parse::<Handle>()?.require_value()?;
         anyhow::ensure!(
             matches!(
-                handle_type(handle),
+                TpmHt::from_handle(handle),
                 Some(TpmHt::Transient | TpmHt::Persistent)
             ),
             "expected a transient or persistent object handle"
@@ -103,7 +97,7 @@ impl Handle {
     /// # Errors
     ///
     /// Returns [`HandleError::HandlePatternNotAllowed`] when the handle
-    /// represents a wildcard pattern rather than a single value.
+    /// represents a wildcard pattern.
     pub fn require_value(&self) -> Result<u32, HandleError> {
         self.value().ok_or(HandleError::HandlePatternNotAllowed)
     }
@@ -193,6 +187,6 @@ impl TryFrom<Handle> for TpmHt {
     fn try_from(handle: Handle) -> Result<Self, Self::Error> {
         let raw_handle = handle.value().ok_or(HandleError::HandlePatternNotAllowed)?;
         let ht_byte = (raw_handle >> 24) as u8;
-        handle_type(raw_handle).ok_or(HandleError::InvalidHandleType(ht_byte))
+        TpmHt::from_handle(raw_handle).ok_or(HandleError::InvalidHandleType(ht_byte))
     }
 }

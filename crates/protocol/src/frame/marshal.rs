@@ -14,7 +14,7 @@ use core::{convert::TryFrom, mem::size_of};
 /// Computes the handle area size for a frame body.
 ///
 /// `TpmFrame` is a public trait, so `handles()` is caller-controlled and the
-/// multiplication is checked rather than assumed to fit.
+/// multiplication is checked for overflow.
 fn handle_area_size<F: TpmFrame>(frame: &F, offset: usize) -> TpmResult<usize> {
     frame
         .handles()

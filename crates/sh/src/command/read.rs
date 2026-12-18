@@ -6,7 +6,6 @@ use crate::{
     cli::Task,
     command::print_table,
     error::device_err,
-    handle::handle_type,
     io::write_object,
     task::{TaskContext, TaskState},
 };
@@ -68,7 +67,7 @@ impl Task for Read {
             anyhow::ensure!(
                 !self.no_cache
                     && matches!(
-                        handle.and_then(handle_type),
+                        handle.and_then(TpmHt::from_handle),
                         Some(TpmHt::Transient | TpmHt::Persistent)
                     ),
                 "--public requires a transient or persistent object handle without --no-cache"
@@ -88,7 +87,7 @@ impl Task for Read {
             let handle_val = handle
                 .require_value()
                 .map_err(|_| anyhow!("handle pattern not allowed: {handle}"))?;
-            if handle_type(handle_val) == Some(TpmHt::NvIndex) {
+            if TpmHt::from_handle(handle_val) == Some(TpmHt::NvIndex) {
                 Self::inspect_nv_index(session, device, writer, handle_val)
             } else {
                 self.inspect_object(session, device, writer, handle_val)
@@ -291,7 +290,7 @@ impl Read {
         };
 
         for (vhandle, key) in cache.key_iter() {
-            if handle_type(vhandle.value()) == Some(TpmHt::Persistent) {
+            if TpmHt::from_handle(vhandle.value()) == Some(TpmHt::Persistent) {
                 continue;
             }
 
@@ -318,7 +317,7 @@ impl Read {
         {
             let handle_val = handle.value();
 
-            let detail = if handle_type(handle_val) == Some(TpmHt::HmacSession) {
+            let detail = if TpmHt::from_handle(handle_val) == Some(TpmHt::HmacSession) {
                 "hmac"
             } else {
                 "policy"

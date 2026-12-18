@@ -33,7 +33,7 @@ missing TPM 2.0. Windows policy may restrict individual commands.
 
 `transmit` returns a borrowed response. Unmarshal retained fields before the
 next command. The device wipes commands after transmission and responses on
-reuse or drop. Trace logs contain command names and lengths, not payloads.
+reuse or drop. Trace logs contain only command names and lengths.
 
 For password or policy authorization, call `transmit_authorized` with a
 `TpmPassword` or `TpmPolicySession`. For HMAC authorization, pass a

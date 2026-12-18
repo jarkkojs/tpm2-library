@@ -11,10 +11,7 @@ mod wrapping;
 use self::{sealed::Sealed, signer::Signer};
 
 use super::{Emulator, PcrBank, session::AuthValue};
-use crate::{
-    command::{default_symmetric, storage_primary_template},
-    handle::handle_type,
-};
+use crate::command::{default_symmetric, storage_primary_template};
 use openssl::{
     ec::{EcGroup, EcKey},
     nid::Nid,
@@ -253,12 +250,12 @@ impl ObjectStore {
     }
 
     pub(super) fn handles(&self, start: u32) -> impl Iterator<Item = u32> + '_ {
-        let class = handle_type(start);
+        let class = TpmHt::from_handle(start);
         self.transient
             .keys()
             .chain(self.persistent.keys())
             .copied()
-            .filter(move |&handle| handle_type(handle) == class)
+            .filter(move |&handle| TpmHt::from_handle(handle) == class)
     }
 
     fn vacant_handle(&self) -> Result<u32, TpmRc> {

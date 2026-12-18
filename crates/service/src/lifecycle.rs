@@ -263,7 +263,7 @@ impl TpmService {
     }
 
     /// Submit one complete frame. The input may be reused immediately.
-    /// Invalid frames and stopped endpoints produce TPM replies, not host errors.
+    /// Invalid frames and stopped endpoints produce TPM error replies.
     ///
     /// # Errors
     /// Returns [`TpmServiceError::Busy`] while work is pending or

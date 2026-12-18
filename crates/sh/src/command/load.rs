@@ -21,14 +21,11 @@ use tpm2_protocol::{
     },
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
+#[cfg(target_os = "linux")]
+use tpm2_protocol::{basic::TpmHandle, data::TpmHt};
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand};
 use tpm2_vtpm::{
     MAX_POLICY_COMMANDS, VtpmError, VtpmPolicyCommand, vtpm_policy_command_from_parts,
-};
-#[cfg(target_os = "linux")]
-use {
-    crate::handle::handle_type,
-    tpm2_protocol::{basic::TpmHandle, data::TpmHt},
 };
 
 pub(super) fn replay_policy(
@@ -223,7 +220,9 @@ impl Load {
         }
 
         let parent = parent_handle.value();
-        if handle_type(parent) != Some(TpmHt::Persistent) && parent_hierarchy(parent).is_none() {
+        if TpmHt::from_handle(parent) != Some(TpmHt::Persistent)
+            && parent_hierarchy(parent).is_none()
+        {
             return Err(anyhow!(
                 "kernel trusted keys require a persistent or hierarchy parent"
             ));

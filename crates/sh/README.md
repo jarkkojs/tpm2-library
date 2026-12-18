@@ -66,7 +66,7 @@ Linux defaults to `/dev/tpmrm0`. Windows uses TBS and has no `-d` option.
 exports those readings. `verify --expected` requires an independent baseline.
 
 `verify --event-log` replays EFI measurements for PCRs 0 through 15. Replay
-checks digest sequences, not the contents of measured executables.
+checks only digest sequences.
 
 ## Serve a TPM to QEMU
 

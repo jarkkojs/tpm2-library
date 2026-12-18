@@ -4,7 +4,7 @@
 use crate::{
     cli::Task,
     error::device_err,
-    handle::{Handle, handle_type},
+    handle::Handle,
     io::{parse_u32, read_binary},
     task::TaskContext,
 };
@@ -40,7 +40,7 @@ impl FromStr for Target {
         } else {
             let handle = s.parse::<Handle>()?.require_value()?;
             ensure!(
-                handle_type(handle) == Some(TpmHt::NvIndex),
+                TpmHt::from_handle(handle) == Some(TpmHt::NvIndex),
                 "expected an NV index"
             );
             Ok(Self::Nv(handle.into()))

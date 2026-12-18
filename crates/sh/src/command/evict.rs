@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use crate::{cli::Task, handle::handle_type, task::TaskContext};
+use crate::{cli::Task, task::TaskContext};
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
 use tpm2_protocol::{basic::TpmUint32, data::TpmHt};
@@ -32,7 +32,7 @@ impl Task for Evict {
             .require_value()
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.input))?;
 
-        if handle_type(input_handle) != Some(TpmHt::Transient) {
+        if TpmHt::from_handle(input_handle) != Some(TpmHt::Transient) {
             return Err(anyhow!("invalid handle"));
         }
 
@@ -41,7 +41,7 @@ impl Task for Evict {
             .require_value()
             .map_err(|_| anyhow!("handle pattern not allowed: {}", self.output))?;
 
-        if handle_type(output_handle) != Some(TpmHt::Persistent) {
+        if TpmHt::from_handle(output_handle) != Some(TpmHt::Persistent) {
             return Err(anyhow!("invalid handle"));
         }
 

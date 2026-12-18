@@ -290,7 +290,7 @@ impl Task for Activate {
         let ek_handle = self.ek.into();
         ensure!(
             !state.auth_map.contains_key(&ek_handle),
-            "authorize the endorsement hierarchy, not the EK"
+            "EK authorization must target the endorsement hierarchy"
         );
         let ek = state.load_key_by_handle(device, ek_handle)?;
         let (public, ek_name) = device.read_public(ek).map_err(device_err)?;

@@ -87,7 +87,7 @@ impl FromStr for PolicyArg {
             ),
             "unsupported signer hash"
         );
-        // A Windows drive prefix is part of the key path, not a separator.
+        // A Windows drive prefix belongs to the key path.
         let start = match rest.as_bytes() {
             [drive, b':', b'\\' | b'/', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => 2,
             _ => 0,

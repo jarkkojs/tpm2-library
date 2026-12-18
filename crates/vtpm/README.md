@@ -34,8 +34,8 @@ persistent handles. An empty map skips comparison with live objects.
    process. Dropping the cache only logs write failures.
 3. Reopen the directory and call `find_by_handle` or `find_by_name`.
    `fetch_ancestors` lists handles from the root to the requested object.
-4. Pass the saved context to `TPM2_ContextLoad` on the same TPM. Send the
-   handle returned by the TPM, not the virtual handle, in later commands.
+4. Pass the saved context to `TPM2_ContextLoad` on the same TPM. Use the
+   handle returned by the TPM in later commands.
 
 After a TPM reset the context may no longer load. Keep the [TPMKey file]
 and the information needed to reconstruct its parent.

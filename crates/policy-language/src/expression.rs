@@ -221,7 +221,7 @@ impl TpmPolicyExpression {
     ///
     /// Computes the digest in software using `session_hash_alg`. The context
     /// supplies object Names and PCR values. The caller supplies authorization
-    /// for `PolicySecret` when executing the commands, not during compilation.
+    /// for `PolicySecret` when executing the commands.
     ///
     /// # Errors
     ///

@@ -549,16 +549,16 @@ impl TpmDevice {
         if class == TpmHt::Persistent {
             if handles
                 .iter()
-                .any(|handle| handle.value() >> 24 != class as u32)
+                .any(|handle| TpmHt::from_handle(handle.value()) != Some(class))
                 || !handles.is_sorted_by(|a, b| a.value() < b.value())
             {
                 return Err(TpmDeviceError::MissingCapability(TpmCap::Handles));
             }
         } else {
             handles.retain(|handle| {
-                let kind = handle.value() >> 24;
-                kind == class as u32
-                    || (class == TpmHt::LOADED_SESSION && kind == TpmHt::PolicySession as u32)
+                let kind = TpmHt::from_handle(handle.value());
+                kind == Some(class)
+                    || (class == TpmHt::LOADED_SESSION && kind == Some(TpmHt::PolicySession))
             });
         }
         Ok(handles)
@@ -803,7 +803,7 @@ impl TpmDevice {
 /// Receive TPM commands and send replies over a [`TpmTransport`].
 ///
 /// Unlike [`TpmDevice`], the responder reads a command first. It handles
-/// framing, not execution. A command service can pass the bytes borrowed
+/// framing only. A command service can pass the bytes borrowed
 /// from [`Self::recv_command`] to its handler and return a complete frame
 /// with [`Self::send_response`].
 pub struct TpmResponder {

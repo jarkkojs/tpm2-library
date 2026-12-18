@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 use super::{Emulator, ObjectStore, PcrBank, SessionStore};
-use crate::handle::handle_type;
 use tpm2_protocol::{
     basic::TpmList,
     constant::{MAX_BUFFER_SIZE, TPM_MAX_COMMAND_SIZE},
@@ -176,7 +175,7 @@ impl Emulator {
                 (TpmuCapabilities::Algs(list), more)
             }
             TpmCap::Handles
-                if handle_type(request.property.value()) == Some(TpmHt::LOADED_SESSION) =>
+                if TpmHt::from_handle(request.property.value()) == Some(TpmHt::LOADED_SESSION) =>
             {
                 let entries = self
                     .sessions
