@@ -60,9 +60,9 @@ Here `--vtpm` selects the guest's persistent TPM state, not the context cache.
 Protect `guest-state/emulator.state`: it contains unencrypted hierarchy keys.
 See [QEMU setup] for the guest command line, firmware startup, and limits.
 
-To supply your own TPM, wrap a `TpmBackend` in a `TpmService` from
-[tpm2-service]. The QEMU adapter also requires `TpmReset`. A
-[command service] for a TPM software stack needs no host reset or shell.
+Use [tpm2-service] to drive a [command service] from your own event loop.
+The caller owns I/O and backend execution. For synchronous execution,
+implement `TpmBackend`. The QEMU adapter also requires `TpmReset`.
 
 ## Libraries
 

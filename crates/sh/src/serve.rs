@@ -5,7 +5,7 @@ use crate::{TEARDOWN, emulator::PersistentEmulator};
 use anyhow::{Context, Result};
 use argh::FromArgs;
 use std::path::{Path, PathBuf};
-use tpm2_service::{TpmService, qemu::Qemu};
+use tpm2_service::qemu::Qemu;
 
 #[derive(FromArgs, Debug)]
 #[argh(
@@ -23,9 +23,9 @@ pub struct Serve {
 
 impl Serve {
     pub(crate) fn run(&self, directory: &Path) -> Result<()> {
-        let emulator = PersistentEmulator::open(directory, self.startup_clear)
+        let mut emulator = PersistentEmulator::open(directory, self.startup_clear)
             .with_context(|| format!("cannot open emulator state in {}", directory.display()))?;
-        Qemu::serve(&self.socket, &mut TpmService::new(emulator), &TEARDOWN)
+        Qemu::serve(&self.socket, &mut emulator, &TEARDOWN)
             .with_context(|| format!("cannot serve QEMU on {}", self.socket.display()))
     }
 }

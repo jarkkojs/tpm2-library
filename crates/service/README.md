@@ -1,73 +1,138 @@
 # tpm2-service
 
-`TpmService` dispatches TPM 2.0 commands independently of the host transport.
-The backend owns the TPM state. The service owns the backend, current locality,
-and reusable reply storage. The host adapter handles I/O and framing.
+`TpmService` is a caller-driven TPM 2.0 state machine. You own the backend,
+transport and scheduling. The service owns locality, lifecycle and two bounded
+buffers. It does not open sockets, wait for readiness or require a runtime.
 
-Implement `TpmBackend` to process commands. Implement `TpmReset` as well if
-the host controls initialization. The default build depends only on
-[tpm2-protocol] and `zeroize`.
+## Drive the service
+
+Create a `TpmService` at locality zero. Submit one complete frame with
+`submit_command` and call `poll` to find out what to do next:
+
+- `Action::Execute` borrows a validated `TpmCommand` and a mutable response
+  slice. Execute the command once and call `submit_outcome(outcome)`.
+- `Action::WriteReply` borrows the unwritten bytes. Call `reply_written(n)`
+  with the number accepted by the transport. A short write leaves the suffix
+  pending. If the transport would block, wait for readiness before retrying.
+- `Action::Reset` asks the host to reset the TPM. Report the result with
+  `reset_complete(result)`. Only `request_reset` triggers this action.
+- `Action::Idle` means the service can accept another operation.
+
+Polling again without reporting progress returns the same work. A second
+submission, locality change or reset returns `TpmServiceError::Busy` until
+completion. The service copies submitted input into reusable storage so the
+caller can release the frame immediately. If the transport detects an invalid
+length before reading the frame, call `reject_frame` instead of submitting a
+command. It queues `TPM_RC_COMMAND_SIZE` without invoking the backend.
+
+To transfer a whole reply without copying, call `take_reply(buf)` instead of
+`reply_written`. It swaps the reply into your `Vec<u8>` and returns the
+service to idle. Reuse the same vector to avoid allocations after the first
+handoff. You own the reply and must wipe it when done. Once you acknowledge
+any bytes, `take_reply` fails without changing the vector or the pending
+suffix. Finish the write with `reply_written` or abort the operation.
+
+An async driver can await execution and partial writes without binding the
+service to an executor. This driver serves commands without host resets:
+
+```rust
+use std::io;
+use tpm2_protocol::frame::TpmCommand;
+use tpm2_service::{Action, TpmLocality, TpmOutcome, TpmService};
+
+async fn serve_one(
+    service: &mut TpmService,
+    frame: &[u8],
+    mut execute: impl AsyncFnMut(
+        TpmLocality, &TpmCommand, &mut [u8],
+    ) -> io::Result<TpmOutcome>,
+    mut write: impl AsyncFnMut(&[u8]) -> io::Result<usize>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    service.submit_command(frame)?;
+    loop {
+        match service.poll() {
+            Action::Execute { locality, command, response } => {
+                let result = execute(locality, command, response).await?;
+                service.submit_outcome(result)?;
+            }
+            Action::WriteReply { bytes } => {
+                let n = write(bytes).await?;
+                if n == 0 {
+                    let err = io::Error::from(io::ErrorKind::WriteZero);
+                    return Err(err.into());
+                }
+                service.reply_written(n)?;
+            }
+            Action::Idle => return Ok(()),
+            Action::Reset => return Err("unexpected host reset".into()),
+        }
+    }
+}
+```
+
+Drain all outstanding callbacks before calling `abort()`. It wipes the
+pending operation's buffers. It cannot stop external work or undo backend
+side effects. Before reusing a backend or transport, cancel or drain its
+outstanding work. Report each write only once, in order. After a partial
+write, discard the connection rather than starting a new frame.
 
 ## Serve a client
 
-`TpmService::new` accepts commands at locality zero without resetting the TPM.
-The host decides which commands and localities to allow. Convert a requested
-locality with `TpmLocality::try_from` before calling `set_locality`. Values
-outside 0 through 4 are rejected.
-
-This example uses a [tpm2-device] `TpmResponder` for the client connection.
-The same service works with any adapter that supplies a complete command and
-sends the reply before dispatching another command.
+Implement `TpmBackend` for synchronous execution. `dispatch` borrows the
+input frame directly and leaves the validated reply pending. This example
+uses a [tpm2-device] `TpmResponder` to send the entire reply at once.
 
 ```rust
 use std::error::Error;
 use tpm2_device::TpmResponder;
-use tpm2_service::{TpmBackend, TpmService};
+use tpm2_service::{Action, TpmBackend, TpmService, TpmServiceError};
 
 fn serve_one<B: TpmBackend>(
     client: &mut TpmResponder,
-    service: &mut TpmService<B>,
+    service: &mut TpmService,
+    backend: &mut B,
 ) -> Result<(), Box<dyn Error + Send + Sync>>
 where
     B::Error: Error + Send + Sync + 'static,
 {
-    let reply = service.execute(client.recv_command()?)?;
-    client.send_response(&reply)?;
+    service.dispatch(backend, client.recv_command()?)?;
+    let Action::WriteReply { bytes } = service.poll() else {
+        return Err(TpmServiceError::UnexpectedAction.into());
+    };
+    let len = bytes.len();
+    client.send_response(bytes)?;
+    service.reply_written(len)?;
     Ok(())
 }
 ```
 
-`TpmService::execute` checks the command envelope before calling the backend.
-Invalid tags, unknown command codes, and malformed lengths produce TPM error
-replies without dispatch. The backend borrows a `TpmCommand` directly from the
-input frame and handles authorization, parameter decoding, and state changes.
+Both paths reject invalid tags, unknown command codes and malformed lengths
+without calling the backend. The backend handles authorization, parameter
+decoding and state changes.
 
-The backend receives a bounded response slice. Return `TpmOutcome::Written(n)`
-with the complete frame length, including the header, or return
-`TpmOutcome::Rejected(rc)` to discard partial output and send a TPM error.
+Return `TpmOutcome::Written(n)` with the complete frame length, including the
+header, or `TpmOutcome::Rejected(rc)` to discard partial output and send a
+TPM error. The service validates the result before exposing any bytes.
 
-The service checks the reported length and response envelope before lending
-out a read-only `TpmReply`. `TpmServiceError::InvalidReply` means the output
-was malformed. `TpmServiceError::Backend` means execution failed, for example
-when saving state. Neither error sends a reply. The service wipes the buffer
-on failure or when the reply is dropped, then reuses the allocation.
+`TpmServiceError::InvalidReply` means the output was malformed. Synchronous
+`dispatch` distinguishes `DispatchError::Service` from `DispatchError::Backend`,
+for example when saving state fails. Neither failure exposes a partial reply.
 
 ## Use a software TPM in process
 
-Enable the `in-process` feature to connect a `TpmService` directly to a
-`tpm2-device` client. No socket, worker thread, or `TpmReset` is required.
+Enable the `in-process` feature to connect a backend directly to a
+`tpm2-device` client. No socket, worker thread or `TpmReset` is required.
 
 ```rust
 use std::error::Error;
 use tpm2_device::TpmDevice;
-use tpm2_service::{TpmBackend, TpmService, in_process::InProcess};
+use tpm2_service::{TpmBackend, in_process::InProcess};
 
 fn device<B: TpmBackend + 'static>(backend: B) -> TpmDevice
 where
     B::Error: Into<Box<dyn Error + Send + Sync>>,
 {
-    let service = TpmService::new(backend);
-    TpmDevice::new(Box::new(InProcess::new(service)))
+    TpmDevice::new(Box::new(InProcess::new(backend)))
 }
 ```
 
@@ -78,32 +143,34 @@ and invalid replies fail `send` with `TpmDeviceError::Io` and
 
 ## Host-controlled reset
 
-For a backend implementing `TpmReset`, `stop` blocks command dispatch with
-`TPM_RC_INITIALIZE`. A successful `reset` selects locality zero and resumes
-dispatch. A failed reset leaves dispatch stopped. The backend decides whether
-to perform a cold startup or resume saved state.
+`stop` blocks dispatch with `TPM_RC_INITIALIZE`. `request_reset` stops the
+service and schedules `Action::Reset`. Pass the backend result to
+`reset_complete`. Success restores locality zero and resumes dispatch.
+Failure or cancellation leaves dispatch stopped. The backend decides whether
+to perform a cold startup or resume saved state. Convert host locality values
+with `TpmLocality::try_from` before calling `set_locality`.
 
 ## Connect a software TPM to QEMU
 
-Enable the `qemu` feature on Linux. The adapter starts with dispatch stopped
-and translates QEMU control requests into service operations. To run the
-supplied emulator, see [Serve a TPM to QEMU].
+Enable the `qemu` feature on Linux. The blocking adapter creates a stopped
+service and translates QEMU control requests into service operations. To run
+the supplied emulator, see [Serve a TPM to QEMU].
 
 ```rust
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use tpm2_service::qemu::{Qemu, QemuError};
-use tpm2_service::{TpmReset, TpmService};
+use tpm2_service::TpmReset;
 
 fn serve_guest<B: TpmReset>(
     path: &Path,
-    service: &mut TpmService<B>,
+    backend: &mut B,
     stop: &AtomicBool,
 ) -> Result<(), QemuError>
 where
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    Qemu::serve(path, service, stop)
+    Qemu::serve(path, backend, stop)
 }
 ```
 
@@ -115,7 +182,7 @@ QEMU passes a second socket over the control stream for commands and replies.
 Set `stop` to `true` to stop waiting for a guest or the next request. This
 does not interrupt a command in progress. A control disconnect or shutdown
 ends the connection. `QemuError::Backend` reports an execution failure and
-`QemuError::InvalidReply` reports malformed backend output.
+`QemuError::Service` reports service errors, including malformed output.
 
 ## See also
 

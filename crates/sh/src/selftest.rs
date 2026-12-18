@@ -40,7 +40,7 @@ use tpm2_protocol::{
     data::TpmSu,
     frame::{TpmStartupCommand, TpmStartupResponse},
 };
-use tpm2_service::{TpmService, in_process::InProcess};
+use tpm2_service::in_process::InProcess;
 
 /// The PCR extended by the model and reset by the rollback.
 const PCR: u32 = 16;
@@ -158,8 +158,7 @@ impl Selftest {
             u64::from_ne_bytes(bytes)
         };
 
-        let service = TpmService::new(Emulator::default());
-        let mut device = TpmDevice::new(Box::new(InProcess::new(service)));
+        let mut device = TpmDevice::new(Box::new(InProcess::new(Emulator::default())));
         let startup = TpmStartupCommand {
             handles: [],
             startup_type: TpmSu::Clear,

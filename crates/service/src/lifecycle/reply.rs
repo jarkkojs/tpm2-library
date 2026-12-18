@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use std::{error::Error, fmt, ops::Deref};
+use std::{error::Error, fmt, mem};
 use tpm2_protocol::{
     TpmError,
     constant::TPM_MAX_COMMAND_SIZE,
@@ -19,54 +19,69 @@ pub enum TpmOutcome {
     Rejected(TpmRc),
 }
 
-/// A host failure for which the adapter must not send a reply.
+/// A lifecycle violation or an invalid backend response.
 #[derive(Debug)]
-pub enum TpmServiceError<E> {
-    /// The backend could not complete execution.
-    Backend(E),
+pub enum TpmServiceError {
+    /// A command, reply or reset is still pending.
+    Busy,
+    /// The completion does not match the pending action.
+    UnexpectedAction,
+    /// The caller acknowledged more bytes than were offered.
+    InvalidProgress,
     /// The backend produced an invalid response envelope.
     InvalidReply(TpmError),
 }
 
-impl<E: fmt::Display> fmt::Display for TpmServiceError<E> {
+impl fmt::Display for TpmServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Backend(err) => write!(f, "TPM backend failed: {err}"),
+            Self::Busy => f.write_str("TPM service busy"),
+            Self::UnexpectedAction => f.write_str("unexpected TPM service completion"),
+            Self::InvalidProgress => f.write_str("write exceeds pending TPM reply"),
             Self::InvalidReply(err) => write!(f, "invalid TPM reply: {err}"),
         }
     }
 }
 
-impl<E: Error + 'static> Error for TpmServiceError<E> {
+impl Error for TpmServiceError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Backend(err) => Some(err),
             Self::InvalidReply(err) => Some(err),
+            _ => None,
         }
     }
 }
 
-/// A validated, read-only response borrowed from the service and wiped on drop.
-pub struct TpmReply<'a>(&'a mut Zeroizing<Vec<u8>>);
+pub(super) struct Reply(Zeroizing<Vec<u8>>);
 
-impl<'a> TpmReply<'a> {
-    pub(super) fn new(storage: &'a mut Zeroizing<Vec<u8>>) -> Self {
-        if !storage.is_empty() {
-            storage.zeroize();
-        }
-        Self(storage)
+impl Reply {
+    pub(super) fn new() -> Self {
+        Self(Zeroizing::new(Vec::with_capacity(TPM_MAX_COMMAND_SIZE)))
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.zeroize();
+    }
+
+    pub(super) fn transfer(&mut self, buf: &mut Vec<u8>) {
+        buf.zeroize();
+        buf.reserve(TPM_MAX_COMMAND_SIZE);
+        self.0.spare_capacity_mut().zeroize();
+        mem::swap(buf, &mut self.0);
     }
 
     pub(super) fn buffer(&mut self) -> &mut [u8] {
         self.0.resize(TPM_MAX_COMMAND_SIZE, 0);
-        self.0
+        &mut self.0
     }
 
-    #[cfg(feature = "in-process")]
-    pub(super) fn into_pending(self) -> Zeroizing<Vec<u8>> {
-        // A backend may have used the rest of the buffer as scratch space.
-        self.0.spare_capacity_mut().zeroize();
-        std::mem::take(self.0)
+    pub(super) fn reject(&mut self, rc: TpmRc) {
+        self.0.zeroize();
+        self.0.extend(Self::error_frame(rc));
     }
 
     fn error_frame(rc: TpmRc) -> [u8; TPM_HEADER_SIZE as usize] {
@@ -82,7 +97,7 @@ impl<'a> TpmReply<'a> {
         frame
     }
 
-    pub(super) fn finish(self, outcome: TpmOutcome) -> Result<Self, TpmError> {
+    pub(super) fn finish(&mut self, outcome: TpmOutcome) -> Result<(), TpmError> {
         match outcome {
             TpmOutcome::Written(len) => {
                 if len > self.0.len() {
@@ -101,14 +116,13 @@ impl<'a> TpmReply<'a> {
                         value: 0,
                     });
                 }
-                self.0.zeroize();
-                self.0.extend(Self::error_frame(rc));
+                self.reject(rc);
             }
         }
-        if *self == Self::error_frame(TpmRc::Fmt0(TpmRcBase::BadTag)) {
-            return Ok(self);
+        if self.0.as_slice() == Self::error_frame(TpmRc::Fmt0(TpmRcBase::BadTag)) {
+            return Ok(());
         }
-        let response = TpmResponse::cast(&self)?;
+        let response = TpmResponse::cast(&self.0)?;
         let rc = response.rc()?;
         if rc.base() != TpmRcBase::Success {
             let tag = response.tag()?;
@@ -125,20 +139,6 @@ impl<'a> TpmReply<'a> {
                 });
             }
         }
-        Ok(self)
-    }
-}
-
-impl Deref for TpmReply<'_> {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        self.0
-    }
-}
-
-impl Drop for TpmReply<'_> {
-    fn drop(&mut self) {
-        self.0.zeroize();
+        Ok(())
     }
 }
