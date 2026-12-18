@@ -292,6 +292,14 @@ For valid UTF-8 on standard input, all of these commands except
 .B extend
 strip leading and trailing whitespace.
 Use a file to preserve every byte.
+The input limits are 256 bytes for
+.BR seal ,
+1024 bytes for
+.BR pcr\-event ,
+and 64 KiB per private key, signing key or TPMKey file.
+The same 64 KiB limit applies to TPMKey output.
+For commands that trim standard input, the shell accepts up to two extra
+bytes before trimming to allow a final CRLF.
 .TP
 .BI "\-\-data " hex
 Supply hexadecimal input to

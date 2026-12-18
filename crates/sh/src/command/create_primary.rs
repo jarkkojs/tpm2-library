@@ -5,7 +5,7 @@
 use crate::{
     cli::{Hierarchy, Task},
     command::{
-        common::{parse_creation_attributes, parse_password, resolve_public_template},
+        common::{Password, parse_creation_attributes, resolve_public_template},
         load::replay_policy,
         policy::{self, ObjectPolicy, PolicyArg},
     },
@@ -18,8 +18,8 @@ use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     basic::TpmUint32,
     data::{
-        Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmRh, TpmlPcrSelection,
-        TpmsSensitiveCreate,
+        Tpm2bAuth, Tpm2bData, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData, TpmRh,
+        TpmlPcrSelection, TpmsSensitiveCreate,
     },
     frame::{TpmCreatePrimaryCommand, TpmCreatePrimaryResponse},
 };
@@ -42,7 +42,7 @@ pub struct CreatePrimary {
 
     /// authorization value for the new object in hexadecimal
     #[argh(option)]
-    pub password: Option<String>,
+    pub password: Option<Password>,
 
     /// repeat expression (and) or hash:key.pem:expression (signed alternative)
     #[argh(option)]
@@ -82,9 +82,9 @@ impl CreatePrimary {
     ) -> Result<(TpmCreatePrimaryCommand, ObjectPolicy)> {
         let primary_handle: TpmRh = self.hierarchy.into();
 
-        let user_auth = parse_password(self.password.as_deref())?;
+        let user_auth = Tpm2bAuth::try_from(self.password.as_deref().unwrap_or_default())?;
         let object_attributes = parse_creation_attributes(
-            self.password.as_deref(),
+            self.password.is_some(),
             !self.policy.is_empty(),
             self.lock,
             &self.algorithm,

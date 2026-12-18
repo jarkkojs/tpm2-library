@@ -72,8 +72,13 @@ The Linux resource manager flushes transient objects when the device closes.
 commands. The example removes the cache and key file on exit. To retain the
 object across resets, keep the TPMKey file and its authorization value.
 
-Use `-I file` to seal binary input byte for byte. `unseal -O file` writes the
+Use `-I file` to seal up to 256 bytes verbatim. `unseal -O file` writes the
 original bytes. On Linux, set `umask 077` before creating sensitive files.
+
+`pcr-event` accepts up to 1024 bytes. Private keys, signing keys and TPMKey
+files are limited to 64 KiB each. For these inputs and `seal`, the shell trims
+whitespace from valid UTF-8 on standard input. It accepts up to two extra
+bytes before trimming to allow a final CRLF.
 
 ## Authorization
 

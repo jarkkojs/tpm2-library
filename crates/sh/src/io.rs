@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, ensure};
 
 use std::{
     fs,
@@ -12,6 +12,10 @@ use std::{
 
 use tpm2_protocol::{TpmError, TpmMarshal, TpmSized, TpmWriter, constant::TPM_MAX_COMMAND_SIZE};
 use tpm2_tpmkey::TpmKeyFile;
+use zeroize::Zeroizing;
+
+// PEM and DER containers can include descriptions and multiple policy paths.
+const MAX_KEY_INPUT: usize = 64 * 1024;
 
 #[cfg(unix)]
 pub(crate) fn create_private(path: &Path) -> io::Result<fs::File> {
@@ -117,32 +121,37 @@ pub(crate) fn create_private(path: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
-/// Reads a file verbatim or reads standard input if no path is given.
-///
-/// Trims surrounding whitespace only when standard input is valid UTF-8.
-///
-/// # Errors
-///
-/// Returns an error when no data is provided or on I/O failure.
-pub fn read_file_input(input: Option<&Path>) -> Result<Vec<u8>> {
-    let mut bytes = if let Some(path) = input {
-        fs::read(path)?
-    } else {
-        let mut buffer = Vec::new();
-        io::stdin().read_to_end(&mut buffer)?;
-        buffer
-    };
+pub(crate) fn read_key_input(input: Option<&Path>) -> Result<Zeroizing<Vec<u8>>> {
+    read_file_input(input, MAX_KEY_INPUT)
+}
 
-    if bytes.is_empty() {
-        return Err(anyhow!("unexpected eof"));
+/// Read files verbatim. Allow a final CRLF on stdin even at the payload limit.
+pub(crate) fn read_file_input(input: Option<&Path>, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    if let Some(path) = input {
+        return read_bounded(fs::File::open(path)?, limit);
     }
 
-    if input.is_none()
-        && let Ok(s) = std::str::from_utf8(&bytes)
-    {
-        bytes = s.trim().as_bytes().to_vec();
+    let mut bytes = read_bounded(io::stdin().lock(), limit + 2)?;
+    if let Ok(text) = str::from_utf8(&bytes) {
+        let trimmed = text.trim_start();
+        let start = text.len() - trimmed.len();
+        let len = trimmed.trim_end().len();
+        if start != 0 {
+            bytes.copy_within(start..start + len, 0);
+        }
+        bytes.truncate(len);
     }
+    ensure!(bytes.len() <= limit, "input exceeds {limit} bytes");
+    Ok(bytes)
+}
 
+pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Zeroizing<Vec<u8>>> {
+    // Leave spare capacity even after the overflow probe: read_to_end must
+    // never grow the allocation and release an unwiped copy of the input.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(limit + 2));
+    reader.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "input exceeds {limit} bytes");
+    ensure!(!bytes.is_empty(), "unexpected eof");
     Ok(bytes)
 }
 
@@ -156,11 +165,15 @@ pub fn write_key_data(
     tpm_key: &TpmKeyFile,
     output: Option<&Path>,
 ) -> Result<()> {
-    let pem = tpm_key.to_pem()?;
+    let pem = Zeroizing::new(tpm_key.to_pem()?);
+    ensure!(
+        pem.len() <= MAX_KEY_INPUT,
+        "TPMKey exceeds {MAX_KEY_INPUT} bytes"
+    );
     if let Some(path) = output {
         fs::write(path, pem.as_bytes())?;
     } else {
-        write!(writer, "{pem}")?;
+        writer.write_all(pem.as_bytes())?;
     }
     Ok(())
 }
@@ -171,14 +184,14 @@ pub fn write_key_data(
 ///
 /// Returns a `TpmError` if the object cannot be serialized into the buffer.
 pub fn write_object<T: TpmMarshal + TpmSized>(obj: &T) -> Result<Vec<u8>, TpmError> {
-    let mut buf = vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)];
+    let mut buf = Zeroizing::new(vec![0; obj.len().min(TPM_MAX_COMMAND_SIZE)]);
     let len = {
         let mut writer = TpmWriter::new(&mut buf);
         obj.marshal(&mut writer)?;
         writer.len()
     };
     buf.truncate(len);
-    Ok(buf)
+    Ok(std::mem::take(&mut *buf))
 }
 
 /// Parses a decimal or `0x`-prefixed hexadecimal `u32`.

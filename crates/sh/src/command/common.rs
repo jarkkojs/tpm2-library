@@ -6,17 +6,12 @@ use crate::{
     command::load::{KERNEL_BLOBAUTH_HEX_SIZE, KERNEL_BLOBAUTH_MAX_SIZE},
     error::device_err,
     handle::Handle,
+    io::read_bounded,
     pcr::read_all_pcrs,
     task::{Auth, TaskState},
 };
 use anyhow::{Context, Result, anyhow, ensure};
-use std::{
-    collections::HashMap,
-    fmt,
-    fs::File,
-    io::{IsTerminal, Read},
-    str::FromStr,
-};
+use std::{collections::HashMap, fmt, fs::File, io::IsTerminal, str::FromStr};
 use tpm2_crypto::{TpmPublicTemplate, tpm_make_name};
 use tpm2_device::{TpmDevice, TpmDeviceError};
 use tpm2_policy_language::{TpmCompiledPolicy, TpmPolicyContext, TpmPolicyExpression};
@@ -37,6 +32,36 @@ use tpm2_protocol::{
 use zeroize::Zeroizing;
 
 #[derive(Clone)]
+pub struct HexInput<const LIMIT: usize>(Zeroizing<Vec<u8>>);
+
+pub type Password = HexInput<MAX_DIGEST_SIZE>;
+
+impl<const LIMIT: usize> FromStr for HexInput<LIMIT> {
+    type Err = anyhow::Error;
+
+    fn from_str(input: &str) -> Result<Self> {
+        ensure!(input.len() <= 2 * LIMIT, "input exceeds {LIMIT} bytes");
+        let mut bytes = Zeroizing::new(vec![0; input.len() / 2]);
+        hex::decode_to_slice(input, &mut bytes).map_err(|_| anyhow!("invalid hexadecimal data"))?;
+        Ok(Self(bytes))
+    }
+}
+
+impl<const LIMIT: usize> std::ops::Deref for HexInput<LIMIT> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl<const LIMIT: usize> fmt::Debug for HexInput<LIMIT> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+#[derive(Clone)]
 pub struct SealedPassword {
     pub bytes: Zeroizing<Vec<u8>>,
     pub from_file: bool,
@@ -54,7 +79,7 @@ impl FromStr for SealedPassword {
     fn from_str(input: &str) -> Result<Self> {
         let Some(path) = input.strip_prefix("file:") else {
             return Ok(Self {
-                bytes: Zeroizing::new(hex::decode(input).context("invalid hex password")?),
+                bytes: input.parse::<Password>().context("invalid hex password")?.0,
                 from_file: false,
             });
         };
@@ -63,10 +88,8 @@ impl FromStr for SealedPassword {
             !file.is_terminal(),
             "refusing to read a password from a terminal"
         );
-        // Allow a final CRLF and read one extra byte to detect oversized input.
-        let mut bytes = Zeroizing::new(Vec::with_capacity(KERNEL_BLOBAUTH_MAX_SIZE + 3));
-        file.take((KERNEL_BLOBAUTH_MAX_SIZE + 3) as u64)
-            .read_to_end(&mut bytes)?;
+        // Allow a final CRLF before checking the password length.
+        let mut bytes = read_bounded(file, KERNEL_BLOBAUTH_MAX_SIZE + 2)?;
         if bytes.last() == Some(&b'\n') {
             bytes.pop();
             if bytes.last() == Some(&b'\r') {
@@ -119,13 +142,13 @@ pub fn parse_auth(s: &str) -> Result<(TpmHandle, Auth), String> {
 
     let handle = parse_handle_target(handle_str)?;
     let auth = if let Some(hex) = auth_str.strip_prefix("hmac:") {
-        let value = parse_password(Some(hex)).map_err(|e| e.to_string())?;
+        let value = parse_password(hex).map_err(|e| e.to_string())?;
         if value.as_ref().iter().all(|&byte| byte == 0) {
             return Err("HMAC requires a nonzero authorization value".to_string());
         }
         Auth::Hmac(value)
     } else {
-        Auth::Password(parse_password(Some(auth_str)).map_err(|e| e.to_string())?)
+        Auth::Password(parse_password(auth_str).map_err(|e| e.to_string())?)
     };
 
     Ok((handle, auth))
@@ -156,16 +179,7 @@ pub fn build_auth_map(
     Ok(map)
 }
 
-/// Parses a password into a TPM authorization value.
-///
-/// # Errors
-///
-/// Returns an error when the hex string is malformed or the password is too
-/// long.
-pub fn parse_password(password: Option<&str>) -> Result<Tpm2bAuth> {
-    let Some(hex) = password else {
-        return Ok(Tpm2bAuth::default());
-    };
+fn parse_password(hex: &str) -> Result<Tpm2bAuth> {
     let mut bytes = Zeroizing::new([0; MAX_DIGEST_SIZE]);
     let value = bytes
         .get_mut(..hex.len() / 2)
@@ -175,13 +189,13 @@ pub fn parse_password(password: Option<&str>) -> Result<Tpm2bAuth> {
     Ok(Tpm2bAuth::try_from(&*value)?)
 }
 
-fn parse_auth_attributes(password: Option<&str>, has_policy: bool, lock: bool) -> TpmaObject {
+fn parse_auth_attributes(has_password: bool, has_policy: bool, lock: bool) -> TpmaObject {
     let mut attributes = TpmaObject::empty();
 
     if !lock {
         attributes |= TpmaObject::NO_DA;
     }
-    if password.is_some() || !has_policy {
+    if has_password || !has_policy {
         attributes |= TpmaObject::USER_WITH_AUTH;
     }
     if has_policy {
@@ -201,14 +215,14 @@ fn parse_auth_attributes(password: Option<&str>, has_policy: bool, lock: bool) -
 ///
 /// Returns an error when attribute construction fails.
 pub fn parse_creation_attributes(
-    password: Option<&str>,
+    has_password: bool,
     has_policy: bool,
     lock: bool,
     alg: &TpmPublicTemplate,
 ) -> Result<TpmaObject> {
     let mut attributes =
         TpmaObject::FIXED_TPM | TpmaObject::FIXED_PARENT | TpmaObject::SENSITIVE_DATA_ORIGIN;
-    attributes |= parse_auth_attributes(password, has_policy, lock);
+    attributes |= parse_auth_attributes(has_password, has_policy, lock);
     attributes |= alg.usage_attributes();
     Ok(attributes)
 }
@@ -223,12 +237,12 @@ pub fn parse_creation_attributes(
 ///
 /// Returns an error when attribute construction fails.
 pub fn parse_import_attributes(
-    password: Option<&str>,
+    has_password: bool,
     has_policy: bool,
     lock: bool,
     alg: &TpmPublicTemplate,
 ) -> Result<TpmaObject> {
-    Ok(parse_auth_attributes(password, has_policy, lock) | alg.usage_attributes())
+    Ok(parse_auth_attributes(has_password, has_policy, lock) | alg.usage_attributes())
 }
 
 /// Compiles the policy expressions in order into one digest and command list.

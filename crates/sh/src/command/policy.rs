@@ -9,7 +9,7 @@ use super::{
     },
 };
 use crate::{
-    io::write_object,
+    io::{read_key_input, write_object},
     task::{TaskState, policy_step},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -18,7 +18,7 @@ use openssl::{
     pkey::{Id, PKey, Private},
     sign::Signer,
 };
-use std::{fs, str::FromStr};
+use std::{path::Path, str::FromStr};
 use tpm2_crypto::{
     TpmEccExternalKey, TpmExternalKey, TpmHash, TpmPublicTemplate, TpmRsaExternalKey,
 };
@@ -34,7 +34,6 @@ use tpm2_protocol::{
 };
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyFile, TpmKeyPolicyCommand};
 use tpm2_vtpm::VtpmPolicyAuthorizeCommand;
-use zeroize::Zeroizing;
 
 pub(super) struct ObjectPolicy {
     pub digest: Tpm2bDigest,
@@ -222,7 +221,7 @@ pub(super) fn approve(args: &[PolicyArg], key: TpmKeyFile, alg: TpmAlgId) -> Res
 
 impl Authority {
     fn new(path: &str, hash: TpmHash) -> Result<Self> {
-        let pem = Zeroizing::new(fs::read(path).context("reading signing key")?);
+        let pem = read_key_input(Some(Path::new(path))).context("reading signing key")?;
         let key = PKey::private_key_from_pem(&pem).context("invalid PEM private key")?;
         let template = TpmPublicTemplate::new()
             .with_name_alg(hash)

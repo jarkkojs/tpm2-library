@@ -19,6 +19,7 @@ use tpm2_crypto::{TpmHash, TpmPublicTemplate};
 use tpm2_device::TpmDevice;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
+    constant::MAX_SENSITIVE_DATA,
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData,
         TpmAlgId, TpmCc, TpmaObject, TpmlPcrSelection, TpmsKeyedhashParms, TpmsSensitiveCreate,
@@ -43,7 +44,7 @@ pub struct Seal {
 
     /// data to seal in hexadecimal (instead of reading input)
     #[argh(option)]
-    pub data: Option<String>,
+    pub data: Option<super::common::HexInput<MAX_SENSITIVE_DATA>>,
 
     /// data file (default: standard input)
     #[argh(option, short = 'I')]
@@ -128,17 +129,12 @@ impl Task for Seal {
 impl Seal {
     /// Resolves the sensitive data to be sealed.
     fn resolve_data(&self) -> Result<Tpm2bSensitiveData> {
-        let bytes = if let Some(hex_str) = &self.data {
-            hex::decode(hex_str).map_err(|_| anyhow!("sensitive data is not a valid hex string"))?
-        } else {
-            read_file_input(self.input.as_deref())?
+        let bytes = match self.data.as_deref() {
+            Some(data) => data,
+            None => &read_file_input(self.input.as_deref(), MAX_SENSITIVE_DATA)?,
         };
-
-        if bytes.is_empty() {
-            return Err(anyhow!("sensitive data missing"));
-        }
-
-        Tpm2bSensitiveData::try_from(bytes.as_slice()).map_err(|_| anyhow!("capacity exceeded"))
+        ensure!(!bytes.is_empty(), "sensitive data missing");
+        Ok(Tpm2bSensitiveData::try_from(bytes)?)
     }
 
     fn build_create_command(

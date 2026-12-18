@@ -5,10 +5,10 @@
 use crate::{
     cli::Task,
     command::common::{
-        build_policy_command_list, default_symmetric, parse_import_attributes, parse_password,
+        Password, build_policy_command_list, default_symmetric, parse_import_attributes,
     },
     error::device_err,
-    io::{read_file_input, write_key_data, write_object},
+    io::{read_key_input, write_key_data, write_object},
     task::TaskContext,
 };
 use anyhow::{Result, anyhow};
@@ -24,9 +24,9 @@ use tpm2_protocol::{
     basic::TpmUint32,
     constant::{MAX_DIGEST_SIZE, MAX_PRIVATE_SIZE, MAX_SYM_KEY_BYTES},
     data::{
-        Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate, Tpm2bPublic,
-        Tpm2bSensitive, TpmAlgId, TpmCc, TpmEccCurve, TpmtPublic, TpmtSensitive, TpmtSymDefObject,
-        TpmuPublicParms, TpmuSensitiveComposite, TpmuSymKeyBits,
+        Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate,
+        Tpm2bPublic, Tpm2bSensitive, TpmAlgId, TpmCc, TpmEccCurve, TpmtPublic, TpmtSensitive,
+        TpmtSymDefObject, TpmuPublicParms, TpmuSensitiveComposite, TpmuSymKeyBits,
     },
 };
 use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
@@ -62,7 +62,7 @@ pub struct Import {
 
     /// authorization value for the new object in hexadecimal
     #[argh(option)]
-    pub password: Option<String>,
+    pub password: Option<Password>,
 
     /// policy expression (repeat to combine with and)
     #[argh(option)]
@@ -94,7 +94,7 @@ impl Task for Import {
         let (parent_handle, name_alg, auth) =
             task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Import)?;
 
-        let user_auth = parse_password(self.password.as_deref())?;
+        let user_auth = Tpm2bAuth::try_from(self.password.as_deref().unwrap_or_default())?;
         let (mut public, sensitive) = self.parse_external_key(name_alg)?;
         let (auth_policy, commands) =
             build_policy_command_list(&self.policy, task_state, device, public.name_alg)?;
@@ -218,7 +218,7 @@ impl Import {
         &self,
         name_alg: TpmAlgId,
     ) -> Result<(TpmtPublic, TpmuSensitiveComposite)> {
-        let input = Zeroizing::new(read_file_input(self.input.as_deref())?);
+        let input = read_key_input(self.input.as_deref())?;
         let key = pem::parse_many(&*input)
             .map_err(|_| anyhow!("invalid input: Input is not valid PEM"))?
             .into_iter()
@@ -258,7 +258,7 @@ impl Import {
             None => Self::default_unrestricted_template(shape, name_alg)?,
         };
         let attributes = parse_import_attributes(
-            self.password.as_deref(),
+            self.password.is_some(),
             !self.policy.is_empty(),
             self.lock,
             &template,

@@ -8,7 +8,7 @@ use crate::{
     command::common::{create_storage_primary, parent_hierarchy},
     error::device_err,
     handle::handle_type,
-    io::read_file_input,
+    io::read_key_input,
     task::{Auth, TaskContext, TaskState},
 };
 use anyhow::{Context, Result, anyhow};
@@ -311,7 +311,7 @@ impl Load {
     }
 
     pub(super) fn read_key(input: Option<&std::path::Path>) -> Result<TpmKeyFile> {
-        let bytes = read_file_input(input)?;
+        let bytes = read_key_input(input)?;
         match TpmKeyFile::from_pem(&bytes) {
             Err(TpmKeyError::Pem(_)) => Ok(TpmKeyFile::from_der(&bytes)?),
             result => Ok(result?),

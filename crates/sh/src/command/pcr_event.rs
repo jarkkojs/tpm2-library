@@ -6,12 +6,13 @@ use crate::{
     io::{parse_u32, read_file_input},
     task::TaskContext,
 };
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
     basic::{TpmHandle, TpmUint32},
+    constant::MAX_EVENT_SIZE,
     data::{Tpm2bEvent, TpmuHa},
     frame::{TpmPcrEventCommand, TpmPcrEventResponse},
 };
@@ -43,10 +44,8 @@ impl Task for PcrEvent {
         _is_tty: bool,
     ) -> Result<()> {
         let (device, task_state) = context.parts()?;
-        let data_bytes = read_file_input(self.input.as_deref())?;
-
-        let event_data = Tpm2bEvent::try_from(data_bytes.as_slice())
-            .map_err(|_| anyhow!("capacity exceeded"))?;
+        let data_bytes = read_file_input(self.input.as_deref(), MAX_EVENT_SIZE)?;
+        let event_data = Tpm2bEvent::try_from(data_bytes.as_slice())?;
         let command = TpmPcrEventCommand {
             event_data,
             handles: [self.pcr_index],

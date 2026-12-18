@@ -5,14 +5,14 @@ use crate::{
     cli::Task,
     error::device_err,
     handle::{Handle, handle_type},
-    io::parse_u32,
+    io::{parse_u32, read_bounded},
     task::TaskContext,
 };
 use anyhow::{Context, Result, ensure};
 use argh::FromArgs;
 use std::{
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::PathBuf,
     str::FromStr,
 };
@@ -67,31 +67,7 @@ pub struct Extend {
 
     /// digest or data in hexadecimal instead of binary input
     #[argh(option)]
-    data: Option<String>,
-}
-
-impl Extend {
-    fn read_data(&self) -> Result<Vec<u8>> {
-        let limit = match self.target {
-            Target::Pcr { bank, .. } => bank.size(),
-            Target::Nv(_) => MAX_NV_BUFFER_SIZE,
-        };
-        let bytes = if let Some(hex) = &self.data {
-            ensure!(hex.len() <= 2 * limit, "input exceeds {limit} bytes");
-            hex::decode(hex).context("invalid hexadecimal data")?
-        } else {
-            let input: &mut dyn Read = match &self.input {
-                Some(path) => &mut File::open(path)?,
-                None => &mut io::stdin().lock(),
-            };
-            let mut bytes = Vec::new();
-            input.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= limit, "input exceeds {limit} bytes");
-            bytes
-        };
-        ensure!(!bytes.is_empty(), "missing input data");
-        Ok(bytes)
-    }
+    data: Option<super::common::HexInput<MAX_NV_BUFFER_SIZE>>,
 }
 
 impl Task for Extend {
@@ -104,12 +80,22 @@ impl Task for Extend {
     }
 
     fn run(&self, context: &mut TaskContext, _: &mut dyn Write, _: bool) -> Result<()> {
-        let bytes = self.read_data()?;
+        let limit = match self.target {
+            Target::Pcr { bank, .. } => bank.size(),
+            Target::Nv(_) => MAX_NV_BUFFER_SIZE,
+        };
+        let bytes = match (self.data.as_deref(), &self.input) {
+            (Some(data), _) => data,
+            (_, Some(path)) => &read_bounded(File::open(path)?, limit)?,
+            _ => &read_bounded(io::stdin().lock(), limit)?,
+        };
+        ensure!(bytes.len() <= limit, "input exceeds {limit} bytes");
+        ensure!(!bytes.is_empty(), "missing input data");
         let (device, state) = context.parts()?;
         match self.target {
             Target::Pcr { bank, index } => {
                 let hash_alg = bank.into();
-                let digest = TpmuHa::Digest(bytes.as_slice().try_into()?);
+                let digest = TpmuHa::Digest(bytes.try_into()?);
                 ensure!(
                     digest.matches_tag(hash_alg),
                     "expected a {}-byte {bank} digest",
@@ -158,7 +144,7 @@ impl Task for Extend {
                 .context("NV index requires policy authorization")?;
                 let command = TpmNvExtendCommand {
                     handles: [handle, index],
-                    data: Tpm2bMaxNvBuffer::try_from(bytes.as_slice())?,
+                    data: Tpm2bMaxNvBuffer::try_from(bytes)?,
                 };
                 let auth = state.auth_for(handle);
                 state
