@@ -12,7 +12,7 @@ const MAX_ALGORITHMS: usize = 8;
 struct Log<'a>(&'a [u8]);
 
 impl<'a> Log<'a> {
-    const SPEC_ID: &[u8; 16] = b"Spec ID Event03\0";
+    const SPEC_ID: &'static [u8; 16] = b"Spec ID Event03\0";
     const NO_ACTION: u32 = 3;
     const SEPARATOR: u32 = 4;
     const ACTION: u32 = 5;
