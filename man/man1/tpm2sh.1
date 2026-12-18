@@ -207,6 +207,29 @@ The parent must be a persistent handle or a hierarchy.
 See
 .BR "KERNEL TRUSTED KEYS" .
 .TP
+.B sign \fIhandle\fR [\fB\-\-scheme\fI hash:scheme\fR]
+Hash the message on the host and sign the digest in the TPM.
+The key must be an unrestricted RSA or ECC signing key.
+For a fixed scheme, the key specifies both the hash and the signature
+algorithm; omit
+.BR \-\-scheme .
+For a
+.B :null
+key, specify the hash and algorithm explicitly, for example
+.B sha256:rsassa
+or
+.B sha256:rsapss
+for RSA, or
+.B sha256:ecdsa
+for ECC.
+.IP
+Read the message verbatim, including any final newline.
+Write a binary signature: raw bytes for RSA or a DER sequence of the two
+integers for ECDSA.
+With
+.BR \-O ,
+write to a new file without overwriting an existing file.
+.TP
 .BI "unseal " handle
 Print the unsealed data as hexadecimal digits followed by a newline.
 With
@@ -378,13 +401,18 @@ Read input for
 .BR import ,
 .BR load ,
 .BR pcr\-event ,
+.BR seal ,
 or
-.B seal
+.B sign
 from
 .IR file .
 The default is standard input.
-For valid UTF-8 on standard input, all of these commands except
-.B extend
+For valid UTF-8 on standard input,
+.BR import ,
+.BR load ,
+.BR pcr\-event ,
+and
+.B seal
 strip leading and trailing whitespace.
 Use a file to preserve every byte.
 The input limits are 256 bytes for
@@ -412,6 +440,7 @@ Write output from
 .BR import ,
 .BR random ,
 .BR seal ,
+.BR sign ,
 or
 .B unseal
 to
@@ -701,6 +730,23 @@ If Linux reports
 and starts the TPM manually, add
 .B \-\-startup\-clear
 to the server command on the next launch.
+.SS Sign a file with an ECDSA key
+Create a signing key and restrict its use to TPM2_Sign:
+.P
+.EX
+export TPM2SH_VTPM=./cache
+key=$(tpm2sh create\-primary ecc\-nist\-p256:sha256:ecdsa \e
+    \-\-policy \[aq]cc(sign)\[aq])
+tpm2sh sign "$key" \-I message.bin \-O message.sig
+.EE
+.P
+Export the public key and convert it to PEM with tpm2-tools:
+.P
+.EX
+tpm2sh read \-\-public "$key" > public.bin
+tpm2_print \-t TPM2B_PUBLIC \-f pem public.bin > public.pem
+openssl dgst \-sha256 \-verify public.pem \-signature message.sig message.bin
+.EE
 .SS Seal three bytes under the owner hierarchy
 The final command prints
 .BR aabbcc .

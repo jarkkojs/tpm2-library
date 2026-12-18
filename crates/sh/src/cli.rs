@@ -7,7 +7,7 @@
 use crate::{
     command::{
         Algorithm, Create, CreatePrimary, Delete, Evict, Extend, Import, Load, PcrEvent, Random,
-        Read, ResetLock, ReturnCode, Seal, Unseal, common::parse_auth,
+        Read, ResetLock, ReturnCode, Seal, Sign, Unseal, common::parse_auth,
     },
     task::{Auth, TaskContext},
 };
@@ -109,6 +109,7 @@ pub enum Command {
     Selftest(crate::selftest::Selftest),
     #[cfg(target_os = "linux")]
     Serve(crate::serve::Serve),
+    Sign(Sign),
     Unseal(Unseal),
 }
 
@@ -137,6 +138,7 @@ impl Command {
             Self::Serve(_) => {
                 return Err(anyhow::anyhow!("invalid input: serve cannot be nested"));
             }
+            Self::Sign(cmd) => cmd,
             Self::Unseal(cmd) => cmd,
         };
         task.validate()?;

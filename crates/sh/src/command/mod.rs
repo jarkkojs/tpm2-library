@@ -20,6 +20,7 @@ pub mod read;
 pub mod reset_lock;
 pub mod return_code;
 pub mod seal;
+pub mod sign;
 pub mod unseal;
 
 pub use algorithm::*;
@@ -37,6 +38,7 @@ pub use read::*;
 pub use reset_lock::*;
 pub use return_code::*;
 pub use seal::*;
+pub use sign::*;
 pub use unseal::*;
 
 use anyhow::Result;
