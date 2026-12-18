@@ -381,6 +381,13 @@ fn parse_literal(s: &str) -> Result<TpmPolicyExpression, TpmPolicyError> {
     Ok(TpmPolicyExpression::Handle(TpmHandle::from(raw)))
 }
 
+fn parse_digest(value: &str) -> Option<Tpm2bDigest> {
+    let mut buf = [0; MAX_DIGEST_SIZE];
+    let digest = buf.get_mut(..value.len() / 2)?;
+    hex::decode_to_slice(value, digest).ok()?;
+    Tpm2bDigest::try_from(&*digest).ok()
+}
+
 fn parse_pcr_call<'a>(
     tokens: &mut Peekable<Iter<'a, Token<'a>>>,
     context: &TpmPolicyContext,
@@ -410,8 +417,7 @@ fn parse_pcr_call<'a>(
 
     if let Some((selection_part, digest_part)) = buf.rsplit_once(':')
         && let Ok(selections) = parse_tpml_pcr_selection_str(selection_part, context)
-        && let Ok(digest_bytes) = hex::decode(digest_part)
-        && let Ok(digest) = Tpm2bDigest::try_from(digest_bytes.as_slice())
+        && let Some(digest) = parse_digest(digest_part)
     {
         return Ok(TpmPolicyExpression::Pcr {
             selections,
@@ -443,46 +449,19 @@ fn parse_secret_call<'a>(
     let auth_handle =
         parse_or(tokens, context).map_err(|e| TpmPolicyError::InvalidToken(e.to_string()))?;
 
-    let copy_ref = match tokens.peek() {
-        Some(Token::Comma) => {
-            tokens.next();
-
-            let copy_ref_ident = match tokens.next() {
-                Some(Token::Ident(s)) => s,
-                Some(actual_token) => {
-                    return Err(TpmPolicyError::InvalidToken(actual_token.to_string()));
-                }
-                None => {
-                    return Err(TpmPolicyError::UnexpectedEnd);
-                }
-            };
-
-            let (key, value) = copy_ref_ident
-                .split_once(':')
-                .ok_or_else(|| TpmPolicyError::InvalidToken((*copy_ref_ident).to_string()))?;
-
-            if key != "copy_ref" {
-                return Err(TpmPolicyError::InvalidToken((*copy_ref_ident).to_string()));
-            }
-
-            let bytes = hex::decode(value)
-                .map_err(|_| TpmPolicyError::InvalidToken((*copy_ref_ident).to_string()))?;
-
-            if bytes.is_empty() {
-                None
-            } else {
-                let digest = Tpm2bDigest::try_from(bytes.as_slice())
-                    .map_err(|_| TpmPolicyError::InvalidToken((*copy_ref_ident).to_string()))?;
-                Some(digest)
-            }
-        }
-        Some(Token::RParen) => None,
-        Some(actual_token) => {
-            return Err(TpmPolicyError::InvalidToken(actual_token.to_string()));
-        }
-        None => {
-            return Err(TpmPolicyError::UnexpectedEnd);
-        }
+    let copy_ref = if tokens.next_if_eq(&&Token::Comma).is_some() {
+        let ident = match tokens.next() {
+            Some(Token::Ident(s)) => *s,
+            Some(token) => return Err(TpmPolicyError::InvalidToken(token.to_string())),
+            None => return Err(TpmPolicyError::UnexpectedEnd),
+        };
+        let digest = ident
+            .strip_prefix("copy_ref:")
+            .and_then(parse_digest)
+            .ok_or_else(|| TpmPolicyError::InvalidToken(ident.to_owned()))?;
+        (!digest.as_ref().is_empty()).then_some(digest)
+    } else {
+        None
     };
 
     match tokens.next() {
