@@ -100,7 +100,7 @@ fn main() {
         }
 
         eprintln!("{err:#}");
-        process::exit(1);
+        process::exit(if err.is::<cli::InvalidOption>() { 2 } else { 1 });
     }
 
     if TEARDOWN.load(Ordering::Relaxed) {

@@ -17,6 +17,15 @@ use std::{io::Write, path::PathBuf};
 use strum::{Display, EnumString};
 use tpm2_protocol::{basic::TpmHandle, data::TpmRh};
 
+#[derive(Debug)]
+pub(crate) struct InvalidOption(pub &'static str);
+
+impl std::fmt::Display for InvalidOption {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid option '{}'", self.0)
+    }
+}
+
 /// A subcommand of the main CLI application.
 pub trait Task {
     /// Runs a command.

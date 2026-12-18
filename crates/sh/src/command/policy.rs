@@ -9,6 +9,7 @@ use super::{
     },
 };
 use crate::{
+    cli::InvalidOption,
     io::{read_key_input, write_object},
     task::{TaskState, policy_step},
 };
@@ -18,7 +19,7 @@ use openssl::{
     pkey::{Id, PKey, Private},
     sign::Signer,
 };
-use std::{path::Path, str::FromStr};
+use std::{cell::OnceCell, collections::HashSet, path::Path, str::FromStr};
 use tpm2_crypto::{
     TpmEccExternalKey, TpmExternalKey, TpmHash, TpmPublicTemplate, TpmRsaExternalKey,
 };
@@ -44,13 +45,28 @@ pub(super) struct ObjectPolicy {
 #[derive(Clone, Debug)]
 pub(super) enum PolicyArg {
     Plain(String),
-    Signed(Box<SignedBranch>),
+    Signed(SignedBranch),
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct SignedBranch {
-    authority: Authority,
-    expression: String,
+    hash: TpmHash,
+    path: Box<str>,
+    expression: Box<str>,
+    authority: OnceCell<Box<Authority>>,
+}
+
+impl SignedBranch {
+    fn load(&self) -> Result<Authority> {
+        Authority::new(&self.path, self.hash).context(InvalidOption("--policy"))
+    }
+    fn authority(&self) -> Result<&Authority> {
+        if let Some(authority) = self.authority.get() {
+            return Ok(authority);
+        }
+        let authority = Box::new(self.load()?);
+        Ok(self.authority.get_or_init(|| authority))
+    }
 }
 
 impl FromStr for PolicyArg {
@@ -87,10 +103,12 @@ impl FromStr for PolicyArg {
             TpmPolicyContext::offline(usize::from(tpm2_protocol::constant::TPM_PCR_SELECT_MAX) * 8);
         let expr = TpmPolicyExpression::parse(expression, &context)?;
         check_branch(&expr, &mut None)?;
-        Ok(Self::Signed(Box::new(SignedBranch {
-            authority: Authority::new(path, hash)?,
-            expression: expression.to_owned(),
-        })))
+        Ok(Self::Signed(SignedBranch {
+            hash,
+            path: path.into(),
+            expression: expression.into(),
+            authority: OnceCell::new(),
+        }))
     }
 }
 
@@ -115,17 +133,28 @@ fn check_branch(expr: &TpmPolicyExpression, restriction: &mut Option<TpmCc>) -> 
 
 pub(super) fn validate(args: &[PolicyArg]) -> Result<()> {
     let mut signer = None;
+    let mut aliases = HashSet::new();
     let mut plain = false;
     for arg in args {
         match arg {
             PolicyArg::Plain(_) => plain = true,
             PolicyArg::Signed(branch) => {
                 ensure!(!plain, "signed --policy arguments must precede plain ones");
-                let expected = signer.get_or_insert(&branch.authority.prefix);
+                let Some((path, authority)) = signer else {
+                    signer = Some((&branch.path, branch.authority()?));
+                    continue;
+                };
                 ensure!(
-                    *expected == &branch.authority.prefix,
+                    branch.hash == authority.hash,
                     "all signed policies must use the same key and hash"
                 );
+                if &branch.path != path && aliases.insert(&branch.path) {
+                    let other = branch.load()?;
+                    ensure!(
+                        other.prefix == authority.prefix,
+                        "all signed policies must use the same key and hash"
+                    );
+                }
             }
         }
     }
@@ -181,7 +210,7 @@ impl ObjectPolicy {
                 common.push(key_command(cmd, auths)?);
             }
         }
-        let authority = &first.authority;
+        let authority = first.authority()?;
         let digest = signed_digest(alg, &authority.prefix, &common)?;
         common.insert(0, Authority::command(&authority.prefix)?);
         let paths = authority.sign_paths(branches, alg, &context, common.len())?;
@@ -206,7 +235,7 @@ pub(super) fn approve(args: &[PolicyArg], key: TpmKeyFile, alg: TpmAlgId) -> Res
     let public = Load::parse_public(key.public())?;
     ensure!(public.name_alg == alg, "object hash mismatch");
     let prefix = check_authority(&key)?.context("expected a signed policy")?;
-    let authority = &first.authority;
+    let authority = first.authority()?;
     ensure!(authority.prefix == prefix, "signer or policyRef mismatch");
     KernelPolicy::check(&public, &key, Some(&prefix))?;
     let mut paths = key
@@ -221,7 +250,8 @@ pub(super) fn approve(args: &[PolicyArg], key: TpmKeyFile, alg: TpmAlgId) -> Res
 
 impl Authority {
     fn new(path: &str, hash: TpmHash) -> Result<Self> {
-        let pem = read_key_input(Some(Path::new(path))).context("reading signing key")?;
+        let pem = read_key_input(Some(Path::new(path)))
+            .with_context(|| format!("reading signing key {path}"))?;
         let key = PKey::private_key_from_pem(&pem).context("invalid PEM private key")?;
         let template = TpmPublicTemplate::new()
             .with_name_alg(hash)
