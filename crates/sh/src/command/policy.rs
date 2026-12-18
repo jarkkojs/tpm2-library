@@ -213,7 +213,8 @@ impl ObjectPolicy {
         let authority = first.authority()?;
         let digest = signed_digest(alg, &authority.prefix, &common)?;
         common.insert(0, Authority::command(&authority.prefix)?);
-        let paths = authority.sign_paths(branches, alg, &context, common.len())?;
+        let mut paths = Vec::new();
+        authority.sign_paths(branches, alg, &context, common.len(), &mut paths)?;
         Ok(Self {
             digest,
             common,
@@ -228,7 +229,11 @@ impl ObjectPolicy {
     }
 }
 
-pub(super) fn approve(args: &[PolicyArg], key: TpmKeyFile, alg: TpmAlgId) -> Result<TpmKeyFile> {
+pub(super) fn approve(
+    args: &[PolicyArg],
+    mut key: TpmKeyFile,
+    alg: TpmAlgId,
+) -> Result<TpmKeyFile> {
     let Some(PolicyArg::Signed(first)) = args.first() else {
         bail!("--approve requires a signed --policy")
     };
@@ -238,13 +243,9 @@ pub(super) fn approve(args: &[PolicyArg], key: TpmKeyFile, alg: TpmAlgId) -> Res
     let authority = first.authority()?;
     ensure!(authority.prefix == prefix, "signer or policyRef mismatch");
     KernelPolicy::check(&public, &key, Some(&prefix))?;
-    let mut paths = key
-        .auth_policy()
-        .as_ref()
-        .context("missing authPolicy")?
-        .clone();
+    let mut paths = key.take_auth_policy().context("missing authPolicy")?;
     let count = key.policy().len() + paths.iter().map(TpmKeyAuthPolicy::len).sum::<usize>();
-    paths.extend(authority.sign_paths(args, alg, &TpmPolicyContext::offline(24), count)?);
+    authority.sign_paths(args, alg, &TpmPolicyContext::offline(24), count, &mut paths)?;
     Ok(key.with_auth_policy(paths))
 }
 
@@ -297,7 +298,8 @@ impl Authority {
         alg: TpmAlgId,
         context: &TpmPolicyContext,
         mut count: usize,
-    ) -> Result<Vec<TpmKeyAuthPolicy>> {
+        paths: &mut Vec<TpmKeyAuthPolicy>,
+    ) -> Result<()> {
         let mut policies = Vec::new();
         for branch in branches {
             let PolicyArg::Signed(branch) = branch else {
@@ -309,9 +311,9 @@ impl Authority {
             check_limits(alg, count)?;
             policies.push(compiled);
         }
-        let mut paths = Vec::with_capacity(policies.len());
+        paths.reserve(policies.len());
         for compiled in policies {
-            let mut steps = Vec::new();
+            let mut steps = Vec::with_capacity(compiled.commands().len() + 1);
             for (cmd, auths) in compiled.commands() {
                 steps.push(key_command(cmd, auths)?);
             }
@@ -320,7 +322,7 @@ impl Authority {
             steps.push(Self::command(&approval)?);
             paths.push(TpmKeyAuthPolicy::new(None, steps));
         }
-        Ok(paths)
+        Ok(())
     }
 
     fn command(auth: &VtpmPolicyAuthorizeCommand) -> Result<TpmKeyPolicyCommand> {

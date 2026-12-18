@@ -390,6 +390,11 @@ impl TpmKeyFile {
         &self.auth_policy
     }
 
+    /// Removes and returns the `authPolicy` entries without copying them.
+    pub fn take_auth_policy(&mut self) -> Option<Vec<TpmKeyAuthPolicy>> {
+        self.auth_policy.take()
+    }
+
     /// Borrows the optional key description.
     #[must_use]
     pub fn description(&self) -> &Option<String> {
