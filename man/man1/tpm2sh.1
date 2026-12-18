@@ -173,6 +173,7 @@ A change in the PCR update counter between reads aborts the command.
 .TP
 .B verify \-\-ak \fIpublic\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
 .B \-\-signature \fIfile\fR \fB\-\-expected \fIbaseline
+.RB [ \-\-event\-log " \fIfile\fR]"
 .br
 Read a binary TPMS_ATTEST from standard input or
 .BR \-I .
@@ -182,6 +183,18 @@ Supply trusted reference values in the same format as
 .BR \-\-pcr\-values .
 Do not use the client's current readings as the baseline.
 Success produces no output.
+.IP
+.B \-\-event\-log
+replays a binary PC Client Spec ID Event03 log against the selected PCRs
+(0 through 15, SHA-256, SHA-384 or SHA-512).
+The log must include every extension of those PCRs up to the quote.
+Limits: 16 MiB, 65,536 events and eight declared algorithms.
+.IP
+Replay checks the digest sequence for each selected PCR, not the order
+of events across PCRs.
+It also hashes the logged data for separators, actions, S-CRTM versions,
+EFI actions, EFI driver configuration variables and EFI GPT events.
+Other event data and event types are not authenticated by the quote.
 .SS Keys and sealed data
 .TP
 .B create\-primary \fR[\fB\-H\fI hierarchy\fR] [\fB\-\-ek\fR] \fIalgorithm
@@ -776,6 +789,31 @@ tpm2sh read 01c00002 > ek.pem
 .P
 Send ak.pub and ek.pem to the verifier.
 Keep ak.tpm and the cache on the client.
+.SS Verify PCRs 0, 2 and 7
+Generate a fresh nonce on the verifier and send it to the client:
+.P
+.EX
+nonce=$(openssl rand \-hex 32)
+.EE
+.P
+On the Linux client, collect the firmware log and quote from the same boot:
+.P
+.EX
+cp /sys/kernel/security/tpm0/binary_bios_measurements boot.log
+tpm2sh quote "$ak" \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
+    \-\-signature quote.sig \-O quote.bin
+.EE
+.P
+Return boot.log, quote.bin and quote.sig to the verifier.
+Use the enrolled ak.pub and a 96-byte baseline from a trusted boot:
+.P
+.EX
+tpm2sh verify \-\-ak ak.pub \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
+    \-\-signature quote.sig \-\-expected baseline.bin \e
+    \-\-event\-log boot.log \-I quote.bin
+.EE
+.P
+The verifier must invalidate each nonce after one use.
 .SS Query the TPM on Windows
 In PowerShell, run these commands from the extracted directory:
 .P

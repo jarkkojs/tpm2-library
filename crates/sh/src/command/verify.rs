@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+mod event_log;
+
 use crate::{
     cli::Task,
     command::{credential::AttestationKey, quote::Nonce},
@@ -35,6 +37,9 @@ pub struct Verify {
     /// trusted reference file of concatenated PCR values
     #[argh(option)]
     expected: PathBuf,
+    /// binary TCG EFI event log for PCRs 0 through 15
+    #[argh(option)]
+    event_log: Option<PathBuf>,
     /// binary TPMS_ATTEST file (default: standard input)
     #[argh(option, short = 'I')]
     input: Option<PathBuf>,
@@ -53,6 +58,9 @@ impl Task for Verify {
         ensure!(rest.is_empty(), "trailing signature data");
         let message = read_binary(self.input.as_deref(), TpmsAttest::SIZE)?;
         key.verify_quote(&message, &signature, &self.nonce, &self.pcrs, &values)?;
+        if let Some(path) = &self.event_log {
+            event_log::Replay::verify(path, &self.pcrs, &values)?;
+        }
         Ok(())
     }
 }
