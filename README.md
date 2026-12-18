@@ -71,10 +71,10 @@ cargo doc --workspace --no-deps
 ```
 
 `make ci` checks README line lengths, builds with `Cargo.lock`, runs the
-protocol wire tests, and checks Clippy and rustfmt. These checks require no
-TPM. On macOS, they run in a Linux container. Set `CONTAINER` to
-select the container runtime. `CI_MSRV=1 make ci` also uses `rustup` to build
-and run the wire tests with the Rust version specified in `Cargo.toml`.
+protocol wire tests and the shell selftest, and checks Clippy and rustfmt.
+No TPM is required. On macOS, the checks run in a Linux container. Set
+`CONTAINER` to select the container runtime. `CI_MSRV=1 make ci` also uses
+`rustup` to build and run the wire tests with the Rust version in `Cargo.toml`.
 
 From a clean checkout, `make ci CI_PACKAGE=1` also builds and verifies the
 four release packages below. To check just the Windows builds, run:
@@ -94,7 +94,8 @@ TPM emulator. It checks direct and cached operations,
 then verifies rollback against a snapshot. It never opens a TPM device or
 uses the kernel keyring.
 
-To replay a single case, use its reported seed and step count:
+CI uses seed `0x1234`. To replay a single case, use its reported seed and
+step count:
 
 ```sh
 cargo run -p tpm2sh --features selftest -- \
