@@ -6,7 +6,8 @@ use crate::VtpmError;
 use std::fmt::Debug;
 use tpm2_protocol::{
     TpmError, TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
-    basic::{TpmHandle, TpmInt32, TpmUint16, TpmUint32},
+    basic::{Tpm2b, TpmHandle, TpmInt32, TpmUint16, TpmUint32},
+    constant::{MAX_BUFFER_SIZE, MAX_DIGEST_SIZE},
     data::{
         Tpm2bDigest, Tpm2bMaxBuffer, Tpm2bName, Tpm2bPublic, TpmCc, TpmEo, TpmiYesNo, TpmlDigest,
         TpmlPcrSelection, TpmtSignature,
@@ -23,7 +24,7 @@ use tpm2_protocol::{
 const ZERO_HANDLE: TpmHandle = TpmUint32::new(0);
 const POLICY_HEADER_SIZE: usize = TpmCc::SIZE + TpmUint32::SIZE;
 
-/// A trait representing a single TPM policy command step.
+/// One TPM policy command in a cache record.
 pub trait VtpmPolicyCommand: Debug + Send + Sync {
     /// Returns the TPM command code.
     fn cc(&self) -> TpmCc;
@@ -53,6 +54,15 @@ pub trait VtpmPolicyCommand: Debug + Send + Sync {
             return Err(VtpmError::InvalidPolicy(self.cc()));
         }
         Ok(body)
+    }
+
+    /// Consumes the command and reuses its encoded body when available.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::try_body`].
+    fn into_body(self: Box<Self>) -> Result<Vec<u8>, VtpmError> {
+        self.try_body()
     }
 
     /// Writes the command body without its command code or size prefix.
@@ -238,19 +248,19 @@ pub fn vtpm_policy_command_from(
         TpmCommandView::PolicyPcr(_) => {
             let parameters = cmd.parameters().map_err(VtpmError::Unmarshal)?;
             let (pcr_digest, pcrs) =
-                Tpm2bDigest::unmarshal(parameters).map_err(VtpmError::Unmarshal)?;
+                Tpm2b::<MAX_DIGEST_SIZE>::cast_prefix(parameters).map_err(VtpmError::Unmarshal)?;
             Ok(Box::new(VtpmPolicyDefaultCommand {
                 cc: view.cc(),
-                body: [pcrs, &pcr_digest].concat(),
+                body: [pcrs, pcr_digest.data()].concat(),
             }))
         }
         TpmCommandView::PolicyCounterTimer(_) => {
             let parameters = cmd.parameters().map_err(VtpmError::Unmarshal)?;
             let (operand_b, rest) =
-                Tpm2bMaxBuffer::unmarshal(parameters).map_err(VtpmError::Unmarshal)?;
+                Tpm2b::<MAX_BUFFER_SIZE>::cast_prefix(parameters).map_err(VtpmError::Unmarshal)?;
             Ok(Box::new(VtpmPolicyDefaultCommand {
                 cc: view.cc(),
-                body: [&operand_b, rest].concat(),
+                body: [operand_b.data(), rest].concat(),
             }))
         }
         TpmCommandView::PolicyOr(_)
@@ -258,13 +268,10 @@ pub fn vtpm_policy_command_from(
         | TpmCommandView::PolicyCpHash(_)
         | TpmCommandView::PolicyNameHash(_)
         | TpmCommandView::PolicyTemplate(_)
-        | TpmCommandView::PolicyNvWritten(_) => {
-            let buf = vtpm_marshal_command_parameters(cmd)?;
-            Ok(Box::new(VtpmPolicyDefaultCommand {
-                cc: view.cc(),
-                body: buf,
-            }))
-        }
+        | TpmCommandView::PolicyNvWritten(_) => Ok(Box::new(VtpmPolicyDefaultCommand {
+            cc: view.cc(),
+            body: cmd.parameters().map_err(VtpmError::Unmarshal)?.to_vec(),
+        })),
         TpmCommandView::PolicySecret(_) => vtpm_policy_secret_from_command(cmd, object_name),
         TpmCommandView::PolicyAuthValue(_)
         | TpmCommandView::PolicyPassword(_)
@@ -275,10 +282,6 @@ pub fn vtpm_policy_command_from(
         })),
         _ => Err(VtpmError::InvalidCc(view.cc())),
     }
-}
-
-fn vtpm_marshal_command_parameters(command: &TpmCommand) -> Result<Vec<u8>, VtpmError> {
-    Ok(command.parameters().map_err(VtpmError::Unmarshal)?.to_vec())
 }
 
 /// Decodes a `TPM2_PolicyPCR` body.
@@ -407,6 +410,14 @@ impl VtpmPolicyCommand for VtpmPolicyDefaultCommand {
 
     fn body(&self) -> Vec<u8> {
         self.body.clone()
+    }
+
+    fn into_body(self: Box<Self>) -> Result<Vec<u8>, VtpmError> {
+        let size = self.len();
+        if size > crate::MAX_RECORD_SIZE {
+            return Err(VtpmError::RecordTooLarge(size));
+        }
+        Ok(self.body)
     }
 
     fn marshal_body(&self, writer: &mut TpmWriter) -> Result<(), TpmError> {

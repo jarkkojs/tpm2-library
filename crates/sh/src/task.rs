@@ -34,6 +34,7 @@ use tpm2_protocol::{
 };
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyPolicyCommand};
 use tpm2_vtpm::{VtpmCache, VtpmPolicyCommand, VtpmPolicySecretCommand, vtpm_policy_command_from};
+use zeroize::Zeroizing;
 
 /// Interface for reporting progress of long-running TPM operations.
 pub trait TaskStateProgress {
@@ -280,7 +281,7 @@ impl TaskState<'_> {
         let mut policy = Vec::new();
         let mut prefix = None;
         for cmd in self.save_vtpm_policy(device, commands)? {
-            let step = TpmKeyPolicyCommand::new(cmd.cc(), cmd.try_body()?);
+            let step = TpmKeyPolicyCommand::new(cmd.cc(), cmd.into_body()?);
             if step.cc() == TpmCc::PolicyOr {
                 paths.push(TpmKeyAuthPolicy::new(None, std::mem::take(&mut policy)));
                 prefix = Some(step);
@@ -715,32 +716,21 @@ impl Drop for TaskContext<'_> {
     }
 }
 
-fn marshal_command_frame(command: &TpmCommand, auths: &TpmAuthCommands) -> Result<Vec<u8>> {
-    let mut buf = vec![0_u8; TPM_MAX_COMMAND_SIZE];
-    let tag = if auths.is_empty() {
-        TpmSt::NoSessions
-    } else {
-        TpmSt::Sessions
-    };
-
-    let len = {
-        let mut writer = TpmWriter::new(&mut buf);
-        command.marshal_frame(tag, auths, &mut writer)?;
-        writer.len()
-    };
-
-    buf.truncate(len);
-    Ok(buf)
-}
-
 pub(crate) fn policy_step(
     cmd: &TpmCommand,
     auths: &TpmAuthCommands,
     name: &Tpm2bName,
 ) -> Result<Box<dyn VtpmPolicyCommand>> {
-    let frame = marshal_command_frame(cmd, auths)?;
+    let tag = if auths.is_empty() {
+        TpmSt::NoSessions
+    } else {
+        TpmSt::Sessions
+    };
+    let mut frame = Zeroizing::new([0; TPM_MAX_COMMAND_SIZE]);
+    let mut writer = TpmWriter::new(&mut *frame);
+    cmd.marshal_frame(tag, auths, &mut writer)?;
     Ok(vtpm_policy_command_from(
-        TpmCommandFrame::cast(&frame)?,
+        TpmCommandFrame::cast(writer.as_bytes())?,
         name,
     )?)
 }

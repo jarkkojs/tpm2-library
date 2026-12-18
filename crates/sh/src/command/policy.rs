@@ -281,7 +281,7 @@ impl Authority {
 
 fn key_command(cmd: &TpmCommandValue, auths: &TpmAuthCommands) -> Result<TpmKeyPolicyCommand> {
     let step = policy_step(cmd, auths, &Tpm2bName::default())?;
-    Ok(TpmKeyPolicyCommand::new(step.cc(), step.body()))
+    Ok(TpmKeyPolicyCommand::new(step.cc(), step.into_body()?))
 }
 
 #[derive(Debug, Clone)]
@@ -300,7 +300,7 @@ impl Authority {
         mut count: usize,
         paths: &mut Vec<TpmKeyAuthPolicy>,
     ) -> Result<()> {
-        let mut policies = Vec::new();
+        let mut policies = Vec::with_capacity(branches.len());
         for branch in branches {
             let PolicyArg::Signed(branch) = branch else {
                 bail!("expected a signed --policy")
