@@ -41,30 +41,64 @@ impl fmt::Display for HandleError {
 
 impl std::error::Error for HandleError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ObjectHandle(TpmHandle);
-
-impl FromStr for ObjectHandle {
-    type Err = anyhow::Error;
-
-    fn from_str(input: &str) -> Result<Self, Self::Err> {
-        let handle = input.parse::<Handle>()?.require_value()?;
-        anyhow::ensure!(
-            matches!(
-                TpmHt::from_handle(handle),
-                Some(TpmHt::Transient | TpmHt::Persistent)
-            ),
-            "expected a transient or persistent object handle"
-        );
-        Ok(Self(handle.into()))
-    }
+/// Parses a concrete handle whose type is one of `types`.
+fn parse_typed(input: &str, types: &[TpmHt], expected: &str) -> anyhow::Result<TpmHandle> {
+    let handle = input.parse::<Handle>()?.require_value()?;
+    anyhow::ensure!(
+        TpmHt::from_handle(handle).is_some_and(|ht| types.contains(&ht)),
+        "expected {expected}"
+    );
+    Ok(handle.into())
 }
 
-impl From<ObjectHandle> for TpmHandle {
-    fn from(handle: ObjectHandle) -> Self {
-        handle.0
-    }
+macro_rules! typed_handle {
+    ($(#[$meta:meta])* $name:ident, [$($ht:ident),+], $expected:literal) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) struct $name(TpmHandle);
+
+        impl FromStr for $name {
+            type Err = anyhow::Error;
+
+            fn from_str(input: &str) -> anyhow::Result<Self> {
+                parse_typed(input, &[$(TpmHt::$ht),+], $expected).map(Self)
+            }
+        }
+
+        impl From<$name> for TpmHandle {
+            fn from(handle: $name) -> Self {
+                handle.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{:08x}", self.0.value())
+            }
+        }
+    };
 }
+
+typed_handle!(
+    /// A transient or persistent object handle.
+    ObjectHandle,
+    [Transient, Persistent],
+    "a transient or persistent object handle"
+);
+
+typed_handle!(
+    /// A transient object handle.
+    TransientHandle,
+    [Transient],
+    "a transient handle"
+);
+
+typed_handle!(
+    /// A persistent object handle.
+    PersistentHandle,
+    [Persistent],
+    "a persistent handle"
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {

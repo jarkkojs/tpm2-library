@@ -2,10 +2,13 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-use crate::{cli::Task, task::TaskContext};
+use crate::{
+    cli::Task,
+    handle::{PersistentHandle, TransientHandle},
+    task::TaskContext,
+};
 use anyhow::{Result, anyhow};
 use argh::FromArgs;
-use tpm2_protocol::{basic::TpmUint32, data::TpmHt};
 
 /// Make a transient object persistent.
 #[derive(FromArgs, Debug)]
@@ -13,11 +16,11 @@ use tpm2_protocol::{basic::TpmUint32, data::TpmHt};
 pub struct Evict {
     /// transient handle (eight hexadecimal digits)
     #[argh(positional)]
-    pub input: crate::handle::Handle,
+    transient: TransientHandle,
 
     /// persistent handle (eight hexadecimal digits)
     #[argh(positional)]
-    pub output: crate::handle::Handle,
+    persistent: PersistentHandle,
 }
 
 impl Task for Evict {
@@ -27,34 +30,17 @@ impl Task for Evict {
         _writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        let input_handle = self
-            .input
-            .require_value()
-            .map_err(|_| anyhow!("handle pattern not allowed: {}", self.input))?;
-
-        if TpmHt::from_handle(input_handle) != Some(TpmHt::Transient) {
-            return Err(anyhow!("invalid handle"));
-        }
-
-        let output_handle = self
-            .output
-            .require_value()
-            .map_err(|_| anyhow!("handle pattern not allowed: {}", self.output))?;
-
-        if TpmHt::from_handle(output_handle) != Some(TpmHt::Persistent) {
-            return Err(anyhow!("invalid handle"));
-        }
-
         let (dev, task_state) = context.parts()?;
-        let persistent_handle = TpmUint32::new(output_handle);
-        let transient_handle = task_state.load_key_by_handle(dev, TpmUint32::new(input_handle))?;
+        let transient = self.transient.into();
+        let persistent = self.persistent.into();
+        let loaded = task_state.load_key_by_handle(dev, transient)?;
 
         let cached = task_state
             .cache
             .as_ref()
             .map(|cache| {
                 cache
-                    .find_by_handle(TpmUint32::new(input_handle))
+                    .find_by_handle(transient)
                     .map(|key| {
                         (
                             key.public().clone(),
@@ -62,18 +48,18 @@ impl Task for Evict {
                             key.policy().to_vec(),
                         )
                     })
-                    .ok_or_else(|| anyhow!("unknown handle: {}", self.input))
+                    .ok_or_else(|| anyhow!("unknown handle: {}", self.transient))
             })
             .transpose()?;
 
-        task_state.evict_control(dev, transient_handle, persistent_handle)?;
+        task_state.evict_control(dev, loaded, persistent)?;
 
         if let Some(cache) = task_state.cache.as_mut()
             && let Some((public, parent, policy)) = cached
         {
-            cache.save_persistent(persistent_handle, public, parent, policy)?;
+            cache.save_persistent(persistent, public, parent, policy)?;
             cache.flush()?;
-            cache.remove(TpmUint32::new(input_handle))?;
+            cache.remove(transient)?;
         }
         Ok(())
     }
