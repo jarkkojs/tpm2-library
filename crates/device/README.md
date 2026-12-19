@@ -1,78 +1,11 @@
 # tpm2-device
 
-`TpmDevice` exchanges TPM 2.0 command and response frames over a
-`TpmTransport`: a Linux device, Windows TPM Base Services (TBS), or a byte
-stream.
+`tpm2-device` exchanges TPM 2.0 command and response frames with a Linux
+device, Windows TPM Base Services (TBS) or a byte stream, and manages
+authorization sessions.
 
-## Query supported algorithms
-
-```rust
-use tpm2_device::{TpmDevice, TpmDeviceError};
-
-fn main() -> Result<(), TpmDeviceError> {
-    #[cfg(target_os = "linux")]
-    let transport = tpm2_device::TpmPosixDevice::builder()
-        .with_path("/dev/tpmrm0")
-        .build()?;
-    #[cfg(windows)]
-    let transport = tpm2_device::TpmTbsDevice::open()?;
-
-    let mut device = TpmDevice::new(Box::new(transport));
-    for property in device.fetch_algorithm_properties()? {
-        println!("{property:?}");
-    }
-    Ok(())
-}
-```
-
-Linux requires read and write access to the device. On Windows,
-`TpmDeviceError::MissingDevice` indicates an unavailable TBS service or a
-missing TPM 2.0. Windows policy may restrict individual commands.
-
-## Send a command
-
-`transmit` returns a borrowed response. Unmarshal retained fields before the
-next command. The device wipes commands after transmission and responses on
-reuse or drop. Trace logs contain only command names and lengths.
-
-For password or policy authorization, call `transmit_authorized` with a
-`TpmPassword` or `TpmPolicySession`. For HMAC authorization, pass a
-`TpmHmacSession` and `TpmHmacAuth` to `transmit_authorized_with`.
-`transmit_with_policy` authorizes a second handle with a policy session.
-
-Supply trusted object and NV index Names in handle order. Repeat the Name
-if a handle occurs twice. The device derives PCR, hierarchy, and session
-Names from their handles. A verified response advances the session nonce.
-Release the session with `TpmSession::flush`.
-
-## Read random bytes
-
-`device.get_random(&mut bytes, None)` repeats short reads until the slice is
-full. On failure it clears the slice. The bytes travel in cleartext, as do
-parameters in an ordinary unbound HMAC session.
-
-To protect the response, replace `None` with `Some((hierarchy, &auth))`.
-Use the hierarchy's existing nonzero authorization value. The device binds
-an HMAC session to the hierarchy, verifies and decrypts each reply with
-AES-128-CFB parameter protection, then flushes the session.
-
-## Serve a client
-
-`TpmStreamTransport` wraps a blocking stream. Use `TpmResponder` on the
-other end to receive a command with `recv_command` and send the reply with
-`send_response`. The command borrows the responder's buffer.
-
-The [command service example] handles backend errors. QEMU requires a
-separate control channel for resets, locality changes, and descriptor passing.
-
-## See also
-
-[API reference](https://docs.rs/tpm2-device), [tpm2-protocol], [tpm2-service]
+[API documentation](https://docs.rs/tpm2-device)
 
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-Apache-2.0)
-
-[command service example]: ../service/README.md#serve-a-client
-[tpm2-protocol]: ../protocol/README.md
-[tpm2-service]: ../service/README.md

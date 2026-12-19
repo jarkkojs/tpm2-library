@@ -4,19 +4,63 @@
 
 //! Send and receive TPM 2.0 commands over a [`TpmTransport`].
 //!
-//! On Linux, open `/dev/tpmrm0` with `TpmPosixDevice`. On Windows, open a
-//! TPM Base Services context with `TpmTbsDevice`. Pass either transport to
-//! [`TpmDevice::new`]. [`TpmDevice::transmit`] borrows its reply from the
-//! device. Unmarshal the body before sending another command to retain it.
+//! On Linux, open `/dev/tpmrm0` with `TpmPosixDevice`, which requires read and
+//! write access to the device. On Windows, open a TPM Base Services (TBS)
+//! context with `TpmTbsDevice`. [`TpmDeviceError::MissingDevice`] then means
+//! that TBS or a TPM 2.0 is unavailable, and Windows policy may block
+//! individual commands.
 //!
-//! Use [`TpmPassword`], [`TpmPolicySession`], or [`TpmHmacSession`] for
-//! authorization. Release a session with [`TpmSession::flush`].
+//! ```no_run
+//! use tpm2_device::{TpmDevice, TpmDeviceError};
 //!
-//! On the server side, [`TpmResponder`] receives commands and sends responses.
-//! [`TpmStreamTransport`] frames a blocking byte stream in either direction.
-//! The `tpm2-service` crate provides the command and host lifecycle interfaces.
+//! fn main() -> Result<(), TpmDeviceError> {
+//!     #[cfg(unix)]
+//!     let transport = tpm2_device::TpmPosixDevice::builder()
+//!         .with_path("/dev/tpmrm0")
+//!         .build()?;
+//!     #[cfg(windows)]
+//!     let transport = tpm2_device::TpmTbsDevice::open()?;
+//!
+//!     let mut device = TpmDevice::new(Box::new(transport));
+//!     for property in device.fetch_algorithm_properties()? {
+//!         println!("{property:?}");
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Send a command
+//!
+//! [`TpmDevice::transmit`] borrows its reply from the device. Unmarshal the
+//! fields to retain before sending another command. Trace logs contain only
+//! command names and lengths.
+//!
+//! Authorize a command with [`TpmPassword`] or [`TpmPolicySession`] through
+//! [`TpmDevice::transmit_authorized`], or with [`TpmHmacSession`] and
+//! [`TpmHmacAuth`] through [`TpmDevice::transmit_authorized_with`].
+//! [`TpmDevice::transmit_with_policy`] authorizes a second handle with a policy
+//! session. Supply trusted object and NV index Names in handle order and repeat
+//! a Name for a repeated handle. The device derives PCR, hierarchy and session
+//! Names from their handles. A verified response advances the session nonce.
+//! Release a session with [`TpmSession::flush`].
+//!
+//! # Read random bytes
+//!
+//! [`TpmDevice::get_random`] repeats short reads until the slice is full and
+//! clears it on failure. Given the owner, endorsement or platform hierarchy
+//! and its nonzero authorization value, it authenticates each reply and
+//! encrypts it with AES-128-CFB. Otherwise the bytes travel in cleartext.
+//!
+//! # Serve a client
+//!
+//! [`TpmStreamTransport`] frames a blocking byte stream in either direction. On
+//! the server side, [`TpmResponder::recv_command`] borrows a command from the
+//! responder's buffer and [`TpmResponder::send_response`] returns the reply.
+//! The `tpm2-service` crate validates commands and drives the backend.
+
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
+#![deny(missing_docs)]
 
 mod hmac;
 #[cfg(unix)]
@@ -96,7 +140,12 @@ pub enum TpmDeviceError {
 
     /// `TPM2_GetRandom` returned no bytes or more bytes than requested.
     #[error("invalid random response: requested {requested} bytes, received {received}")]
-    InvalidRandomSize { requested: usize, received: usize },
+    InvalidRandomSize {
+        /// The number of bytes requested.
+        requested: usize,
+        /// The number of bytes in the response.
+        received: usize,
+    },
 
     /// The requested hierarchy cannot bind a random response session.
     #[error("invalid random session hierarchy: {0:?}")]
@@ -296,6 +345,10 @@ impl<S: Read + Write> TpmTransport for TpmStreamTransport<S> {
     }
 }
 
+/// A TPM that executes commands over a [`TpmTransport`].
+///
+/// The device owns one frame buffer. It wipes each command after
+/// transmission and each response on reuse or drop.
 pub struct TpmDevice {
     transport: Box<dyn TpmTransport>,
     frame: Zeroizing<Vec<u8>>,
