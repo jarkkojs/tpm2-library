@@ -48,6 +48,10 @@ pub enum TpmPolicyError {
     #[error("missing branches")]
     MissingBranches,
 
+    /// The context has no Name for the object handle of `secret`.
+    #[error("missing Name for handle {0:08x}")]
+    MissingName(u32),
+
     /// PCR bank is not available.
     #[error("missing PCR bank: {0}")]
     MissingPcrBank(tpm2_crypto::TpmHash),

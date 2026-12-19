@@ -223,9 +223,10 @@ impl TpmPolicyExpression {
     ///
     /// # Errors
     ///
-    /// Returns [`TpmPolicyError::InvalidExpression`] for a missing object Name
-    /// or an invalid expression, or [`TpmPolicyError::MissingPcrDigest`] for
-    /// a missing PCR value. Propagates command construction and hashing errors.
+    /// Returns [`TpmPolicyError::MissingName`] for a missing object Name,
+    /// [`TpmPolicyError::InvalidExpression`] for an invalid combination of
+    /// alternatives, or [`TpmPolicyError::MissingPcrDigest`] for a missing
+    /// PCR value. Propagates command construction and hashing errors.
     pub fn compile(
         &self,
         session_hash_alg: TpmAlgId,
@@ -403,7 +404,7 @@ impl PolicyCompiler<'_> {
             TpmHt::Persistent | TpmHt::Transient => Cow::Borrowed(
                 self.context
                     .name(handle)
-                    .ok_or(TpmPolicyError::InvalidExpression)?,
+                    .ok_or(TpmPolicyError::MissingName(h_val))?,
             ),
             TpmHt::Permanent => {
                 let rh = TpmRh::try_from(h_val)
