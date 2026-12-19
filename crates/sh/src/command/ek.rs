@@ -5,7 +5,7 @@ mod fetch;
 mod status;
 mod trust;
 
-use crate::io::read_public_file;
+use crate::{command::Read, io::read_public_file, task::TaskState};
 use anyhow::{Context, Result, bail, ensure};
 use openssl::{
     nid::Nid,
@@ -14,6 +14,7 @@ use openssl::{
 };
 use std::path::Path;
 use tpm2_crypto::{TpmEccExternalKey, TpmRsaExternalKey};
+use tpm2_device::TpmDevice;
 use tpm2_protocol::data::{TpmAlgId, TpmuPublicId};
 use x509_cert::{
     Certificate, TbsCertificate, Version,
@@ -60,21 +61,27 @@ impl EndorsementKey {
         }
     }
 
-    pub(super) fn certified_id(der: &[u8]) -> Result<TpmuPublicId> {
-        let cert = Self::certificate(der).context("invalid EK certificate in NV")?;
-        Ok(match Self::from_certificate(&cert)? {
+    /// Reads the EK certificate for `kind` from its low-range NV index and
+    /// returns it with the public key identifier that it certifies.
+    pub(super) fn read_certificate(
+        state: &mut TaskState,
+        device: &mut TpmDevice,
+        kind: TpmAlgId,
+    ) -> Result<(Vec<u8>, TpmuPublicId)> {
+        let index = match kind {
+            TpmAlgId::Rsa => 0x01c0_0002,
+            TpmAlgId::Ecc => 0x01c0_000a,
+            _ => bail!("unsupported EK type"),
+        };
+        let der = Read::read_nv_index(state, device, index)
+            .with_context(|| format!("reading EK certificate at {index:08x}"))?;
+        let cert = Self::certificate(&der)
+            .with_context(|| format!("invalid EK certificate at {index:08x}"))?;
+        let id = match Self::from_certificate(&cert)? {
             Self::Rsa(key) => TpmuPublicId::Rsa(*key.public_key()),
             Self::Ecc(key) => TpmuPublicId::Ecc(*key.unique()),
-        })
-    }
-
-    /// Returns the low-range NV index of the EK certificate for `kind`.
-    pub(super) fn certificate_index(kind: TpmAlgId) -> Result<u32> {
-        match kind {
-            TpmAlgId::Rsa => Ok(0x01c0_0002),
-            TpmAlgId::Ecc => Ok(0x01c0_000a),
-            _ => bail!("unsupported EK type"),
-        }
+        };
+        Ok((der, id))
     }
 
     pub(super) fn verify(der: &[u8], ca: &Path, offline: bool) -> Result<Self> {

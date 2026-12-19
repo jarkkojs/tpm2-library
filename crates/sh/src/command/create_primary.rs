@@ -5,7 +5,6 @@
 use crate::{
     cli::{Hierarchy, Task},
     command::{
-        Read,
         common::{Password, parse_creation_attributes, resolve_public_template},
         ek::EndorsementKey,
         load::replay_policy,
@@ -13,7 +12,7 @@ use crate::{
     },
     task::{TaskContext, TaskState},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use argh::FromArgs;
 use tpm2_crypto::TpmPublicTemplate;
 use tpm2_device::TpmDevice;
@@ -118,17 +117,6 @@ impl CreatePrimary {
         })
     }
 
-    fn certified_id(
-        task_state: &mut TaskState,
-        device: &mut TpmDevice,
-        kind: TpmAlgId,
-    ) -> Result<TpmuPublicId> {
-        let index = EndorsementKey::certificate_index(kind)?;
-        let der = Read::read_nv_index(task_state, device, index)
-            .with_context(|| format!("reading EK certificate at {index:08x}"))?;
-        EndorsementKey::certified_id(&der)
-    }
-
     /// Builds the TPM2_CreatePrimary command.
     ///
     /// # Errors
@@ -208,7 +196,8 @@ impl CreatePrimary {
         task_state.track(device, object_handle)?;
         if self.ek {
             let mut expected = cmd.in_public.inner;
-            expected.unique = Self::certified_id(task_state, device, expected.object_type)?;
+            (_, expected.unique) =
+                EndorsementKey::read_certificate(task_state, device, expected.object_type)?;
             ensure!(
                 resp.out_public.inner == expected,
                 "generated EK does not match the template and NV certificate"

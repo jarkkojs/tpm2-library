@@ -8,13 +8,13 @@ use crate::{
     cli::Task,
     command::common::{Password, parse_creation_attributes, resolve_public_template},
     command::credential::{AttestationKey, Enrollment},
+    command::ek::EndorsementKey,
     command::policy::{self, ObjectPolicy, PolicyArg},
-    command::{ek::EndorsementKey, read::Read},
     error::device_err,
     io::{write_binary, write_key_data, write_object},
     task::{TaskContext, TaskState},
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use argh::FromArgs;
 use std::path::PathBuf;
@@ -102,6 +102,20 @@ impl Task for Create {
 }
 
 impl Create {
+    /// Reads the EK certificate of the parent and checks that it certifies
+    /// the parent.
+    fn ek_certificate(
+        task_state: &mut TaskState,
+        device: &mut TpmDevice,
+        parent: TpmHandle,
+    ) -> Result<Vec<u8>> {
+        let (ek, _) = device.read_public(parent).map_err(device_err)?;
+        let (certificate, id) =
+            EndorsementKey::read_certificate(task_state, device, ek.object_type)?;
+        anyhow::ensure!(id == ek.unique, "parent does not match its EK certificate");
+        Ok(certificate)
+    }
+
     /// Builds the TPM2_Create command by parsing arguments and resolving policies.
     ///
     /// # Errors
@@ -157,6 +171,14 @@ impl Create {
     ) -> Result<()> {
         let (parent_phys_handle, _, auth) =
             task_state.resolve_auth(device, self.parent.into(), TpmCc::Create)?;
+        let certificate = match self.enrollment {
+            Some(_) => Some(Self::ek_certificate(
+                task_state,
+                device,
+                parent_phys_handle,
+            )?),
+            None => None,
+        };
 
         let (create_cmd, policy, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;
@@ -176,15 +198,7 @@ impl Create {
         .with_policy(policy.common)
         .with_auth_policy(policy.paths);
 
-        if let Some(path) = &self.enrollment {
-            let (ek, _) = device.read_public(parent_phys_handle).map_err(device_err)?;
-            let index = EndorsementKey::certificate_index(ek.object_type)?;
-            let certificate = Read::read_nv_index(task_state, device, index)
-                .with_context(|| format!("reading EK certificate at {index:08x}"))?;
-            anyhow::ensure!(
-                EndorsementKey::certified_id(&certificate)? == ek.unique,
-                "parent does not match the EK certificate at {index:08x}"
-            );
+        if let (Some(path), Some(certificate)) = (&self.enrollment, certificate) {
             let enrollment = Enrollment {
                 public: write_object(&resp.out_public)?,
                 certificate,

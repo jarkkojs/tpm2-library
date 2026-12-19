@@ -322,6 +322,7 @@ a CERTIFICATE block containing the EK certificate.
 .I parent
 must be a TCG low-range EK whose public key matches the certificate at
 NV index 01c00002 (RSA) or 01c0000a (ECC).
+The command checks this before it creates the key.
 .TP
 .B import \fR[\fB\-\-loadable\fR] \fIparent\fR [\fIalgorithm\fR]
 Read an RSA or EC private key in PEM format and write an importable TPMKey
