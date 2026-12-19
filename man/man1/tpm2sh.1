@@ -11,8 +11,8 @@ tpm2sh \- manage TPM 2.0 objects and measurements or serve a software TPM
 .RI [ argument ...]
 .YS
 .SY tpm2sh
-.BI "\-\-vtpm " directory
 .B serve
+.BI "\-\-state " directory
 .BI "\-\-socket " path
 .OP \-\-startup\-clear
 .YS
@@ -76,10 +76,6 @@ Save contexts in
 .I directory
 and assign virtual handles to transient objects.
 Create the directory if necessary.
-For
-.BR serve ,
-this option is mandatory and selects the emulator's persistent storage
-instead of a context cache.
 .TP
 .BI "\-A, \-\-auth " auth
 Authorize an existing handle.
@@ -500,11 +496,18 @@ or
 .BR \-A .
 It records changes and checks the result of rollback against a snapshot.
 .TP
-.BI "\-\-vtpm " directory " serve \-\-socket " path " [\-\-startup\-clear]"
+.BI "serve \-\-state " directory " \-\-socket " path " [\-\-startup\-clear]"
 Serve a TPM 2.0 emulator to one QEMU guest on Linux.
-The server locks the directory before opening the socket.
+.I directory
+holds the persistent emulator state.
+The server creates and locks it before opening the socket.
 The directory must belong to the current user and must not be writable
 by other users.
+.B serve
+rejects
+.B \-\-vtpm
+and
+.BR \-A .
 The server updates
 .I emulator.state
 atomically and rejects corrupt state at startup.
@@ -953,7 +956,7 @@ On the Linux host, start the server in a private runtime directory:
 .P
 .EX
 socket="${XDG_RUNTIME_DIR:?}/guest\-tpm.sock"
-tpm2sh \-\-vtpm ./guest\-state serve \-s "$socket"
+tpm2sh serve \-\-state ./guest\-state \-s "$socket"
 .EE
 .P
 In another terminal, wait for the listener and start the guest:

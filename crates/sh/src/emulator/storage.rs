@@ -37,11 +37,11 @@ impl PersistentEmulator {
         let metadata = directory.metadata()?;
         ensure!(
             metadata.uid() == geteuid().as_raw() && metadata.mode() & 0o022 == 0,
-            "--vtpm directory must be owned by the current user and not writable by others"
+            "--state directory must be owned by the current user and not writable by others"
         );
         directory
             .try_lock()
-            .context("cannot lock --vtpm directory")?;
+            .context("cannot lock --state directory")?;
         let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let objects = match openat(&directory, Self::STATE, flags, Mode::empty()) {
             Ok(fd) => {

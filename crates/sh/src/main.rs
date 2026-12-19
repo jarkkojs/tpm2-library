@@ -181,12 +181,11 @@ fn execute_cli(cli: TopLevel) -> Result<()> {
 
     #[cfg(target_os = "linux")]
     if let cli::Command::Serve(serve) = command {
-        let directory = cli
-            .vtpm
-            .as_deref()
-            .filter(|path| !path.as_os_str().is_empty())
-            .ok_or_else(|| anyhow!("invalid input: serve requires --vtpm <directory>"))?;
-        return serve.run(directory);
+        anyhow::ensure!(
+            cli.vtpm.is_none() && cli.auth.is_empty(),
+            "invalid input: serve takes neither --vtpm nor --auth"
+        );
+        return serve.run();
     }
 
     #[cfg(all(target_os = "linux", feature = "selftest"))]

@@ -72,8 +72,8 @@ pub struct TopLevel {
     #[argh(option, short = 'd', default = "PathBuf::from(\"/dev/tpmrm0\")")]
     pub device: PathBuf,
 
-    /// directory for saved object contexts or persistent emulator state (serve)
-    #[argh(option)]
+    /// directory for saved object contexts (default: TPM2SH_VTPM)
+    #[argh(option, arg_name = "directory")]
     pub vtpm: Option<PathBuf>,
 
     /// handle:hex or handle:hmac:hex (repeat for each handle)
