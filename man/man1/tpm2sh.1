@@ -201,11 +201,14 @@ or a new file specified by
 .BR \-O .
 The binary format is compatible with tpm2-tools version 1 credential files.
 .TP
-.B activate \fIattestation\-key endorsement\-key
+.B activate \fIattestation\-key
+.RB [ \-I " \fIfile\fR]"
+.RB [ \-O " \fIfile\fR]"
+.br
 On the client, read the binary challenge from standard input or
 .BR \-I .
-Specify the AK handle first and the matching TCG low-range EK handle second.
 Authorize the AK with its password, HMAC or cached policy.
+The parent of the AK in the vTPM cache must be a TCG low-range EK.
 For the EK, the command runs PolicySecret with the endorsement hierarchy.
 Supply any hierarchy authorization with
 .B \-A
@@ -896,7 +899,7 @@ Keep expected.bin private and send only challenge.bin to the client.
 On the client, use the same handles and cache as during provisioning:
 .P
 .EX
-tpm2sh activate "$ak" "$ek" \-I challenge.bin \-O response.bin
+tpm2sh activate "$ak" \-I challenge.bin \-O response.bin
 .EE
 .P
 Return response.bin over an authenticated, confidential channel.

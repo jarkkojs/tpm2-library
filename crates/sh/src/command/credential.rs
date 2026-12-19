@@ -10,7 +10,7 @@ use crate::{
     error::device_err,
     handle::ObjectHandle,
     io::{read_binary, read_public_file, write_binary, write_object, write_secret},
-    task::{Auth, TaskContext},
+    task::{Auth, TaskContext, TaskState},
 };
 use anyhow::{Context, Result, bail, ensure};
 use argh::FromArgs;
@@ -31,7 +31,7 @@ use tpm2_crypto::{TpmEccExternalKey, TpmHash, TpmRsaExternalKey, tpm_make_name};
 use tpm2_device::{TpmHmacAuth, TpmPassword, TpmPolicySession, TpmSession};
 use tpm2_protocol::{
     TpmMarshal, TpmSized, TpmUnmarshal, TpmWriter,
-    basic::Tpm2b,
+    basic::{Tpm2b, TpmHandle},
     data::{
         Tpm2bEncryptedSecret, Tpm2bIdObject, Tpm2bName, Tpm2bPublic, TpmAlgId, TpmCc, TpmEccCurve,
         TpmaObject, TpmtPublic, TpmuAsymScheme, TpmuPublicParms,
@@ -297,39 +297,49 @@ impl Task for Challenge {
     }
 }
 
-/// Recover the challenge secret with the AK and EK.
+/// Recover the challenge secret with the AK and its parent EK.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "activate", help_triggers("-h", "--help", "help"))]
 pub struct Activate {
     /// attestation key handle
     #[argh(positional, arg_name = "attestation-key")]
     attestation_key: ObjectHandle,
-    /// endorsement key handle
-    #[argh(positional, arg_name = "endorsement-key")]
-    endorsement_key: ObjectHandle,
     /// binary credential file (default: standard input)
     #[argh(option, short = 'I')]
     input: Option<PathBuf>,
-    /// new binary output file (default: hexadecimal on standard output)
+    /// output file (default: hexadecimal on standard output)
     #[argh(option, short = 'O')]
     output: Option<PathBuf>,
 }
 
-impl Task for Activate {
-    fn validate(&self) -> Result<()> {
+impl Activate {
+    /// Returns the handle of the cached parent of the AK.
+    fn endorsement_key(&self, state: &TaskState) -> Result<TpmHandle> {
+        let cache = state
+            .cache
+            .as_ref()
+            .context("activate requires the vTPM cache (--vtpm or TPM2SH_VTPM)")?;
+        let handle = self.attestation_key.into();
+        let ak = cache
+            .find_by_handle(handle)
+            .with_context(|| format!("{handle:08x} is not in the vTPM cache"))?;
         ensure!(
-            self.attestation_key != self.endorsement_key,
-            "AK and EK must be distinct"
+            ak.parent().object_type != TpmAlgId::Null,
+            "the AK is a primary key"
         );
-        Ok(())
+        cache
+            .handle_by_name(&tpm_make_name(ak.parent())?)
+            .context("the AK parent is not in the vTPM cache")
     }
+}
 
+impl Task for Activate {
     fn run(&self, context: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
         let credential =
             Credential::decode(&read_binary(self.input.as_deref(), Credential::LIMIT)?)?;
         let (device, state) = context.parts()?;
         let cc = TpmCc::ActivateCredential;
-        let ek_handle = self.endorsement_key.into();
+        let ek_handle = self.endorsement_key(state)?;
         ensure!(
             !state.auth_map.contains_key(&ek_handle),
             "EK authorization must target the endorsement hierarchy"
@@ -338,23 +348,25 @@ impl Task for Activate {
         let (public, ek_name) = device.read_public(ek).map_err(device_err)?;
         state.remember_object_name(ek, &public, ek_name)?;
         let policy = CreatePrimary::ek_policy(state, device)?;
-        let valid = match public.parameters {
-            TpmuPublicParms::Rsa(p) => {
-                p.key_bits.value() == 2048
+        let secret_size = match public.parameters {
+            TpmuPublicParms::Rsa(p)
+                if p.key_bits.value() == 2048
                     && p.symmetric == default_symmetric()
-                    && p.scheme.scheme == TpmAlgId::Null
-                    && credential.secret.as_ref().len() == 256
+                    && p.scheme.scheme == TpmAlgId::Null =>
+            {
+                256
             }
-            TpmuPublicParms::Ecc(p) => {
-                p.curve_id == TpmEccCurve::NistP256
+            TpmuPublicParms::Ecc(p)
+                if p.curve_id == TpmEccCurve::NistP256
                     && p.symmetric == default_symmetric()
-                    && p.scheme.scheme == TpmAlgId::Null
-                    && credential.secret.as_ref().len() == 68
+                    && p.scheme.scheme == TpmAlgId::Null =>
+            {
+                68
             }
-            _ => false,
+            _ => 0,
         };
         ensure!(
-            valid
+            secret_size != 0
                 && public.name_alg == TpmAlgId::Sha256
                 && public.auth_policy == policy.digest
                 && public.object_attributes
@@ -364,7 +376,11 @@ impl Task for Activate {
                         | TpmaObject::ADMIN_WITH_POLICY
                         | TpmaObject::RESTRICTED
                         | TpmaObject::DECRYPT),
-            "expected a matching TCG low-range EK"
+            "the AK parent is not a TCG low-range EK"
+        );
+        ensure!(
+            credential.secret.as_ref().len() == secret_size,
+            "the challenge is for a different EK type"
         );
         let steps = replay_policy(&policy.common, &policy.paths)?;
         let (ak, key, auth) =
