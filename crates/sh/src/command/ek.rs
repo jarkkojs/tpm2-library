@@ -210,9 +210,11 @@ impl EndorsementKey {
             );
             if oid != MODEL {
                 ensure!(
-                    value.strip_prefix("id:").is_some_and(
-                        |hex| hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                    ),
+                    value.strip_prefix("id:").is_some_and(|hex| {
+                        (oid == VERSION || hex.len() == 8)
+                            && !hex.is_empty()
+                            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    }),
                     "invalid TPM identifier {oid}"
                 );
             }
