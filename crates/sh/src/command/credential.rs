@@ -254,10 +254,10 @@ pub struct Challenge {
     /// use only local and cached certificates and revocation data
     #[argh(switch)]
     offline: bool,
-    /// new private file for the server's 32-byte random secret
+    /// file for the 32-byte secret
     #[argh(option)]
     secret: PathBuf,
-    /// new binary credential file (default: standard output)
+    /// credential file (default: standard output)
     #[argh(option, short = 'O')]
     output: Option<PathBuf>,
 }

@@ -38,7 +38,7 @@ pub struct Create {
     #[argh(positional)]
     parent: crate::handle::ObjectHandle,
 
-    /// object algorithm, e.g., ecc-nist-p256:sha256 or rsa-2048:sha256:rsassa
+    /// object algorithm, e.g., ecc-nist-p256:sha256
     #[argh(positional)]
     pub algorithm: TpmPublicTemplate,
 
@@ -63,7 +63,7 @@ pub struct Create {
     #[argh(option)]
     pub password: Option<Password>,
 
-    /// repeat expression (and) or hash:key.pem:expression (signed alternative)
+    /// policy expression or hash:key.pem:expression
     #[argh(option)]
     policy: Vec<PolicyArg>,
 

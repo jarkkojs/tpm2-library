@@ -21,11 +21,11 @@ pub struct Random {
     #[argh(positional)]
     count: NonZeroU16,
 
-    /// bind an encrypted HMAC session to owner, endorsement or platform
+    /// hierarchy for an encrypted HMAC session
     #[argh(option)]
     bind: Option<Hierarchy>,
 
-    /// new binary output file (default: hexadecimal on standard output)
+    /// output file (default: hexadecimal on standard output)
     #[argh(option, short = 'O')]
     output: Option<PathBuf>,
 }

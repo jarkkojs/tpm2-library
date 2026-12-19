@@ -52,7 +52,7 @@ impl FromStr for Target {
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "extend", help_triggers("-h", "--help", "help"))]
 pub struct Extend {
-    /// bank:index (e.g., sha256:11) or an eight-digit hexadecimal NV index
+    /// bank:index (e.g., sha256:11) or NV index
     #[argh(positional)]
     target: Target,
 

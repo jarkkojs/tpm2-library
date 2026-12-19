@@ -38,7 +38,7 @@ pub struct Import {
     #[argh(positional)]
     parent: crate::handle::ObjectHandle,
 
-    /// object algorithm, e.g., rsa-2048:sha256:rsassa (default scheme: :null)
+    /// object algorithm, e.g., rsa-2048:sha256:rsassa
     #[argh(positional)]
     pub algorithm: Option<TpmPublicTemplate>,
 

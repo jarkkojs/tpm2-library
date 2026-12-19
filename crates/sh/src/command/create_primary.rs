@@ -35,15 +35,15 @@ use tpm2_protocol::{
     help_triggers("-h", "--help", "help")
 )]
 pub struct CreatePrimary {
-    /// hierarchy: owner (default), endorsement (default for --ek), platform, or null
+    /// owner (default), endorsement, platform or null
     #[argh(option, short = 'H')]
     pub hierarchy: Option<Hierarchy>,
 
-    /// create a TCG RSA-2048 or P-256 EK and match its NV certificate
+    /// create a TCG EK in the endorsement hierarchy
     #[argh(switch)]
     ek: bool,
 
-    /// key algorithm, e.g., ecc-nist-p256:sha256 or rsa-2048:sha256:rsassa
+    /// key algorithm, e.g., ecc-nist-p256:sha256
     #[argh(positional)]
     pub algorithm: TpmPublicTemplate,
 
@@ -51,7 +51,7 @@ pub struct CreatePrimary {
     #[argh(option)]
     pub password: Option<Password>,
 
-    /// repeat expression (and) or hash:key.pem:expression (signed alternative)
+    /// policy expression or hash:key.pem:expression
     #[argh(option)]
     policy: Vec<PolicyArg>,
 

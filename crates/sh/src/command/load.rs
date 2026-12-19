@@ -64,13 +64,12 @@ pub struct Load {
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
 
-    /// parent handle (eight hexadecimal digits) or hierarchy
-    /// (40000001, 4000000b, 4000000c) for the TCG H-2 storage primary
+    /// parent handle or hierarchy (40000001, 4000000b, 4000000c)
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
     #[cfg(target_os = "linux")]
-    /// load to the kernel keyring as a trusted key with the given name
+    /// trusted key name in the kernel keyring
     #[argh(option)]
     pub kernel: Option<String>,
 

@@ -17,7 +17,7 @@ pub struct Unseal {
     #[argh(positional)]
     handle: crate::handle::ObjectHandle,
 
-    /// new binary output file (default: hexadecimal on standard output)
+    /// output file (default: hexadecimal on standard output)
     #[argh(option, short = 'O')]
     pub output: Option<PathBuf>,
 }

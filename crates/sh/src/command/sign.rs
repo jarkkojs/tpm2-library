@@ -28,9 +28,9 @@ use zeroize::Zeroizing;
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "sign", help_triggers("-h", "--help", "help"))]
 pub struct Sign {
-    /// signing key handle (eight hexadecimal digits)
+    /// signing key handle
     #[argh(positional)]
-    handle: ObjectHandle,
+    key: ObjectHandle,
 
     /// hash:scheme for a NULL-scheme key (e.g., sha256:rsapss)
     #[argh(option)]
@@ -40,7 +40,7 @@ pub struct Sign {
     #[argh(option, short = 'I')]
     input: Option<PathBuf>,
 
-    /// new binary signature file (default: standard output)
+    /// signature file (default: standard output)
     #[argh(option, short = 'O')]
     output: Option<PathBuf>,
 }
@@ -125,9 +125,8 @@ impl Sign {
 impl Task for Sign {
     fn run(&self, context: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
         let (device, state) = context.parts()?;
-        let handle = self.handle.into();
         let (key, (scheme, digest), auth) =
-            state.resolve_auth_with(device, handle, TpmCc::Sign, |public| {
+            state.resolve_auth_with(device, self.key.into(), TpmCc::Sign, |public| {
                 let scheme = self.scheme(public)?;
                 Ok((scheme, self.digest(scheme.hash())?))
             })?;

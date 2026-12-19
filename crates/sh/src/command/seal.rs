@@ -33,13 +33,12 @@ use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 #[derive(FromArgs, Debug, Clone)]
 #[argh(subcommand, name = "seal", help_triggers("-h", "--help", "help"))]
 pub struct Seal {
-    /// parent handle (eight hexadecimal digits) or hierarchy
-    /// (40000001, 4000000b, 4000000c) for the TCG H-2 storage primary
+    /// parent handle or hierarchy (40000001, 4000000b, 4000000c)
     #[argh(positional)]
     pub parent: crate::handle::Handle,
 
     /// hash algorithm for the object's Name, e.g., sha256
-    #[argh(positional)]
+    #[argh(positional, arg_name = "hash")]
     pub hash_algorithm: TpmHash,
 
     /// data to seal in hexadecimal (instead of reading input)
@@ -62,7 +61,7 @@ pub struct Seal {
     #[argh(option)]
     pub password: Option<SealedPassword>,
 
-    /// repeat expression (and) or hash:key.pem:expression (signed alternative)
+    /// policy expression or hash:key.pem:expression
     #[argh(option)]
     policy: Vec<PolicyArg>,
 
