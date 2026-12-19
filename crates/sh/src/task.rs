@@ -332,7 +332,6 @@ impl TaskState<'_> {
     /// # Errors
     ///
     /// Returns an error if the TPM transaction fails or the response is invalid.
-    #[allow(clippy::too_many_arguments)]
     pub fn import_key(
         &mut self,
         device: &mut TpmDevice,
@@ -340,16 +339,14 @@ impl TaskState<'_> {
         public: &Tpm2bPublic,
         duplicate: &Tpm2bPrivate,
         in_sym_seed: &Tpm2bEncryptedSecret,
-        encryption_key: &Tpm2bData,
-        symmetric_alg: &TpmtSymDefObject,
         auth: &Auth,
     ) -> Result<Tpm2bPrivate> {
         let import_cmd = TpmImportCommand {
-            encryption_key: *encryption_key,
+            encryption_key: Tpm2bData::default(),
             object_public: public.clone(),
             duplicate: *duplicate,
             in_sym_seed: *in_sym_seed,
-            symmetric_alg: *symmetric_alg,
+            symmetric_alg: TpmtSymDefObject::default(),
             handles: [parent_handle.value().into()],
         };
 

@@ -23,7 +23,7 @@ use tpm2_crypto::{
     TpmEccExternalKey, TpmExternalKey, TpmHash, TpmPublicTemplate, TpmRsaExternalKey, tpm_make_name,
 };
 use tpm2_protocol::data::{
-    Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate, Tpm2bPublic,
+    Tpm2bAuth, Tpm2bDigest, Tpm2bEncryptedSecret, Tpm2bName, Tpm2bPrivate, Tpm2bPublic,
     Tpm2bSensitive, TpmAlgId, TpmCc, TpmEccCurve, TpmtPublic, TpmtSensitive, TpmtSymDefObject,
     TpmuPublicParms, TpmuSensitiveComposite, TpmuSymKeyBits,
 };
@@ -111,8 +111,6 @@ impl Task for Import {
                 &public,
                 &duplicate,
                 &in_sym_seed,
-                &Tpm2bData::default(),
-                &TpmtSymDefObject::default(),
                 &auth,
             )?;
             TpmKeyFile::from_parts(TpmKeyType::Loadable, parent_handle, &public, &private, None)?

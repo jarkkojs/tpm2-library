@@ -15,10 +15,7 @@ use std::path::PathBuf;
 use tpm2_protocol::{
     TpmUnmarshal,
     basic::TpmUint32,
-    data::{
-        Tpm2bData, Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmtPublic,
-        TpmtSymDefObject,
-    },
+    data::{Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmtPublic},
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
 #[cfg(target_os = "linux")]
@@ -156,8 +153,6 @@ impl Task for Load {
                 &public,
                 &private,
                 &in_sym_seed,
-                &Tpm2bData::default(),
-                &TpmtSymDefObject::default(),
                 &auth,
             )?
         } else {
