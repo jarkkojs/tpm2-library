@@ -72,6 +72,13 @@ $CARGO clippy --workspace --all-targets --locked --features tpm2sh/selftest
 printf '==> cargo fmt --check\n'
 $CARGO fmt --check
 
+printf '==> cargo doc\n'
+RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D warnings" \
+	$CARGO doc --workspace --all-features --no-deps --locked
+
+printf '==> cargo test --doc\n'
+$CARGO test --workspace --all-features --doc --locked
+
 if [[ -n "${CI_MSRV:-}" ]]; then
 	version="$(sed -n 's/^rust-version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml)"
 	[[ -n "$version" ]] || die "no rust-version in Cargo.toml"

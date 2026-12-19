@@ -73,7 +73,8 @@ cargo doc --workspace --all-features --no-deps
 ```
 
 `make ci` checks README line lengths, builds with `Cargo.lock`, runs the
-protocol wire tests and the shell selftest, and checks Clippy and rustfmt.
+protocol wire tests and the shell selftest, checks Clippy and rustfmt, and
+builds and tests the API documentation.
 No TPM is required. On macOS, the checks run in a Linux container. Set
 `CONTAINER` to select the container runtime. `CI_MSRV=1 make ci` also uses
 `rustup` to build and run the wire tests with the Rust version in `Cargo.toml`.
