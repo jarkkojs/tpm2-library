@@ -147,13 +147,14 @@ Specify a decimal number or a hexadecimal number prefixed with
 .BR 0x .
 .SS Credential activation
 .TP
-.B challenge \-\-ek \fIcertificate\fR \fB\-\-ca \fIroots\fR \fB\-\-ak \fIpublic\fR \fB\-\-secret \fIfile
+.B challenge \fIak ek\fB \-\-secret \fIfile\fB \-\-ca \fIroots
 .RB [ \-\-intermediates " \fIissuers\fR]"
 .RB [ \-\-crl " \fIlists\fR]"
+.RB [ \-O " \fIfile\fR]"
 .br
 Verify the endorsement key (EK) certificate and create an activation challenge
 without opening a TPM.
-.B \-\-ek
+.I ek
 requires one PEM or DER certificate (up to 64 KiB).
 .IP
 Supply trusted manufacturer roots with
@@ -181,7 +182,7 @@ and firmware version in one directory name.
 If present, extended key usage must include the TCG EK certificate purpose
 (2.23.133.8.1), and subject directory attributes must specify TPM family 2.0.
 .IP
-.B \-\-ak
+.I ak
 requires a binary TPM2B_PUBLIC from
 .BR "read \-\-public" .
 The public area must describe a restricted signing key supported by
@@ -860,7 +861,7 @@ On the verifier, supply the manufacturer roots, issuer chain and current
 revocation lists:
 .P
 .EX
-tpm2sh challenge \-\-ek ek.pem \-\-ak ak.pub \-\-ca roots.pem \e
+tpm2sh challenge ak.pub ek.pem \-\-ca roots.pem \e
     \-\-intermediates issuers.pem \-\-crl lists.pem \e
     \-\-secret expected.bin \-O challenge.bin
 .EE

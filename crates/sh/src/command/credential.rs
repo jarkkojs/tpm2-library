@@ -205,8 +205,11 @@ impl Credential {
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "challenge", help_triggers("-h", "--help", "help"))]
 pub struct Challenge {
+    /// binary AK public area from read --public
+    #[argh(positional)]
+    ak: PathBuf,
     /// endorsement key certificate (PEM or DER)
-    #[argh(option)]
+    #[argh(positional)]
     ek: PathBuf,
     /// trusted manufacturer roots (PEM bundle or one DER root)
     #[argh(option)]
@@ -217,9 +220,6 @@ pub struct Challenge {
     /// certificate revocation lists for all issuers (PEM bundle)
     #[argh(option)]
     crl: Option<PathBuf>,
-    /// binary AK public area from read --public
-    #[argh(option)]
-    ak: PathBuf,
     /// new private file for the server's 32-byte random secret
     #[argh(option)]
     secret: PathBuf,
