@@ -3,51 +3,9 @@
 Rust libraries for the Trusted Platform Module (TPM) 2.0 and [tpm2sh(1)],
 a command-line utility for Linux and Windows.
 
-## Installation
-
-Download the x64 or ARM64 package from [GitHub Releases][releases]. Verify its
-`.sha256` checksum. On Linux, make the AppImage executable. On Windows,
-extract the ZIP file. [tpm2sh] lists the PowerShell commands.
-
-Building the Linux executable and manual page requires Rust 1.95 or later,
-`pkg-config`, and the OpenSSL development files.
-
-```sh
-make install PREFIX="$HOME/.local"
-```
-
-The default prefix is `/usr/local`. `make uninstall` takes the same `PREFIX`.
-For the executable alone, run `cargo install tpm2sh`.
-
-## Usage
-
-`return-code` runs without a TPM. `algorithm` and `read` query the device.
-
-```console
-$ tpm2sh return-code 0x101
-TPM_RC_FAILURE
-$ tpm2sh algorithm
-$ tpm2sh read
-```
-
-Linux defaults to `/dev/tpmrm0`; `-d device` overrides it. Windows uses TPM
-Base Services (TBS), which may restrict individual commands. Transient handles
-require the same `--vtpm` context directory across invocations.
-
-Remote attestation requires a TPM only on the client (`activate`, `quote`).
-[tpm2sh(1)] lists the trust inputs and wire formats.
-
-## Serve a TPM to QEMU
-
-Linux only. Use a separate state directory and socket for each guest.
-
-```sh
-tpm2sh --vtpm ./guest-state serve -s "${XDG_RUNTIME_DIR:?}/guest-tpm.sock"
-```
-
-For `serve`, `--vtpm` selects the persistent guest state directory.
-Protect `guest-state/emulator.state`: it contains unencrypted hierarchy keys.
-See [QEMU setup] for the guest command line, firmware startup, and limits.
+[tpm2sh] covers installation and the first commands. [tpm2sh(1)] describes
+remote attestation, policies, kernel trusted keys and serving a TPM to a QEMU
+guest on Linux.
 
 ## Libraries
 
@@ -192,7 +150,6 @@ The libraries use `MIT OR Apache-2.0`. `tpm2sh` uses `GPL-2.0-or-later`.
 [tpm2-protocol]: crates/protocol
 [tpm2-device]: crates/device
 [tpm2-service]: crates/service
-[QEMU setup]: crates/sh/README.md#serve-a-tpm-to-qemu
 [tpm2-crypto]: crates/crypto
 [tpm2-policy-language]: crates/policy-language
 [tpm2-tpmkey]: crates/tpmkey
@@ -200,7 +157,6 @@ The libraries use `MIT OR Apache-2.0`. `tpm2sh` uses `GPL-2.0-or-later`.
 [tpm2sh]: crates/sh
 [tpm2sh(1)]: man/man1/tpm2sh.1
 [prs]: https://github.com/puavo-org/tpm2-library/pulls
-[releases]: https://github.com/puavo-org/tpm2-library/releases
 [list]: mailto:tpm-protocol@lists.linux.dev
 [subscribe]: mailto:tpm-protocol+subscribe@lists.linux.dev
 [unsubscribe]: mailto:tpm-protocol+unsubscribe@lists.linux.dev
