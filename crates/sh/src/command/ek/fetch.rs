@@ -72,30 +72,35 @@ impl Resolver for PublicResolver {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Resource {
+pub(super) enum Resource<'a> {
     Issuer,
     Crl,
+    Ocsp(&'a [u8]),
 }
 
-impl Resource {
-    fn cache_path(self, directory: &Path, url: &str) -> PathBuf {
+impl Resource<'_> {
+    fn cache_path(&self, directory: &Path, url: &str) -> PathBuf {
         let mut hash = Sha256::new();
         hash.update(url.as_bytes());
         let kind = match self {
             Self::Issuer => "issuer",
             Self::Crl => "crl",
+            Self::Ocsp(request) => {
+                hash.update(request);
+                "ocsp"
+            }
         };
         directory.join(format!("{kind}-{}", hex::encode(hash.finish())))
     }
 
-    fn limit(self) -> usize {
+    fn limit(&self) -> usize {
         match self {
             Self::Crl => 16 * 1024 * 1024,
-            Self::Issuer => 1024 * 1024,
+            Self::Issuer | Self::Ocsp(_) => 1024 * 1024,
         }
     }
 
-    fn download(self, agent: &Agent, url: &str) -> Result<Vec<u8>> {
+    fn download(&self, agent: &Agent, url: &str) -> Result<Vec<u8>> {
         ensure!(url.len() <= 2048, "certificate URL too long");
         let uri = url.parse::<Uri>()?;
         let authority = uri.authority().context("missing certificate host")?;
@@ -108,7 +113,14 @@ impl Resource {
             !authority.as_str().contains('@') && authority.port_u16().unwrap_or(port) == port,
             "invalid certificate endpoint"
         );
-        let mut response = agent.get(uri).call()?;
+        let mut response = match self {
+            Self::Ocsp(body) => agent
+                .post(uri)
+                .header("Content-Type", "application/ocsp-request")
+                .header("Accept", "application/ocsp-response")
+                .send(*body)?,
+            _ => agent.get(uri).call()?,
+        };
         ensure!(
             response.status() == 200,
             "certificate endpoint returned {}",
@@ -168,7 +180,7 @@ impl Discovery {
 
     pub fn obtain<'a, T>(
         &mut self,
-        resource: Resource,
+        resource: Resource<'_>,
         urls: impl Iterator<Item = &'a str>,
         verify: impl Fn(&[u8]) -> Result<T>,
     ) -> Result<T> {

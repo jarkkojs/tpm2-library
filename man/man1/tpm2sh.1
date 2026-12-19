@@ -175,8 +175,9 @@ Use a PEM bundle or one DER object per file (1 MiB for certificates,
 OpenSSL checks the chain in strict mode at authentication level 2.
 .IP
 Fetch missing issuers from authority information access URLs.
-Require a current signed CRL for the EK and each intermediate.
-If no local CRL applies, try the certificate's CRL distribution points.
+Require a current signed CRL or OCSP response for the EK and each intermediate.
+If no local CRL applies, try OCSP before CRL distribution points.
+An OCSP response without nextUpdate expires after 24 hours.
 Reject revoked certificates and missing or invalid evidence.
 .IP
 Requests use HTTP or HTTPS on standard ports without redirects or proxies.

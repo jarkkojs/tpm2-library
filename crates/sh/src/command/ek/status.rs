@@ -5,6 +5,9 @@ use super::fetch::{Discovery, Resource};
 use crate::io::read_public_file;
 use anyhow::{Context, Result, bail, ensure};
 use openssl::{
+    hash::MessageDigest,
+    nid::Nid,
+    ocsp::{OcspCertId, OcspCertStatus, OcspFlag, OcspRequest, OcspResponse, OcspResponseStatus},
     ssl::SslFiletype,
     stack::Stack,
     x509::{
@@ -29,6 +32,42 @@ fn issuer_store(issuer: &X509Ref, flags: X509VerifyFlags) -> Result<X509StoreBui
     params.set_flags(X509VerifyFlags::PARTIAL_CHAIN | flags)?;
     store.set_param(&params)?;
     Ok(store)
+}
+
+fn ocsp(cert: &X509Ref, issuer: &X509Ref, discovery: &mut Discovery) -> Result<Status> {
+    let aia = cert.authority_info().context("missing OCSP responder")?;
+    let urls = aia
+        .iter()
+        .filter(|a| a.method().nid() == Nid::AD_OCSP)
+        .filter_map(|a| a.location().uri());
+    // SHA-1 identifies the issuer in RFC 5019 requests; it does not sign the response.
+    let id = || OcspCertId::from_cert(MessageDigest::sha1(), cert, issuer);
+    let mut request = OcspRequest::new()?;
+    request.add_id(id()?)?;
+    let request = request.to_der()?;
+    let expected = id()?;
+    let store = issuer_store(issuer, X509VerifyFlags::empty())?.build();
+    let mut issuers = Stack::new()?;
+    issuers.push(issuer.to_owned())?;
+    discovery.obtain(Resource::Ocsp(&request), urls, |bytes| {
+        let response = OcspResponse::from_der(bytes)?;
+        ensure!(
+            response.status() == OcspResponseStatus::SUCCESSFUL,
+            "OCSP request failed"
+        );
+        let basic = response.basic()?;
+        basic.verify(&issuers, &store, OcspFlag::NO_EXPLICIT)?;
+        let status = basic
+            .find_status(&expected)
+            .context("OCSP response for another certificate")?;
+        let max_age = status.next_update().is_none().then_some(86400);
+        status.check_validity(0, max_age)?;
+        match status.status {
+            OcspCertStatus::GOOD => Ok(Status::Good),
+            OcspCertStatus::REVOKED => Ok(Status::Revoked),
+            _ => bail!("unknown OCSP certificate status"),
+        }
+    })
 }
 
 fn decode_crl(bytes: &[u8]) -> Result<X509Crl> {
@@ -111,7 +150,11 @@ pub(super) fn check(chain: &[X509], paths: &[PathBuf], discovery: &mut Discovery
             }
         }
         if !good {
-            let status = remote_crl(cert, issuer, discovery)
+            let status = ocsp(cert, issuer, discovery)
+                .or_else(|ocsp_error| {
+                    remote_crl(cert, issuer, discovery)
+                        .with_context(|| format!("OCSP: {ocsp_error:#}; CRL unavailable"))
+                })
                 .with_context(|| format!("no current revocation evidence at depth {depth}"))?;
             ensure!(
                 matches!(status, Status::Good),
