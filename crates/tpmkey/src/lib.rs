@@ -4,25 +4,69 @@
 
 //! Read and write ASN.1 [TPMKey] files without opening a TPM.
 //!
-//! [`TpmKeyFile::from_pem`] reads a `TSS2 PRIVATE KEY` block. Use
-//! [`TpmKeyFile::from_der`] for binary input. [`TpmKeyFile::kind`] identifies
-//! the object type. [`TpmKeyFile::public`] and [`TpmKeyFile::private`] borrow
-//! the encoded TPM values, including their two-byte lengths.
+//! [`TpmKeyFile::from_pem`] reads a `TSS2 PRIVATE KEY` block, as written by
+//! `tpm2sh seal` and `tpm2sh create`, and [`TpmKeyFile::from_der`] reads binary
+//! input. [`TpmKeyFile::to_pem`] and [`TpmKeyFile::to_der`] preserve the parent
+//! handle and the policies.
 //!
-//! Construct a file from typed areas with [`TpmKeyFile::from_parts`]. Attach
-//! the main policy with [`TpmKeyFile::with_policy`] and alternatives with
-//! [`TpmKeyFile::with_auth_policy`]. Preserve branch order when encoding
-//! the digest list for `TPM2_PolicyOR`.
+//! ```
+//! use tpm2_protocol::data::{
+//!     Tpm2bPrivate, Tpm2bPublic, TpmAlgId, TpmRh, TpmsKeyedhashParms, TpmtPublic,
+//!     TpmuPublicId, TpmuPublicParms,
+//! };
+//! use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 //!
-//! # Policy command bodies
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let public = Tpm2bPublic::from(TpmtPublic {
+//!         object_type: TpmAlgId::KeyedHash,
+//!         name_alg: TpmAlgId::Sha256,
+//!         parameters: TpmuPublicParms::KeyedHash(TpmsKeyedhashParms::default()),
+//!         unique: TpmuPublicId::KeyedHash(Default::default()),
+//!         ..TpmtPublic::default()
+//!     });
+//!     let parent = TpmRh::Owner.value().into();
+//!     let key = TpmKeyFile::from_parts(
+//!         TpmKeyType::SealedData,
+//!         parent,
+//!         &public,
+//!         &Tpm2bPrivate::default(),
+//!         None,
+//!     )?;
+//!
+//!     let pem = key.to_pem()?;
+//!     let key = TpmKeyFile::from_pem(pem.as_bytes())?;
+//!     assert_eq!(key.kind(), TpmKeyType::SealedData);
+//!     assert_eq!(key.parent(), parent);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! [`TpmKeyFile::from_parts`] checks that the object type suits the
+//! [`TpmKeyType`]. An importable key requires an encrypted seed, sealed data
+//! may have one, and a loadable key has none.
+//! [`TpmKeyFile::public`] and [`TpmKeyFile::private`] borrow the encoded TPM
+//! areas, including their two-byte lengths.
+//!
+//! | [`TpmKeyType`] | Operation on the TPM                                      |
+//! | -------------- | --------------------------------------------------------- |
+//! | `Loadable`     | Load the private and public areas under the parent.       |
+//! | `Importable`   | Import the duplicate with its encrypted seed, then load.  |
+//! | `SealedData`   | Import if needed, load the object, then authorize Unseal. |
+//!
+//! # Policies
+//!
+//! [`TpmKeyFile::policy`] returns the main policy and
+//! [`TpmKeyFile::auth_policy`] the optional alternatives, set with
+//! [`TpmKeyFile::with_policy`] and [`TpmKeyFile::with_auth_policy`]. A
+//! `TPM2_PolicyOR` digest list refers to the alternatives by position, so
+//! preserve their order when rewriting a file.
 //!
 //! A [`TpmKeyPolicyCommand`] stores the command code separately from the body.
-//! The body normally contains just the command parameters, without a frame
-//! header, handles, or authorization area. `TPM2_PolicyAuthValue`,
-//! `TPM2_PolicyPassword`, `TPM2_PolicyGetDigest`, and
-//! `TPM2_PolicyPhysicalPresence` have empty bodies.
-//!
-//! Two commands use TPMKey-specific field sequences:
+//! The body holds the command parameters without the frame header, handles
+//! and authorization area, which the caller supplies when replaying it.
+//! `TPM2_PolicyAuthValue`, `TPM2_PolicyPassword`, `TPM2_PolicyGetDigest` and
+//! `TPM2_PolicyPhysicalPresence` have empty bodies. Two commands use field
+//! sequences specific to [TPMKey]:
 //!
 //! - `TPM2_PolicyAuthorize`: `TPM2B_PUBLIC`, `TPM2B_DIGEST`, `TPMT_SIGNATURE`.
 //! - `TPM2_PolicySecret`: `TPM_HANDLE`, `TPM2B_NAME`, `TPM2B_DIGEST`.
@@ -31,6 +75,7 @@
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
+#![deny(missing_docs)]
 
 mod asn1;
 mod error;
