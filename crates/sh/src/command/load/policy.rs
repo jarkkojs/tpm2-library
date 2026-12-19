@@ -122,7 +122,7 @@ impl KernelPolicy {
         key: &TpmKeyFile,
         signer: Option<&VtpmPolicyAuthorizeCommand>,
     ) -> Result<bool> {
-        let paths = key.auth_policy().as_deref().unwrap_or_default();
+        let paths = key.auth_policy().unwrap_or_default();
         let count = key.policy().len()
             + paths
                 .iter()
@@ -131,7 +131,7 @@ impl KernelPolicy {
         check_limits(public.name_alg, count)?;
         let mut policy = Self::new(public.name_alg)?;
         let mut root = Tpm2bDigest::try_from(policy.zero())?;
-        let mut commands = key.policy().as_slice();
+        let mut commands = key.policy();
         if let Some(signer) = signer {
             for path in paths {
                 let mut digest = Tpm2bDigest::try_from(policy.zero())?;

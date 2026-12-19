@@ -104,7 +104,7 @@ impl Task for Import {
             Self::build_import_blob(&parent_public, &sensitive, &object_name)?;
         let public = Tpm2bPublic { inner: public };
         let (policy, paths) = task_state.save_key_policy(device, commands)?;
-        let mut file = if self.loadable {
+        let file = if self.loadable {
             let private = task_state.import_key(
                 device,
                 parent_handle,
@@ -126,11 +126,9 @@ impl Task for Import {
             )?
         }
         .with_empty_auth(user_auth.is_empty())
-        .with_owned_policy(policy)
-        .with_auth_policy(paths);
-        if let Some(description) = &self.description {
-            file = file.with_description(description.clone());
-        }
+        .with_policy(policy)
+        .with_auth_policy(paths)
+        .with_description(self.description.clone());
         write_key_data(writer, &file, self.output.as_deref())
     }
 }

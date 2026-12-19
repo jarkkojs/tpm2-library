@@ -27,13 +27,13 @@ impl TpmKeyPolicyCommand {
 
     /// Borrows the encoded policy body.
     #[must_use]
-    pub const fn body(&self) -> &Vec<u8> {
-        &self.body
+    pub const fn body(&self) -> &[u8] {
+        self.body.as_slice()
     }
 }
 
 /// An optional name and a sequence of `TPMKey` authorization policy commands.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TpmKeyAuthPolicy {
     name: Option<String>,
     policy: Vec<TpmKeyPolicyCommand>,
@@ -46,25 +46,16 @@ impl TpmKeyAuthPolicy {
         TpmKeyAuthPolicy { name, policy }
     }
 
-    /// Creates an unnamed policy with no commands.
-    #[must_use]
-    pub const fn empty() -> Self {
-        TpmKeyAuthPolicy {
-            name: None,
-            policy: Vec::new(),
-        }
-    }
-
     /// Borrows the optional policy name.
     #[must_use]
-    pub const fn name(&self) -> &Option<String> {
-        &self.name
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// Borrows the policy commands in file order.
     #[must_use]
-    pub const fn policy(&self) -> &Vec<TpmKeyPolicyCommand> {
-        &self.policy
+    pub const fn policy(&self) -> &[TpmKeyPolicyCommand] {
+        self.policy.as_slice()
     }
 
     /// Returns the number of commands in the policy.
@@ -77,12 +68,6 @@ impl TpmKeyAuthPolicy {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.policy.is_empty()
-    }
-}
-
-impl Default for TpmKeyAuthPolicy {
-    fn default() -> Self {
-        Self::empty()
     }
 }
 

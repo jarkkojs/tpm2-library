@@ -158,8 +158,8 @@ impl Create {
             None,
         )?
         .with_empty_auth(empty_auth)
-        .with_description(self.description.clone().unwrap_or_default())
-        .with_owned_policy(policy.common)
+        .with_description(self.description.clone())
+        .with_policy(policy.common)
         .with_auth_policy(policy.paths);
 
         write_key_data(writer, &tpm_key, self.output.as_deref())

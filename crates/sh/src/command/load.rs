@@ -117,7 +117,7 @@ impl Task for Load {
         }
 
         let public = Self::parse_public(tpm_key.public())?;
-        let paths = tpm_key.auth_policy().as_deref().unwrap_or_default();
+        let paths = tpm_key.auth_policy().unwrap_or_default();
         if !paths.is_empty() && signer.is_none() {
             let prefix = tpm_key.policy().first().context("missing PolicyOR")?;
             policy::KernelPolicy::new(public.name_alg)?.policy_or(prefix.body(), paths)?;
@@ -133,7 +133,7 @@ impl Task for Load {
                 let handle = create_storage_primary(task_state, device, hierarchy)?;
                 (handle, TpmtPublic::default(), Auth::default())
             } else {
-                let command = if tpm_key.secret().is_empty() {
+                let command = if tpm_key.secret().is_none() {
                     TpmCc::Load
                 } else {
                     TpmCc::Import
@@ -143,10 +143,8 @@ impl Task for Load {
                 })?
             };
 
-        let object_private = if tpm_key.secret().is_empty() {
-            private
-        } else {
-            let (in_sym_seed, rest) = Tpm2bEncryptedSecret::unmarshal(tpm_key.secret())
+        let object_private = if let Some(secret) = tpm_key.secret() {
+            let (in_sym_seed, rest) = Tpm2bEncryptedSecret::unmarshal(secret)
                 .map_err(|_| anyhow!("invalid TPM2B_ENCRYPTED_SECRET in secret field"))?;
             if !rest.is_empty() {
                 return Err(anyhow!("trailing data in secret field"));
@@ -162,8 +160,10 @@ impl Task for Load {
                 &TpmtSymDefObject::default(),
                 &auth,
             )?
+        } else {
+            private
         };
-        if !tpm_key.secret().is_empty()
+        if tpm_key.secret().is_some()
             && let Auth::Policy(session) = auth
         {
             task_state.remove_session(device, session)?;
@@ -226,7 +226,7 @@ impl Load {
             ));
         }
 
-        if !tpm_key.secret().is_empty() {
+        if tpm_key.secret().is_some() {
             return Err(anyhow!("kernel trusted keys do not support import secrets"));
         }
 
@@ -272,7 +272,7 @@ impl Load {
         // both policy sequences and the original sealed object.
         let der = tpm_key
             .with_parent(parent_handle)
-            .with_description(String::new())
+            .with_description(None)
             .to_der()?;
         anyhow::ensure!(
             der.len() <= KERNEL_BLOB_MAX_SIZE,

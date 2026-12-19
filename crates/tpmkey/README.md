@@ -37,8 +37,7 @@ their two-byte length fields.
 
 Use `TpmKeyFile::from_parts` to construct a file from typed public and
 private areas. Supply an encrypted seed for importable objects only. The
-constructor checks the algorithm, seed, and encoding. With the `new` builder,
-check the result of `to_der` or `to_pem` for deferred field errors.
+constructor checks the algorithm, seed, and encoding.
 
 ## Preserve a policy
 
@@ -50,9 +49,6 @@ A policy command stores the command code separately from the body. The body
 is not a command frame. Supply the session handle and authorization area
 when replaying it. `PolicyAuthorize` and `PolicySecret` use field layouts
 specific to TPMKey.
-
-`with_owned_policy` takes ownership of a command vector. Use `with_policy`
-to keep the original vector and copy the commands into the file.
 
 ## See also
 
