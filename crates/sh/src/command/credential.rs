@@ -268,12 +268,11 @@ impl Task for Challenge {
     }
 
     fn validate(&self) -> Result<()> {
+        let output = self.output.as_ref();
         ensure!(
-            self.output.as_ref() != Some(&self.secret),
-            "separate credential and secret files required"
-        );
-        ensure!(
-            self.enrollment != self.secret && Some(&self.enrollment) != self.output.as_ref(),
+            self.enrollment != self.secret
+                && output != Some(&self.secret)
+                && output != Some(&self.enrollment),
             "separate enrollment, credential and secret files required"
         );
         Ok(())
