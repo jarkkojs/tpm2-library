@@ -52,17 +52,28 @@ impl TpmCompiledPolicy {
 /// A parsed TPM policy expression.
 #[derive(Debug, Eq, Clone, PartialEq)]
 pub enum TpmPolicyExpression {
+    /// `authvalue()`: `TPM2_PolicyAuthValue`.
     AuthValue,
+    /// `cc(name)`: `TPM2_PolicyCommandCode`.
     CommandCode(TpmCc),
+    /// `pcr(selection[:digest])`: `TPM2_PolicyPCR`.
     Pcr {
+        /// The PCRs to match.
         selections: TpmlPcrSelection,
+        /// The expected digest of the selected PCR values, or `None` to
+        /// compute it from the [`TpmPolicyContext`].
         digest: Option<Tpm2bDigest>,
     },
+    /// `secret(handle[, copy_ref:hex])`: `TPM2_PolicySecret`.
     Secret {
+        /// The entity whose authorization the policy requires.
         auth_handle: TpmHandle,
+        /// The `policyRef` that qualifies the authorization, if any.
         copy_ref: Option<Tpm2bDigest>,
     },
+    /// Assertions that must all hold, run in order.
     And(Vec<TpmPolicyExpression>),
+    /// Two to eight alternatives combined with `TPM2_PolicyOR`.
     Or(Vec<TpmPolicyExpression>),
 }
 

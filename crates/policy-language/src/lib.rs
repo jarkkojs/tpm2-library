@@ -4,19 +4,73 @@
 
 //! Compile TPM 2.0 authorization policies on the host.
 //!
-//! Supply object Names and PCR values through [`TpmPolicyContext::builder`].
-//! For explicit PCR digests use [`TpmPolicyContext::offline`]. Parse the
-//! expression with [`TpmPolicyExpression::parse`], then pass the policy
-//! session hash to [`TpmPolicyExpression::compile`]. The session hash can
-//! differ from the hash used by the selected PCR bank.
+//! [`TpmPolicyExpression::parse`] reads an expression and
+//! [`TpmPolicyExpression::compile`] produces the policy digest for the object's
+//! `authPolicy` together with the policy session commands that satisfy it.
 //!
-//! [`TpmCompiledPolicy::into_parts`] returns commands for replay and a digest
-//! for the object's public area. [`TpmPolicyExpression::from_commands`]
-//! reconstructs an expression from a supported sequence. Neither operation
-//! starts a TPM session.
+//! ```
+//! use tpm2_policy_language::{TpmPolicyContext, TpmPolicyExpression};
+//! use tpm2_protocol::data::TpmAlgId;
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let context = TpmPolicyContext::default();
+//!     let expr = TpmPolicyExpression::parse("cc(unseal)", &context)?;
+//!     let policy = expr.compile(TpmAlgId::Sha256, &context)?;
+//!     let (commands, digest) = policy.into_parts();
+//!     assert_eq!((commands.len(), digest.as_ref().len()), (1, 32));
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Set `authPolicy` to the digest when creating the object. Before the
+//! authorized operation, run the commands in a policy session.
+//! [`TpmPolicyExpression::from_commands`] reconstructs an expression from a
+//! supported command sequence.
+//!
+//! # Expressions
+//!
+//! | Expression                | Requirement                                 |
+//! | ------------------------- | ------------------------------------------- |
+//! | `cc(unseal)`              | Authorize only `TPM2_Unseal`.               |
+//! | `pcr(sha256:7,11)`        | Match both PCRs in the SHA-256 bank.        |
+//! | `pcr(sha256:7+sha384:11)` | Match one PCR in each of two banks.         |
+//! | `secret(81000001)`        | Require the authorization of `81000001`.    |
+//! | `authvalue()`             | Prove knowledge of the authorization value. |
+//!
+//! Command names are lowercase without underscores, as in `cc(pcrread)`. For
+//! `secret`, supply the Name of a transient or persistent object with
+//! [`TpmPolicyContextBuilder::with_name`]. Hierarchy handles need no Name.
+//!
+//! `and` joins consecutive assertions. `or` joins two to eight alternatives
+//! with `TPM2_PolicyOR`. Put common requirements after the alternatives:
+//!
+//! ```text
+//! (pcr(sha256:7) or pcr(sha256:11)) and cc(unseal)
+//! ```
+//!
+//! Satisfy this policy by running one matching `TPM2_PolicyPCR`, the
+//! `TPM2_PolicyOR` and then `TPM2_PolicyCommandCode`. The order of the
+//! alternatives determines the `TPM2_PolicyOR` digest. Groups nest up to 32
+//! levels deep.
+//!
+//! # PCR values
+//!
+//! [`TpmPolicyContextBuilder::with_pcr_bank`] supplies the PCR values of a
+//! bank. Every bank must have the same number of registers. A PCR without a
+//! value results in [`TpmPolicyError::MissingPcrDigest`].
+//! [`TpmPolicyContext::parse_pcr_selection`] converts a selection such as
+//! `sha256:0,7+sha384:2` without reading PCRs.
+//!
+//! For an offline target with 24 PCRs per bank, use
+//! [`TpmPolicyContext::offline`] and write `pcr(sha256:7,11:DIGEST)`. `DIGEST`
+//! is the hexadecimal hash of the values of PCR 7 and PCR 11 in that order. The
+//! bank selects the registers. The session hash passed to `compile` hashes
+//! them, so a SHA-384 session takes 96 hexadecimal digits for SHA-256
+//! registers.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
+#![deny(missing_docs)]
 
 mod error;
 mod expression;
