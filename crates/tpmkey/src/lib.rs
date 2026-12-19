@@ -202,58 +202,6 @@ impl TpmKeyFile {
         tpm_validate_secret(self.kind, self.secret.as_ref().map(EncodedField::bytes))
     }
 
-    /// Sets the key type used to select the ASN.1 object identifier.
-    #[must_use]
-    pub fn with_kind(mut self, kind: TpmKeyType) -> Self {
-        self.kind = kind;
-        self
-    }
-
-    /// Marshals the public area and records its object type.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Marshal`](TpmKeyError::Marshal) if encoding fails.
-    pub fn with_public(mut self, public: &Tpm2bPublic) -> Result<Self, TpmKeyError> {
-        self.public = EncodedField::marshal(public)?;
-        self.public_alg = public.inner.object_type;
-        Ok(self)
-    }
-
-    /// Marshals the private area for storage in the file.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Marshal`](TpmKeyError::Marshal) if encoding fails.
-    pub fn with_private(mut self, private: &Tpm2bPrivate) -> Result<Self, TpmKeyError> {
-        self.private = EncodedField::marshal(private)?;
-        Ok(self)
-    }
-
-    /// Sets the public area from a marshaled `TPM2B_PUBLIC`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unmarshal`](TpmKeyError::Unmarshal) when `public` is not a
-    /// valid `TPM2B_PUBLIC` envelope or its object type is invalid.
-    pub fn with_public_bytes(mut self, public: &[u8]) -> Result<Self, TpmKeyError> {
-        self.public_alg = tpm_public_alg(public).map_err(TpmKeyError::Unmarshal)?;
-        self.public = EncodedField::copy(public);
-        Ok(self)
-    }
-
-    /// Sets the private area from a marshaled `TPM2B_PRIVATE`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unmarshal`](TpmKeyError::Unmarshal) when `private` is not a
-    /// valid `TPM2B_PRIVATE` envelope.
-    pub fn with_private_bytes(mut self, private: &[u8]) -> Result<Self, TpmKeyError> {
-        tpm_private(private).map_err(TpmKeyError::Unmarshal)?;
-        self.private = EncodedField::copy(private);
-        Ok(self)
-    }
-
     /// Records whether the object has an empty authorization value.
     #[must_use]
     pub fn with_empty_auth(mut self, empty_auth: bool) -> Self {
@@ -266,18 +214,6 @@ impl TpmKeyFile {
     pub fn with_policy(mut self, policy: Vec<TpmKeyPolicyCommand>) -> Self {
         self.policy = policy;
         self
-    }
-
-    /// Sets the `secret` field, storing it as a fully marshaled
-    /// `TPM2B_ENCRYPTED_SECRET` (two-byte size prefix followed by the payload)
-    /// as required by section 3.1.4 of the TPMKEY draft.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Marshal`](TpmKeyError::Marshal) if encoding fails.
-    pub fn with_secret(mut self, secret: &Tpm2bEncryptedSecret) -> Result<Self, TpmKeyError> {
-        self.secret = Some(EncodedField::marshal(secret)?);
-        Ok(self)
     }
 
     /// Sets the `authPolicy` entries or removes the field for an empty list.
