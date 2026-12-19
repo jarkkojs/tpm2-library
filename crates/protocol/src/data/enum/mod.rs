@@ -310,6 +310,12 @@ tpm_enum! {
 impl TpmHt {
     pub const LOADED_SESSION: TpmHt = TpmHt::HmacSession;
     pub const SAVED_SESSION: TpmHt = TpmHt::PolicySession;
+
+    /// Returns the type encoded in the most significant octet of `handle`.
+    #[must_use]
+    pub fn from_handle(handle: u32) -> Option<Self> {
+        Self::try_from((handle >> 24) as u8).ok()
+    }
 }
 
 tpm_enum! {
