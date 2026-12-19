@@ -5,21 +5,21 @@
 pub(super) mod policy;
 use crate::{
     cli::Task,
-    command::common::{create_storage_primary, parent_hierarchy},
+    command::common::create_storage_primary,
+    handle::Parent,
     io::read_key_input,
     task::{Auth, TaskContext},
 };
 use anyhow::{Context, Result, anyhow};
 use argh::FromArgs;
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use tpm2_protocol::data::TpmHt;
 use tpm2_protocol::{
     TpmUnmarshal,
-    basic::TpmUint32,
     data::{Tpm2bEncryptedSecret, Tpm2bPrivate, Tpm2bPublic, TpmCc, TpmtPublic},
     frame::{TpmLoadCommand, TpmLoadResponse},
 };
-#[cfg(target_os = "linux")]
-use tpm2_protocol::{basic::TpmHandle, data::TpmHt};
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand};
 use tpm2_vtpm::{MAX_POLICY_COMMANDS, VtpmError, VtpmPolicyCommand};
 
@@ -64,9 +64,9 @@ pub struct Load {
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
 
-    /// parent handle or hierarchy (40000001, 4000000b, 4000000c)
+    /// parent handle or hierarchy (owner, endorsement or platform)
     #[argh(positional)]
-    pub parent: crate::handle::Handle,
+    parent: Parent,
 
     #[cfg(target_os = "linux")]
     /// trusted key name in the kernel keyring
@@ -95,21 +95,11 @@ impl Task for Load {
         _is_tty: bool,
     ) -> Result<()> {
         let tpm_key = Self::read_key(self.input.as_deref())?;
-        let parent = self
-            .parent
-            .require_value()
-            .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
 
         let signer = policy::check_authority(&tpm_key)?;
         #[cfg(target_os = "linux")]
         if let Some(name) = &self.kernel {
-            return self.load_kernel_key(
-                tpm_key,
-                name,
-                writer,
-                TpmUint32::new(parent),
-                signer.as_ref(),
-            );
+            return self.load_kernel_key(tpm_key, name, writer, signer.as_ref());
         }
 
         let public = Self::parse_public(tpm_key.public())?;
@@ -123,21 +113,23 @@ impl Task for Load {
         let private = Self::parse_private(tpm_key.private())?;
 
         let (device, task_state) = context.parts()?;
-        let (parent_handle, parent_public, mut auth) =
-            if let Some(hierarchy) = parent_hierarchy(parent) {
+        let (parent_handle, parent_public, mut auth) = match self.parent {
+            Parent::Hierarchy(hierarchy) => {
                 // The hierarchy names the parent in the cache.
                 let handle = create_storage_primary(task_state, device, hierarchy)?;
                 (handle, TpmtPublic::default(), Auth::default())
-            } else {
+            }
+            Parent::Object(parent) => {
                 let command = if tpm_key.secret().is_none() {
                     TpmCc::Load
                 } else {
                     TpmCc::Import
                 };
-                task_state.resolve_auth_with(device, TpmUint32::new(parent), command, |public| {
+                task_state.resolve_auth_with(device, parent.into(), command, |public| {
                     Ok(public.clone())
                 })?
-            };
+            }
+        };
 
         let object_private = if let Some(secret) = tpm_key.secret() {
             let (in_sym_seed, rest) = Tpm2bEncryptedSecret::unmarshal(secret)
@@ -162,7 +154,7 @@ impl Task for Load {
         {
             task_state.remove_session(device, session)?;
             auth = task_state
-                .resolve_auth(device, TpmUint32::new(parent), TpmCc::Load)?
+                .resolve_auth(device, self.parent.handle(), TpmCc::Load)?
                 .2;
         }
 
@@ -200,7 +192,6 @@ impl Load {
         tpm_key: TpmKeyFile,
         name: &str,
         writer: &mut dyn std::io::Write,
-        parent_handle: TpmHandle,
         signer: Option<&tpm2_vtpm::VtpmPolicyAuthorizeCommand>,
     ) -> Result<()> {
         use std::ffi::CString;
@@ -211,9 +202,8 @@ impl Load {
             return Err(anyhow!("kernel trusted keys require sealed data"));
         }
 
-        let parent = parent_handle.value();
-        if TpmHt::from_handle(parent) != Some(TpmHt::Persistent)
-            && parent_hierarchy(parent).is_none()
+        if matches!(self.parent, Parent::Object(_))
+            && TpmHt::from_handle(self.parent.handle().value()) != Some(TpmHt::Persistent)
         {
             return Err(anyhow!(
                 "kernel trusted keys require a persistent or hierarchy parent"
@@ -265,7 +255,7 @@ impl Load {
         // Strip the optional description for older kernels, but preserve
         // both policy sequences and the original sealed object.
         let der = tpm_key
-            .with_parent(parent_handle)
+            .with_parent(self.parent.handle())
             .with_description(None)
             .to_der()?;
         anyhow::ensure!(

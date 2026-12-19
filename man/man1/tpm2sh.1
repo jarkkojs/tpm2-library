@@ -109,14 +109,14 @@ The
 .B seal
 and
 .B load
-commands also accept a hierarchy handle as the parent:
-.B 40000001
-(owner),
-.B 4000000b
-(endorsement), or
-.B 4000000c
-(platform).
-For these handles,
+commands also accept a hierarchy as the parent:
+.B owner
+(40000001),
+.B endorsement
+(4000000b), or
+.B platform
+(4000000c).
+For a hierarchy parent,
 .B tpm2sh
 creates the TCG H-2 ECC NIST P-256 storage primary in the selected hierarchy.
 Use the same parent to seal and load an object.
@@ -1008,9 +1008,9 @@ The subshell removes the saved context and the key file on exit.
     trap \[aq]rm \-rf \-\- "$dir"\[aq] EXIT
     export TPM2SH_VTPM="$dir/cache"
     auth=$(openssl rand \-hex 32)
-    tpm2sh seal 40000001 sha256 \-\-data aabbcc \e
+    tpm2sh seal owner sha256 \-\-data aabbcc \e
         \-\-password "$auth" \-O "$dir/key"
-    handle=$(tpm2sh load 40000001 \-I "$dir/key")
+    handle=$(tpm2sh load owner \-I "$dir/key")
     tpm2sh \-A "$handle:hmac:$auth" unseal "$handle"
 )
 .EE
@@ -1018,10 +1018,10 @@ The subshell removes the saved context and the key file on exit.
 Use a protected PIN file and a kernel with embedded policy support:
 .P
 .EX
-tpm2sh seal 40000001 sha256 \-I vault.key \-O vault.pem \e
+tpm2sh seal owner sha256 \-I vault.key \-O vault.pem \e
     \-\-policy \[aq]pcr(sha256:7,11,15)\[aq] \-\-policy \[aq]authvalue()\[aq] \e
     \-\-password file:/run/vault.pin \-\-lock
-tpm2sh load 40000001 \-\-kernel vault \-I vault.pem \e
+tpm2sh load owner \-\-kernel vault \-I vault.pem \e
     \-\-password file:/run/vault.pin
 .EE
 .SS Approve another PCR value offline
@@ -1030,7 +1030,7 @@ Sign the initial state with the private key in
 The common suffix restricts both branches to TPM2_Unseal.
 .P
 .EX
-tpm2sh seal 40000001 sha384 \-I secret.bin \-O signed.pem \e
+tpm2sh seal owner sha384 \-I secret.bin \-O signed.pem \e
     \-\-policy \[aq]sha256:signer.pem:pcr(sha256:7)\[aq] \e
     \-\-policy \[aq]cc(unseal)\[aq]
 .EE
@@ -1042,7 +1042,7 @@ the SHA-256 bank.
 On the signing host, append the new branch:
 .P
 .EX
-tpm2sh seal 40000001 sha384 \-\-approve signed.pem \e
+tpm2sh seal owner sha384 \-\-approve signed.pem \e
     \-\-policy "sha256:signer.pem:pcr(sha256:7:$digest)" \e
     \-O approved.pem
 .EE
@@ -1063,7 +1063,7 @@ At the same point in boot, seal the volume key for either set of measurements:
 .EX
 recovery=$(cut \-d \[aq] \[aq] \-f1 recovery.sum)
 policy="pcr(sha256:7,11) or pcr(sha256:7,11:$recovery)"
-tpm2sh seal 40000001 sha384 \-I volume.key \e
+tpm2sh seal owner sha384 \-I volume.key \e
     \-\-policy "$policy" \-O dual.pem
 .EE
 .P
@@ -1075,7 +1075,7 @@ On a kernel with embedded policy and branch support, run this command at
 disk unlock in either image:
 .P
 .EX
-id=$(tpm2sh load 40000001 \-\-kernel volume \-I dual.pem)
+id=$(tpm2sh load owner \-\-kernel volume \-I dual.pem)
 .EE
 .SH SEE ALSO
 .BR openssl (1),

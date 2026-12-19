@@ -3,7 +3,10 @@
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
 use std::{convert::TryFrom, fmt, str::FromStr};
-use tpm2_protocol::{basic::TpmHandle, data::TpmHt};
+use tpm2_protocol::{
+    basic::TpmHandle,
+    data::{TpmHt, TpmRh},
+};
 
 #[derive(Debug)]
 pub enum HandleError {
@@ -99,6 +102,55 @@ typed_handle!(
     [Persistent],
     "a persistent handle"
 );
+
+/// The parent of an object stored in a `TPMKey` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Parent {
+    /// The TCG H-2 storage primary of the owner, endorsement or platform
+    /// hierarchy, recreated on demand.
+    Hierarchy(TpmRh),
+    /// A loaded transient or persistent object.
+    Object(ObjectHandle),
+}
+
+impl Parent {
+    /// Returns the handle recorded as the parent in a `TPMKey` file.
+    #[must_use]
+    pub(crate) fn handle(self) -> TpmHandle {
+        match self {
+            Self::Hierarchy(rh) => TpmHandle::new(rh.value()),
+            Self::Object(handle) => handle.into(),
+        }
+    }
+}
+
+impl FromStr for Parent {
+    type Err = anyhow::Error;
+
+    fn from_str(input: &str) -> anyhow::Result<Self> {
+        if let Ok(handle) = input.parse() {
+            return Ok(Self::Object(handle));
+        }
+        let rh = match input {
+            "owner" => Some(TpmRh::Owner),
+            "endorsement" => Some(TpmRh::Endorsement),
+            "platform" => Some(TpmRh::Platform),
+            _ => input
+                .parse::<Handle>()
+                .ok()
+                .and_then(|handle| handle.require_value().ok())
+                .and_then(|value| TpmRh::try_from(value).ok()),
+        };
+        match rh {
+            Some(rh @ (TpmRh::Owner | TpmRh::Endorsement | TpmRh::Platform)) => {
+                Ok(Self::Hierarchy(rh))
+            }
+            _ => anyhow::bail!(
+                "expected owner, endorsement, platform, or a transient or persistent handle"
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle {

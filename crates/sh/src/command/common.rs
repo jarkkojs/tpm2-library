@@ -319,19 +319,6 @@ pub fn default_symmetric() -> TpmtSymDefObject {
     }
 }
 
-/// Returns the hierarchy named by a TPMKey parent handle.
-///
-/// TPMKey files can name the owner, endorsement or platform hierarchy instead
-/// of a loaded parent. The parent is then the storage primary created from
-/// [`storage_primary_template`].
-#[must_use]
-pub fn parent_hierarchy(handle: u32) -> Option<TpmRh> {
-    match TpmRh::try_from(handle) {
-        Ok(rh @ (TpmRh::Owner | TpmRh::Endorsement | TpmRh::Platform)) => Some(rh),
-        _ => None,
-    }
-}
-
 /// Returns the TCG H-2 ECC NIST P-256 storage primary template.
 ///
 /// TPMKey hierarchy parents are recreated from this template, which is also

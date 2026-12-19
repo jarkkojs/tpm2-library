@@ -55,8 +55,8 @@ cache and unseal them:
     trap 'rm -rf -- "$dir"' EXIT
     export TPM2SH_VTPM="$dir/cache"
     auth=$(openssl rand -hex 32)
-    tpm2sh seal 40000001 sha256 --data aabbcc --password "$auth" -O "$dir/key"
-    handle=$(tpm2sh load 40000001 -I "$dir/key")
+    tpm2sh seal owner sha256 --data aabbcc --password "$auth" -O "$dir/key"
+    handle=$(tpm2sh load owner -I "$dir/key")
     tpm2sh -A "$handle:hmac:$auth" unseal "$handle"
 )
 ```

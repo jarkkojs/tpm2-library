@@ -6,9 +6,10 @@ use crate::{
     cli::Task,
     command::{
         Load,
-        common::{SealedPassword, create_storage_primary, default_symmetric, parent_hierarchy},
+        common::{SealedPassword, create_storage_primary, default_symmetric},
         policy::{self, ObjectPolicy, PolicyArg},
     },
+    handle::Parent,
     io::{read_file_input, write_key_data},
     task::{Auth, TaskContext, TaskState},
 };
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 use tpm2_crypto::{TpmHash, TpmPublicTemplate};
 use tpm2_device::TpmDevice;
 use tpm2_protocol::{
-    basic::{TpmHandle, TpmUint32},
+    basic::TpmHandle,
     constant::MAX_SENSITIVE_DATA,
     data::{
         Tpm2bAuth, Tpm2bData, Tpm2bDigest, Tpm2bPublic, Tpm2bSensitiveCreate, Tpm2bSensitiveData,
@@ -33,9 +34,9 @@ use tpm2_tpmkey::{TpmKeyFile, TpmKeyType};
 #[derive(FromArgs, Debug, Clone)]
 #[argh(subcommand, name = "seal", help_triggers("-h", "--help", "help"))]
 pub struct Seal {
-    /// parent handle or hierarchy (40000001, 4000000b, 4000000c)
+    /// parent handle or hierarchy (owner, endorsement or platform)
     #[argh(positional)]
-    pub parent: crate::handle::Handle,
+    parent: Parent,
 
     /// hash algorithm for the object's Name, e.g., sha256
     #[argh(positional, arg_name = "hash")]
@@ -105,23 +106,19 @@ impl Task for Seal {
         writer: &mut dyn std::io::Write,
         _is_tty: bool,
     ) -> Result<()> {
-        let parent = self
-            .parent
-            .require_value()
-            .map_err(|_| anyhow!("handle pattern not allowed: {}", self.parent))?;
         if let Some(path) = &self.approve {
             let key = Load::read_key(Some(path))?;
             ensure!(
                 key.kind() == TpmKeyType::SealedData,
                 "--approve requires sealed data"
             );
-            ensure!(key.parent().value() == parent, "parent mismatch");
+            ensure!(key.parent() == self.parent.handle(), "parent mismatch");
             let key = policy::approve(&self.policy, key, self.hash_algorithm.into())?;
             return write_key_data(writer, &key, self.output.as_deref());
         }
 
         let (device, task_state) = context.parts()?;
-        self.create_sealed_object(task_state, writer, device, parent)
+        self.create_sealed_object(task_state, writer, device)
     }
 }
 
@@ -219,17 +216,18 @@ impl Seal {
         task_state: &mut TaskState,
         writer: &mut dyn std::io::Write,
         device: &mut TpmDevice,
-        parent: u32,
     ) -> Result<()> {
-        let (parent_phys_handle, auth, key_parent) =
-            if let Some(hierarchy) = parent_hierarchy(parent) {
+        let (parent_phys_handle, auth, key_parent) = match self.parent {
+            Parent::Hierarchy(hierarchy) => {
                 let handle = create_storage_primary(task_state, device, hierarchy)?;
-                (handle, Auth::default(), TpmUint32::new(parent))
-            } else {
+                (handle, Auth::default(), self.parent.handle())
+            }
+            Parent::Object(parent) => {
                 let (handle, _, auth) =
-                    task_state.resolve_auth(device, TpmUint32::new(parent), TpmCc::Create)?;
+                    task_state.resolve_auth(device, parent.into(), TpmCc::Create)?;
                 (handle, auth, handle)
-            };
+            }
+        };
 
         let (create_cmd, policy, empty_auth) =
             self.build_create_command(task_state, device, parent_phys_handle)?;
