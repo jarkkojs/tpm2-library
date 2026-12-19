@@ -71,6 +71,10 @@ Run `make ci` before submitting [pull requests][prs] against `main`.
 Describe the problem, change, and test results. For device changes, include
 the TPM model, kernel version, and any skipped checks.
 
+Test with seeded randomized runs that replay from their seed: the wire tests
+in `crates/protocol/tests` and `tpm2sh selftest`. Doc tests compile and run
+the examples in the API documentation. Do not add `#[test]` unit tests.
+
 Keep platform integration for TPM services in [tpm2-service], independent of
 `tpm2sh` and its emulator. Contributions to each crate use that crate's license.
 
