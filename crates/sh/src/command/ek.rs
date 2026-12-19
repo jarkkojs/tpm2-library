@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+mod fetch;
 mod status;
 mod trust;
 
@@ -67,14 +68,14 @@ impl EndorsementKey {
         })
     }
 
-    pub(super) fn verify(ek: &Path, ca: &Path) -> Result<Self> {
+    pub(super) fn verify(ek: &Path, ca: &Path, offline: bool) -> Result<Self> {
         let input = read_public_file(ek, 64 * 1024)?;
         let cert = Self::certificate(&input).context("invalid EK certificate")?;
         let leaf =
             Certificate::from_der(&cert.to_der()?).context("invalid EK certificate encoding")?;
         let key = Self::from_certificate(&cert)?;
         key.verify_profile(&leaf.tbs_certificate)?;
-        trust::Trust::load(ca)?.verify(&cert)?;
+        trust::Trust::load(ca)?.verify(&cert, offline)?;
         Ok(key)
     }
 

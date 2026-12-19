@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+use super::fetch::{Discovery, Resource};
 use crate::io::read_public_file;
 use anyhow::{Context, Result, bail, ensure};
 use openssl::{
@@ -59,7 +60,26 @@ fn check_crl(cert: &X509Ref, issuer: &X509Ref, crl: &X509Crl) -> Result<Status> 
     })?
 }
 
-pub(super) fn check(chain: &[X509], paths: &[PathBuf]) -> Result<()> {
+fn remote_crl(cert: &X509Ref, issuer: &X509Ref, discovery: &mut Discovery) -> Result<Status> {
+    let points = cert
+        .crl_distribution_points()
+        .context("missing CRL distribution points")?;
+    let urls = points
+        .iter()
+        .filter_map(|p| p.distpoint()?.fullname())
+        .flat_map(|names| names.iter())
+        .filter_map(|name| name.uri());
+    discovery.obtain(Resource::Crl, urls, |bytes| {
+        let crl = if bytes.starts_with(&[0x30]) {
+            decode_crl(bytes)?
+        } else {
+            X509Crl::from_pem(bytes)?
+        };
+        check_crl(cert, issuer, &crl)
+    })
+}
+
+pub(super) fn check(chain: &[X509], paths: &[PathBuf], discovery: &mut Discovery) -> Result<()> {
     let mut local = Vec::new();
     for path in paths {
         let bytes = read_public_file(path, 16 * 1024 * 1024)?;
@@ -90,7 +110,14 @@ pub(super) fn check(chain: &[X509], paths: &[PathBuf]) -> Result<()> {
                 }
             }
         }
-        ensure!(good, "no current revocation evidence at depth {depth}");
+        if !good {
+            let status = remote_crl(cert, issuer, discovery)
+                .with_context(|| format!("no current revocation evidence at depth {depth}"))?;
+            ensure!(
+                matches!(status, Status::Good),
+                "certificate revoked at depth {depth}"
+            );
+        }
     }
     Ok(())
 }

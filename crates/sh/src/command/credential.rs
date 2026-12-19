@@ -214,6 +214,9 @@ pub struct Challenge {
     /// manufacturer CA directory (default: TPM2SH_CA)
     #[argh(option, arg_name = "directory")]
     ca: Option<PathBuf>,
+    /// use only local and cached certificates and revocation data
+    #[argh(switch)]
+    offline: bool,
     /// new private file for the server's 32-byte random secret
     #[argh(option)]
     secret: PathBuf,
@@ -243,7 +246,7 @@ impl Task for Challenge {
             .filter(|dir| !dir.as_os_str().is_empty())
             .context("specify the CA directory with --ca or TPM2SH_CA")?;
         let ak = AttestationKey::read(&self.ak)?;
-        let ek = EndorsementKey::verify(&self.ek, &ca)?;
+        let ek = EndorsementKey::verify(&self.ek, &ca, self.offline)?;
         let mut plaintext = Zeroizing::new([0; 34]);
         plaintext[..2].copy_from_slice(&32u16.to_be_bytes());
         rand_bytes(&mut plaintext[2..])?;

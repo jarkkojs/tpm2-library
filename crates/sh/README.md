@@ -59,15 +59,16 @@ Linux defaults to `/dev/tpmrm0`. Windows uses TBS and has no `-d` option.
 | `quote` | `verify` | Enrolled AK, fresh nonce, PCR selection and baseline |
 
 Set `TPM2SH_CA` to the manufacturer's CA directory on the verifier. Install
-trusted roots in `roots/`. Put intermediate certificates in
+trusted roots in `roots/`. For offline use, put intermediate certificates in
 `issuers/` and certificate revocation lists in `crls/`.
 
 ```sh
 tpm2sh challenge ak.pub ek.pem --secret expected.bin -O challenge.bin
 ```
 
-`challenge` requires a current revocation list for the EK and each
-intermediate. Enroll the AK
+`challenge` retrieves missing issuers and revocation data over HTTP or HTTPS.
+`--offline` permits only local files and cached data. Both modes require
+current revocation evidence for the EK and each intermediate. Enroll the AK
 only if the response matches the 32 bytes in `expected.bin`.
 
 `quote` checks the signed digest against the current PCRs. `--pcr-values`
