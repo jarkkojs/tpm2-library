@@ -51,7 +51,7 @@ pub struct Create {
     enrollment: Option<PathBuf>,
 
     /// description to store in the TPMKey file
-    #[argh(option, short = 'd')]
+    #[argh(option)]
     pub description: Option<String>,
 
     /// PEM output file (default: standard output)

@@ -47,7 +47,7 @@ pub struct Import {
     pub loadable: bool,
 
     /// description to store in the TPMKey file
-    #[argh(option, short = 'd')]
+    #[argh(option)]
     pub description: Option<String>,
 
     /// PEM input file (default: standard input)

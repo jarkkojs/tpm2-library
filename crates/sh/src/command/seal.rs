@@ -50,7 +50,7 @@ pub struct Seal {
     pub input: Option<PathBuf>,
 
     /// description to store in the TPMKey file
-    #[argh(option, short = 'd')]
+    #[argh(option)]
     pub description: Option<String>,
 
     /// PEM output file (default: standard output)
