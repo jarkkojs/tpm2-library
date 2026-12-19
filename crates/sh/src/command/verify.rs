@@ -9,8 +9,8 @@ use crate::{
         credential::{AttestationKey, Enrollment},
         quote::Nonce,
     },
-    io::{read_binary, read_public_file},
-    pcr::PcrSelection,
+    io::read_binary,
+    pcr::PcrValues,
     task::TaskContext,
 };
 use anyhow::Result;
@@ -27,12 +27,9 @@ pub struct Verify {
     /// expected nonce in hexadecimal (16 to 64 bytes)
     #[argh(option)]
     nonce: Nonce,
-    /// expected PCR selection, e.g. sha256:0,2,7
+    /// trusted PCR values from quote --pcr-values
     #[argh(option)]
-    pcrs: PcrSelection,
-    /// trusted reference file of concatenated PCR values
-    #[argh(option)]
-    expected: PathBuf,
+    baseline: PathBuf,
     /// binary TCG EFI event log for PCRs 0 through 15
     #[argh(option)]
     event_log: Option<PathBuf>,
@@ -48,11 +45,11 @@ impl Task for Verify {
 
     fn run(&self, _: &mut TaskContext, _: &mut dyn Write, _: bool) -> Result<()> {
         let key = Enrollment::read(&self.enrollment)?.attestation_key()?;
-        let values = read_public_file(&self.expected, self.pcrs.value_size()?)?;
+        let baseline = PcrValues::read(&self.baseline)?;
         let quote = read_binary(self.input.as_deref(), AttestationKey::QUOTE_LIMIT)?;
-        key.verify_quote(&quote, &self.nonce, &self.pcrs, &values)?;
+        key.verify_quote(&quote, &self.nonce, &baseline)?;
         if let Some(path) = &self.event_log {
-            event_log::Replay::verify(path, &self.pcrs, &values)?;
+            event_log::Replay::verify(path, &baseline)?;
         }
         Ok(())
     }

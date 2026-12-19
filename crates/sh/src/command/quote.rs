@@ -6,7 +6,7 @@ use crate::{
     command::{credential::AttestationKey, sign::Scheme},
     handle::ObjectHandle,
     io::{write_binary, write_object},
-    pcr::PcrSelection,
+    pcr::{PcrSelection, PcrValues},
     task::TaskContext,
 };
 use anyhow::{Result, bail, ensure};
@@ -51,8 +51,7 @@ impl AttestationKey {
         &self,
         quote: &[u8],
         nonce: &Nonce,
-        pcrs: &PcrSelection,
-        values: &[u8],
+        baseline: &PcrValues,
     ) -> Result<()> {
         let (message, rest) = Tpm2b::<{ TpmsAttest::SIZE }>::cast_prefix(quote)?;
         let message = message.data();
@@ -76,13 +75,8 @@ impl AttestationKey {
             bail!("expected a TPM quote");
         };
         ensure!(attest.extra_data == nonce.0, "quote nonce mismatch");
-        ensure!(quote.pcr_select == pcrs.0, "quote PCR selection mismatch");
         ensure!(
-            values.len() == pcrs.value_size()?,
-            "invalid PCR data length"
-        );
-        ensure!(
-            quote.pcr_digest == self.scheme.hash().digest_tpm2b(&[values])?,
+            quote.pcr_digest == baseline.digest(self.scheme.hash(), &quote.pcr_select)?,
             "quote PCR digest mismatch"
         );
         Ok(())
@@ -102,10 +96,10 @@ pub struct Quote {
     /// PCR selection, e.g. sha256:0,2,7
     #[argh(option)]
     pcrs: PcrSelection,
-    /// new file for raw PCR values in bank and index order
+    /// file for the quoted PCR values
     #[argh(option)]
     pcr_values: Option<PathBuf>,
-    /// new binary quote file (default: standard output)
+    /// quote file (default: standard output)
     #[argh(option, short = 'O')]
     output: Option<PathBuf>,
 }
@@ -139,9 +133,9 @@ impl Task for Quote {
         let mut quote = write_object(&response.quoted)?;
         quote.extend(write_object(&response.signature)?);
         let values = self.pcrs.values(device)?;
-        key.verify_quote(&quote, &self.nonce, &self.pcrs, &values)?;
+        key.verify_quote(&quote, &self.nonce, &values)?;
         if let Some(path) = &self.pcr_values {
-            write_binary(writer, Some(path), &values)?;
+            write_binary(writer, Some(path), values.encode().as_bytes())?;
         }
         write_binary(writer, self.output.as_deref(), &quote)
     }

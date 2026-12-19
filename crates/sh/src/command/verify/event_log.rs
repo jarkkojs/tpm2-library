@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
-use crate::{io::read_public_file, pcr::PcrSelection};
+use crate::{io::read_public_file, pcr::PcrValues};
 use anyhow::{Context, Result, ensure};
 use std::{io::Read, path::Path};
 use tpm2_crypto::TpmHash;
@@ -143,27 +143,25 @@ pub(super) struct Replay<'a> {
 }
 
 impl<'a> Replay<'a> {
-    pub fn verify(path: &Path, pcrs: &PcrSelection, mut expected: &'a [u8]) -> Result<()> {
+    pub fn verify(path: &Path, baseline: &'a PcrValues) -> Result<()> {
         let bytes = read_public_file(path, 16 * 1024 * 1024)?;
         let mut log = Log(&bytes);
         let hashes = log.header()?;
         let mut registers = Vec::new();
-        for bank in pcrs.0.iter() {
-            let hash = TpmHash::try_from(bank.hash)?;
-            ensure!(hashes.contains(&hash), "event log lacks the {hash} bank");
-            for index in bank.pcr_select.indices() {
-                ensure!(index < 16, "EFI replay supports only PCRs 0 through 15");
-                registers.push(Register {
-                    index,
-                    hash,
-                    value: [0; MAX_DIGEST_SIZE],
-                    expected: expected
-                        .split_off(..hash.size())
-                        .context("missing reference PCR")?,
-                });
-            }
+        for pcr in baseline.iter() {
+            ensure!(
+                hashes.contains(&pcr.hash),
+                "event log lacks the {} bank",
+                pcr.hash
+            );
+            ensure!(pcr.index < 16, "EFI replay supports only PCRs 0 through 15");
+            registers.push(Register {
+                index: pcr.index,
+                hash: pcr.hash,
+                value: [0; MAX_DIGEST_SIZE],
+                expected: pcr.digest.as_ref(),
+            });
         }
-        ensure!(expected.is_empty(), "trailing reference PCR data");
         let mut replay = Self {
             registers,
             zero: PcrZero::Reset,

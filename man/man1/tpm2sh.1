@@ -220,6 +220,7 @@ in a new private file with
 .TP
 .B quote \fIattestation\-key\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
 .RB [ \-\-pcr\-values " \fIfile\fR]"
+.RB [ \-O " \fIfile\fR]"
 .br
 Sign a verifier nonce and a PCR digest with a restricted attestation key.
 The nonce must contain 16 to 64 bytes encoded in hexadecimal.
@@ -231,8 +232,12 @@ Write the quote to standard output or
 .BR \-O :
 the TPM2B_ATTEST and TPMT_SIGNATURE response parameters of TPM2_Quote.
 .B \-\-pcr\-values
-writes raw PCR values in bank order, then ascending index order, without
-headers or separators.
+writes the quoted PCRs to a new text file in selection order.
+Each line holds one PCR as
+.IR bank : index ,
+a space and the digest in hexadecimal, for example
+.B sha256:7
+followed by 64 hexadecimal digits.
 .IP
 .B quote
 checks the signature and PCR digest before writing output, even when
@@ -240,28 +245,32 @@ checks the signature and PCR digest before writing output, even when
 is omitted.
 A change in the PCR update counter between reads aborts the command.
 .TP
-.B verify \fIenrollment\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
-.B \-\-expected \fIbaseline
+.B verify \fIenrollment\fR \fB\-\-nonce \fIhex\fR \fB\-\-baseline \fIfile
 .RB [ \-\-event\-log " \fIfile\fR]"
+.RB [ \-I " \fIfile\fR]"
 .br
 Read a quote from standard input or
 .BR \-I .
 Verify the signature with the AK in
 .IR enrollment ,
 then check the quote
-type, nonce, PCR selection and digest without opening a TPM.
-Supply trusted reference values in the same format as
-.BR \-\-pcr\-values .
+type, nonce and PCR digest without opening a TPM.
+.I file
+contains trusted reference values in the
+.B \-\-pcr\-values
+format, in any order.
+The quote must select exactly the PCRs in
+.IR file .
 Do not use the client's current readings as the baseline.
 Success produces no output.
 .IP
 .B \-\-event\-log
-replays a binary PC Client Spec ID Event03 log against the selected PCRs
+replays a binary PC Client Spec ID Event03 log against the baseline PCRs
 (0 through 15, SHA-256, SHA-384 or SHA-512).
 The log must include every extension of those PCRs up to the quote.
 Limits: 16 MiB, 65,536 events and eight declared algorithms.
 .IP
-Replay checks the digest sequence of each selected PCR independently.
+Replay checks the digest sequence of each baseline PCR independently.
 It also hashes the logged data for separators, actions, S-CRTM versions,
 EFI actions, EFI driver configuration variables and EFI GPT events.
 Other event data and event types are not authenticated by the quote.
@@ -921,11 +930,12 @@ tpm2sh quote "$ak" \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \-O quote.bin
 .EE
 .P
 Return boot.log and quote.bin to the verifier.
-Use enrollment.pem and a 96-byte baseline from a trusted boot:
+Use enrollment.pem and baseline.txt, written by
+.B quote \-\-pcr\-values
+on a trusted boot of the same configuration:
 .P
 .EX
-tpm2sh verify enrollment.pem \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
-    \-\-expected baseline.bin \e
+tpm2sh verify enrollment.pem \-\-nonce "$nonce" \-\-baseline baseline.txt \e
     \-\-event\-log boot.log \-I quote.bin
 .EE
 .P

@@ -73,7 +73,8 @@ current revocation evidence for the EK and each intermediate. Enroll the AK
 only if the response matches the 32 bytes in `expected.bin`.
 
 `quote` checks the signed digest against the current PCRs. `--pcr-values`
-exports those readings. `verify --expected` requires an independent baseline.
+exports those readings as text. `verify --baseline` takes that format and
+requires values from an independent trusted boot.
 
 `verify --event-log` replays EFI measurements for PCRs 0 through 15. Replay
 checks only digest sequences.

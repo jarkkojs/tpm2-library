@@ -4,10 +4,10 @@
 
 //! Abstractions and logic for handling Platform Configuration Registers (PCRs).
 
-use crate::error::device_err;
+use crate::{error::device_err, io::read_public_file};
 
-use anyhow::{Result, anyhow, ensure};
-use std::{collections::HashMap, str::FromStr};
+use anyhow::{Context, Result, anyhow, ensure};
+use std::{collections::HashMap, fmt::Write, path::Path, str::FromStr};
 use tpm2_crypto::TpmHash;
 use tpm2_policy_language::TpmPolicyContext;
 
@@ -19,6 +19,15 @@ use tpm2_protocol::{
 
 type Banks = HashMap<TpmAlgId, HashMap<u32, Tpm2bDigest>>;
 
+/// Returns the hash of a PCR bank supported for attestation.
+fn attestation_bank(alg: TpmAlgId) -> Result<TpmHash> {
+    ensure!(
+        matches!(alg, TpmAlgId::Sha256 | TpmAlgId::Sha384 | TpmAlgId::Sha512),
+        "expected a SHA-256, SHA-384 or SHA-512 PCR bank"
+    );
+    Ok(alg.try_into()?)
+}
+
 #[derive(Debug)]
 pub(crate) struct PcrSelection(pub TpmlPcrSelection);
 
@@ -28,13 +37,7 @@ impl FromStr for PcrSelection {
     fn from_str(value: &str) -> Result<Self> {
         let selection = TpmPolicyContext::offline(24).parse_pcr_selection(value)?;
         for (i, (bank, input)) in selection.iter().zip(value.split('+')).enumerate() {
-            ensure!(
-                matches!(
-                    bank.hash,
-                    TpmAlgId::Sha256 | TpmAlgId::Sha384 | TpmAlgId::Sha512
-                ),
-                "expected a SHA-256, SHA-384 or SHA-512 PCR bank"
-            );
+            attestation_bank(bank.hash)?;
             ensure!(
                 !selection.iter().take(i).any(|s| s.hash == bank.hash),
                 "duplicate PCR bank"
@@ -45,6 +48,112 @@ impl FromStr for PcrSelection {
             );
         }
         Ok(Self(selection))
+    }
+}
+
+/// The value of one PCR.
+pub(crate) struct PcrValue {
+    pub hash: TpmHash,
+    pub index: u32,
+    pub digest: Tpm2bDigest,
+}
+
+impl FromStr for PcrValue {
+    type Err = anyhow::Error;
+
+    fn from_str(line: &str) -> Result<Self> {
+        let (pcr, digest) = line.split_once(' ').context("expected bank:index digest")?;
+        let (bank, index) = pcr.split_once(':').context("expected bank:index digest")?;
+        let hash = bank
+            .parse::<TpmHash>()
+            .ok()
+            .and_then(|hash| attestation_bank(hash.into()).ok())
+            .with_context(|| format!("invalid PCR bank {bank}"))?;
+        let index = index
+            .parse::<u32>()
+            .ok()
+            .filter(|index| *index < 24)
+            .with_context(|| format!("invalid PCR index {index}"))?;
+        let mut bytes = [0; 64];
+        let bytes = &mut bytes[..hash.size()];
+        hex::decode_to_slice(digest, bytes)
+            .with_context(|| format!("expected a {}-byte hexadecimal digest", hash.size()))?;
+        Ok(Self {
+            hash,
+            index,
+            digest: Tpm2bDigest::try_from(&*bytes)?,
+        })
+    }
+}
+
+/// PCR values in a text file with one `bank:index digest` line per PCR.
+pub(crate) struct PcrValues(Vec<PcrValue>);
+
+impl PcrValues {
+    pub fn read(path: &Path) -> Result<Self> {
+        let text = String::from_utf8(read_public_file(path, 64 * 1024)?)
+            .context("expected PCR values in text")?;
+        let mut values: Vec<PcrValue> = Vec::new();
+        for (number, line) in text.lines().enumerate() {
+            let value = line
+                .parse::<PcrValue>()
+                .with_context(|| format!("{}: line {}", path.display(), number + 1))?;
+            ensure!(
+                !values
+                    .iter()
+                    .any(|other| other.hash == value.hash && other.index == value.index),
+                "duplicate PCR {}:{}",
+                value.hash,
+                value.index
+            );
+            values.push(value);
+        }
+        ensure!(!values.is_empty(), "{}: no PCR values", path.display());
+        Ok(Self(values))
+    }
+
+    pub fn encode(&self) -> String {
+        self.0.iter().fold(String::new(), |mut text, value| {
+            let _ = writeln!(
+                text,
+                "{}:{} {}",
+                value.hash,
+                value.index,
+                hex::encode(value.digest.as_ref())
+            );
+            text
+        })
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &PcrValue> {
+        self.0.iter()
+    }
+
+    /// Returns the digest of the values in the order of `selection`, which
+    /// must select exactly these PCRs.
+    pub fn digest(&self, hash: TpmHash, selection: &TpmlPcrSelection) -> Result<Tpm2bDigest> {
+        let mut used = vec![false; self.0.len()];
+        let mut selected = Vec::with_capacity(self.0.len());
+        for bank in selection.iter() {
+            let bank_hash = attestation_bank(bank.hash)?;
+            for index in bank.pcr_select.indices() {
+                let position = self
+                    .0
+                    .iter()
+                    .position(|value| value.hash == bank_hash && value.index == index)
+                    .with_context(|| format!("PCR {bank_hash}:{index} is not in the baseline"))?;
+                ensure!(
+                    !std::mem::replace(&mut used[position], true),
+                    "duplicate PCR {bank_hash}:{index} in the selection"
+                );
+                selected.push(self.0[position].digest.as_ref());
+            }
+        }
+        ensure!(
+            used.iter().all(|&used| used),
+            "the quote omits baseline PCRs"
+        );
+        Ok(hash.digest_tpm2b(&selected)?)
     }
 }
 
@@ -65,26 +174,30 @@ pub fn read_all_pcrs(device: &mut TpmDevice) -> Result<Banks> {
 }
 
 impl PcrSelection {
-    pub fn value_size(&self) -> Result<usize> {
-        self.0.iter().try_fold(0, |total, bank| {
-            Ok(total + bank.pcr_select.indices().count() * TpmHash::try_from(bank.hash)?.size())
-        })
-    }
-
-    pub fn values(&self, device: &mut TpmDevice) -> Result<Vec<u8>> {
-        let banks = self.read(device)?;
-        let mut bytes = Vec::with_capacity(self.value_size()?);
+    pub fn values(&self, device: &mut TpmDevice) -> Result<PcrValues> {
+        let mut banks = self.read(device)?;
+        let mut values = Vec::new();
         for bank in self.0.iter() {
-            let size = TpmHash::try_from(bank.hash)?.size();
+            let hash = attestation_bank(bank.hash)?;
+            let digests = banks
+                .get_mut(&bank.hash)
+                .with_context(|| format!("{hash} bank missing"))?;
             for index in bank.pcr_select.indices() {
-                let value = banks[&bank.hash]
-                    .get(&index)
-                    .ok_or_else(|| anyhow!("PCR {index} missing"))?;
-                ensure!(value.as_ref().len() == size, "invalid PCR {index} length");
-                bytes.extend_from_slice(value);
+                let digest = digests
+                    .remove(&index)
+                    .with_context(|| format!("PCR {index} missing"))?;
+                ensure!(
+                    digest.as_ref().len() == hash.size(),
+                    "invalid PCR {index} length"
+                );
+                values.push(PcrValue {
+                    hash,
+                    index,
+                    digest,
+                });
             }
         }
-        Ok(bytes)
+        Ok(PcrValues(values))
     }
 
     fn read(&self, device: &mut TpmDevice) -> Result<Banks> {
