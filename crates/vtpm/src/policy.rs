@@ -372,8 +372,11 @@ pub(crate) fn vtpm_unmarshal_policy_list(
 /// The command structure for `TPM2_PolicyAuthorize`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VtpmPolicyAuthorizeCommand {
+    /// The public area of the key that signed the approved policy.
     pub key_sign: Tpm2bPublic,
+    /// The `policyRef` included in the signed digest.
     pub policy_ref: Tpm2bDigest,
+    /// The signature over the approved policy and `policy_ref`.
     pub policy_signature: TpmtSignature,
 }
 
@@ -415,8 +418,11 @@ impl TpmUnmarshal for VtpmPolicyAuthorizeCommand {
 /// The command structure for `TPM2_PolicySecret`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VtpmPolicySecretCommand {
+    /// The handle of the authorizing entity when the policy was recorded.
     pub object_handle_hint: TpmHandle,
+    /// The Name of the authorizing entity.
     pub object_name: Tpm2bName,
+    /// The `policyRef` that qualifies the authorization.
     pub policy_ref: Tpm2bDigest,
 }
 

@@ -4,17 +4,65 @@
 
 //! Keep TPM 2.0 object contexts across invocations of a program.
 //!
-//! [`VtpmCache`] maps Names and virtual handles to [`VtpmKey`] records. The
-//! caller saves and reloads contexts on the TPM. Use [`VtpmCache::flush`]
-//! before publishing a handle so that write failures reach the caller.
+//! [`VtpmCache`] stores one [`VtpmKey`] record per file in a directory and maps
+//! virtual handles and object Names to the saved contexts. The caller saves
+//! and reloads the contexts on the TPM that created them.
 //!
-//! [`VtpmCache::new`] opens a cache without reconciling persistent objects.
-//! [`VtpmCache::from_snapshot`] removes missing or replaced objects and their
-//! descendants. Pass it only a complete snapshot of the TPM's persistent
-//! handles and Names. This cache does not emulate a TPM.
+//! ```no_run
+//! use std::collections::HashMap;
+//! use std::path::Path;
+//! use tpm2_vtpm::VtpmCache;
+//!
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let dir = std::env::args_os().nth(1).ok_or("missing directory")?;
+//!     let cache = VtpmCache::new(Path::new(&dir), HashMap::new())?;
+//!     for (handle, _) in cache.key_iter() {
+//!         println!("{handle:08x}");
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! [`VtpmCache::new`] creates the directory if needed. Its second argument maps
+//! Names to persistent handles. An empty map skips the comparison with live
+//! objects.
+//!
+//! # Save and reload a transient object
+//!
+//! 1. Run `TPM2_ContextSave` on the loaded object and pass the context, the
+//!    public areas of the object and its parent and the replay policy to
+//!    [`VtpmCache::save_transient`].
+//! 2. Call [`VtpmCache::flush`] before handing the returned virtual handle to
+//!    another process. Dropping the cache only logs write failures. A failed
+//!    flush keeps the previous record and can be retried.
+//! 3. Reopen the directory and call [`VtpmCache::find_by_handle`] or
+//!    [`VtpmCache::find_by_name`]. [`VtpmCache::fetch_ancestors`] lists the
+//!    handles from the root to the requested object.
+//! 4. Pass the saved context to `TPM2_ContextLoad` on the same TPM and use the
+//!    handle it returns in later commands.
+//!
+//! A context may fail to load after a TPM reset, so keep the key file and
+//! what is needed to recreate its parent.
+//!
+//! # Reconcile persistent objects
+//!
+//! [`VtpmCache::from_snapshot`] takes a map from every persistent handle on the
+//! TPM to its Name and removes records of missing or replaced objects together
+//! with their descendants. A partial snapshot removes valid records, so open
+//! the cache with [`VtpmCache::new`] when discovery fails.
+//! [`VtpmCache::remove`] deletes a record and its descendants from the cache
+//! and returns their handles, leaving the objects on the TPM.
+//!
+//! # Files and limits
+//!
+//! Each file is named after the eight-digit handle, for example
+//! `80000000.bin`. A record holds at most 16 KiB, including the context, the
+//! public areas and the replay policy, and up to 24 replay commands, where each
+//! copy of `TPM2_PolicyOR` counts.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
+#![deny(missing_docs)]
 
 mod policy;
 
@@ -47,6 +95,7 @@ const TRANSIENT_COUNT: u32 = 0x0100_0000;
 /// list, so a corrupt or hostile cache file cannot exhaust memory on load.
 const MAX_RECORD_SIZE: usize = 16 * 1024;
 
+/// A cached object: its saved context, public areas and replay policy.
 #[derive(Debug, Clone)]
 pub struct VtpmKey {
     handle: TpmHandle,
@@ -268,6 +317,7 @@ pub enum VtpmError {
     Unmarshal(#[source] TpmError),
 }
 
+/// A directory of [`VtpmKey`] records indexed by virtual handle and Name.
 #[derive(Debug)]
 pub struct VtpmCache<'a> {
     /// Map from virtual handles to cached keys.

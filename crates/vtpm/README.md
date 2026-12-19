@@ -1,72 +1,10 @@
 # tpm2-vtpm
 
-`VtpmCache` maps virtual handles and object Names to saved contexts across
-processes. Restore each context on the TPM that saved it. The cache does not
-emulate a TPM.
+`tpm2-vtpm` keeps saved TPM 2.0 object contexts in a directory and maps
+virtual handles and object Names to them across processes.
 
-## List cached objects
-
-`key_iter` lists cached handles without querying a TPM.
-
-```rust
-use std::collections::HashMap;
-use std::path::Path;
-use tpm2_vtpm::VtpmCache;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = std::env::args_os().nth(1).ok_or("missing directory")?;
-    let cache = VtpmCache::new(Path::new(&dir), HashMap::new())?;
-    for (handle, _) in cache.key_iter() {
-        println!("{handle:08x}");
-    }
-    Ok(())
-}
-```
-
-`new` creates the directory if needed. Its second argument maps Names to
-persistent handles. An empty map skips comparison with live objects.
-
-## Save and reload a transient object
-
-1. Run `TPM2_ContextSave` on the loaded object. Pass the context, public
-   area, parent public area, and replay policy to `save_transient`.
-2. Call `flush` before handing the returned virtual handle to another
-   process. Dropping the cache only logs write failures.
-3. Reopen the directory and call `find_by_handle` or `find_by_name`.
-   `fetch_ancestors` lists handles from the root to the requested object.
-4. Pass the saved context to `TPM2_ContextLoad` on the same TPM. Use the
-   handle returned by the TPM in later commands.
-
-After a TPM reset the context may no longer load. Keep the [TPMKey file]
-and the information needed to reconstruct its parent.
-
-## Reconcile persistent objects
-
-After a complete scan of persistent objects, pass `from_snapshot` a map from
-handles to Names. It removes missing or replaced objects and their descendants.
-A partial scan can therefore remove valid records. If discovery fails, do
-not substitute an empty snapshot. Use `new` for offline access.
-
-`remove` deletes a record and its descendants and returns their handles.
-It does not evict an object from the TPM.
-
-## Files and limits
-
-Each file uses the eight-digit handle as its name, for example `80000000.bin`.
-A record must fit in 16 KiB, including the context, public areas, and replay
-policy. It can hold up to 24 replay commands. Each copy of `PolicyOR` counts.
-
-A failed `flush` preserves the previous record and can be retried while the
-cache is open.
-
-## See also
-
-[API reference](https://docs.rs/tpm2-vtpm), [tpm2-service], [tpm2sh]
+[API documentation](https://docs.rs/tpm2-vtpm)
 
 ## License
 
 [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-Apache-2.0)
-
-[TPMKey file]: ../tpmkey/README.md
-[tpm2-service]: ../service/README.md
-[tpm2sh]: ../sh/README.md#serve-a-tpm-to-qemu
