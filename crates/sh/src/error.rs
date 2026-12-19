@@ -19,9 +19,8 @@ pub fn device_err(err: TpmDeviceError) -> anyhow::Error {
         other => return anyhow::Error::new(other).context("device"),
     };
     match rc.base() {
-        TpmRcBase::Handle | TpmRcBase::ReferenceH0 | TpmRcBase::Type => {
-            anyhow!("invalid parent handle")
-        }
+        TpmRcBase::Handle | TpmRcBase::ReferenceH0 => anyhow!("invalid handle"),
+        TpmRcBase::Type => anyhow!("object type not valid for this command"),
         TpmRcBase::AuthFail => anyhow!("access denied"),
         TpmRcBase::AuthMissing => anyhow!("authentication missing"),
         TpmRcBase::Lockout => anyhow!("dictionary attack lockout is active"),
