@@ -71,10 +71,15 @@ macro_rules! tpm_struct {
             $(,)?
         }
     ) => {
+        #[doc = concat!("The command body of [`", stringify!($cc), "`].")]
         $(#[$meta])*
         pub struct $name {
+            /// The command handle area in specification order.
             pub handles: [$crate::basic::TpmHandle; $count],
-            $(pub $param_field: $param_type,)*
+            $(
+                #[doc = concat!("The `", stringify!($param_field), "` command parameter.")]
+                pub $param_field: $param_type,
+            )*
         }
 
         impl $crate::frame::TpmHeader for $name {
@@ -180,10 +185,15 @@ macro_rules! tpm_struct {
             $(,)?
         }
     ) => {
+        #[doc = concat!("The response body of [`", stringify!($cc), "`].")]
         $(#[$meta])*
         pub struct $name {
+            /// The response handle area in specification order.
             pub handles: [$crate::basic::TpmHandle; $count],
-            $(pub $param_field: $param_type,)*
+            $(
+                #[doc = concat!("The `", stringify!($param_field), "` response parameter.")]
+                pub $param_field: $param_type,
+            )*
         }
 
         impl $crate::frame::TpmHeader for $name {
@@ -258,15 +268,16 @@ macro_rules! tpm_struct {
         $(#[$meta:meta])*
         wire: $wire:ident,
         $vis:vis struct $name:ident {
-            $(pub $field_name:ident: $field_type:ty),*
+            $($(#[$field_meta:meta])* pub $field_name:ident: $field_type:ty),*
             $(,)?
         }
     ) => {
         $(#[$meta])*
         $vis struct $name {
-            $(pub $field_name: $field_type,)*
+            $($(#[$field_meta])* pub $field_name: $field_type,)*
         }
 
+        #[doc = concat!("A validated wire encoding of [`", stringify!($name), "`].")]
         #[repr(transparent)]
         $vis struct $wire([u8]);
 
@@ -432,7 +443,8 @@ macro_rules! tpm_struct {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! tpm2b {
-    ($name:ident, $capacity:expr) => {
+    ($(#[$meta:meta])* $name:ident, $capacity:expr) => {
+        $(#[$meta])*
         pub type $name = $crate::basic::TpmBuffer<$capacity>;
     };
 }
@@ -446,9 +458,11 @@ macro_rules! tpm2b_struct {
         $wrapper_ty:ident, $inner_ty:ty) => {
         $(#[$meta])*
         pub struct $wrapper_ty {
+            /// The structure behind the size prefix.
             pub inner: $inner_ty,
         }
 
+        #[doc = concat!("A validated wire encoding of [`", stringify!($wrapper_ty), "`].")]
         #[repr(transparent)]
         pub struct $wire_ty([u8]);
 
@@ -682,7 +696,8 @@ macro_rules! tpm2b_struct {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! tpml {
-    ($name:ident, $inner_ty:ty, $capacity:expr) => {
+    ($(#[$meta:meta])* $name:ident, $inner_ty:ty, $capacity:expr) => {
+        $(#[$meta])*
         pub type $name = $crate::basic::TpmList<$inner_ty, $capacity>;
     };
 }

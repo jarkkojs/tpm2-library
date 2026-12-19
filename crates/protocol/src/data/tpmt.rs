@@ -22,7 +22,9 @@ macro_rules! tpm_struct_tagged {
     ) => {
         $(#[$outer])*
         $vis struct $name {
+            #[doc = concat!("Selects the variant of `", stringify!($value_field), "`.")]
             pub $tag_field: $tag_ty,
+            #[doc = concat!("The variant selected by `", stringify!($tag_field), "`.")]
             pub $value_field: $value_ty,
         }
 
@@ -90,13 +92,22 @@ macro_rules! tpm_struct_tagged {
     };
 }
 
+/// The public area of an object (`TPMT_PUBLIC`).
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
 pub struct TpmtPublic {
+    /// The object type, which selects the variants of `parameters` and
+    /// `unique`.
     pub object_type: TpmAlgId,
+    /// The Name algorithm.
     pub name_alg: TpmAlgId,
+    /// The object attributes.
     pub object_attributes: TpmaObject,
+    /// The authorization policy digest.
     pub auth_policy: Tpm2bDigest,
+    /// The algorithm-specific public parameters.
     pub parameters: TpmuPublicParms,
+    /// The public key, or the digest that makes a symmetric or keyed-hash
+    /// object unique.
     pub unique: TpmuPublicId,
 }
 
@@ -157,11 +168,19 @@ impl TpmUnmarshal for TpmtPublic {
 
 /// Borrowed view of a [`TpmtPublic`] wire structure.
 pub struct TpmtPublicView<'a> {
+    /// The object type, which selects the variants of `parameters` and
+    /// `unique`.
     pub object_type: TpmAlgId,
+    /// The Name algorithm.
     pub name_alg: TpmAlgId,
+    /// The object attributes.
     pub object_attributes: TpmaObject,
+    /// The authorization policy digest.
     pub auth_policy: <Tpm2bDigest as crate::TpmField<'a>>::View,
+    /// The algorithm-specific public parameters.
     pub parameters: <TpmuPublicParms as crate::TpmTaggedField<'a, TpmAlgId>>::View,
+    /// The public key, or the digest that makes a symmetric or keyed-hash
+    /// object unique.
     pub unique: <TpmuPublicId as crate::TpmTaggedField<'a, TpmAlgId>>::View,
 }
 
@@ -199,6 +218,7 @@ impl<'a> crate::TpmField<'a> for TpmtPublic {
 }
 
 tpm_struct_tagged! {
+    /// Public parameters selected by object type (`TPMT_PUBLIC_PARMS`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtPublicParms {
         pub object_type: TpmAlgId,
@@ -207,6 +227,7 @@ tpm_struct_tagged! {
 }
 
 tpm_struct_tagged! {
+    /// A key derivation function (`TPMT_KDF_SCHEME`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtKdfScheme {
         pub scheme: TpmAlgId,
@@ -224,6 +245,7 @@ impl Default for TpmtKdfScheme {
 }
 
 tpm_struct_tagged! {
+    /// An RSA encryption scheme (`TPMT_RSA_DECRYPT`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtRsaDecrypt {
         pub scheme: TpmAlgId,
@@ -240,11 +262,17 @@ impl Default for TpmtRsaDecrypt {
     }
 }
 
+/// The sensitive area of an object (`TPMT_SENSITIVE`).
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
 pub struct TpmtSensitive {
+    /// The object type, which selects the variant of `sensitive`.
     pub sensitive_type: TpmAlgId,
+    /// The authorization value.
     pub auth_value: Tpm2bAuth,
+    /// The seed of a storage key, or the obfuscation value of a key without
+    /// children.
     pub seed_value: Tpm2bDigest,
+    /// The private key, symmetric key or sealed data.
     pub sensitive: TpmuSensitiveComposite,
 }
 
@@ -294,10 +322,18 @@ impl TpmUnmarshal for TpmtSensitive {
     }
 }
 
+/// A symmetric algorithm, key size and mode (`TPMT_SYM_DEF`).
+///
+/// `key_bits` and `mode` are absent on the wire when `algorithm` is
+/// `TPM_ALG_NULL`.
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub struct TpmtSymDef {
+    /// The symmetric algorithm, which selects the variants of `key_bits` and
+    /// `mode`.
     pub algorithm: TpmAlgId,
+    /// The key size in bits.
     pub key_bits: TpmuSymKeyBits,
+    /// The block cipher mode.
     pub mode: TpmuSymMode,
 }
 
@@ -360,11 +396,17 @@ impl TpmUnmarshal for TpmtSymDef {
     }
 }
 
+/// Borrowed view of a [`TpmtSymDef`] wire structure.
 pub enum TpmtSymDefView<'a> {
+    /// `TPM_ALG_NULL`, without key size or mode.
     Null,
+    /// A symmetric algorithm with its key size and mode.
     Value {
+        /// The symmetric algorithm.
         algorithm: TpmAlgId,
+        /// The key size in bits.
         key_bits: <TpmuSymKeyBits as crate::TpmTaggedField<'a, TpmAlgId>>::View,
+        /// The block cipher mode.
         mode: <TpmuSymMode as crate::TpmTaggedField<'a, TpmAlgId>>::View,
     },
 }
@@ -399,9 +441,11 @@ impl<'a> crate::TpmField<'a> for TpmtSymDef {
     }
 }
 
+/// A symmetric algorithm for a storage key (`TPMT_SYM_DEF_OBJECT`).
 pub type TpmtSymDefObject = TpmtSymDef;
 
 tpm_struct_tagged! {
+    /// The public area of an NV index of any handle type (`TPMT_NV_PUBLIC_2`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtNvPublic2 {
         pub handle_type: TpmHt,
@@ -410,46 +454,64 @@ tpm_struct_tagged! {
 }
 
 tpm_struct! {
+    /// A ticket proving that the TPM created an object (`TPMT_TK_CREATION`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmtTkCreationWire,
     pub struct TpmtTkCreation {
+        /// The ticket type.
         pub tag: TpmSt,
+        /// The hierarchy whose proof value keys the ticket HMAC.
         pub hierarchy: TpmRh,
+        /// The ticket HMAC.
         pub digest: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// A ticket proving that the TPM verified a signature (`TPMT_TK_VERIFIED`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmtTkVerifiedWire,
     pub struct TpmtTkVerified {
+        /// The ticket type.
         pub tag: TpmSt,
+        /// The hierarchy whose proof value keys the ticket HMAC.
         pub hierarchy: TpmRh,
+        /// The ticket HMAC.
         pub digest: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// A ticket proving a signed or secret authorization (`TPMT_TK_AUTH`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmtTkAuthWire,
     pub struct TpmtTkAuth {
+        /// The ticket type.
         pub tag: TpmSt,
+        /// The hierarchy whose proof value keys the ticket HMAC.
         pub hierarchy: TpmRh,
+        /// The ticket HMAC.
         pub digest: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// A ticket proving that the TPM hashed data without a
+    /// `TPM_GENERATED_VALUE` prefix (`TPMT_TK_HASHCHECK`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmtTkHashcheckWire,
     pub struct TpmtTkHashcheck {
+        /// The ticket type.
         pub tag: TpmSt,
+        /// The hierarchy whose proof value keys the ticket HMAC.
         pub hierarchy: TpmRh,
+        /// The ticket HMAC.
         pub digest: Tpm2bDigest,
     }
 }
 
 tpm_struct_tagged! {
+    /// A digest tagged with its hash algorithm (`TPMT_HA`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtHa {
         pub hash_alg: TpmAlgId,
@@ -467,6 +529,7 @@ impl Default for TpmtHa {
 }
 
 tpm_struct_tagged! {
+    /// A signature tagged with its scheme (`TPMT_SIGNATURE`).
     #[derive(Debug, PartialEq, Eq, Clone)]
     pub struct TpmtSignature {
         pub sig_alg: TpmAlgId,
@@ -475,6 +538,7 @@ tpm_struct_tagged! {
 }
 
 tpm_struct_tagged! {
+    /// A keyed-hash scheme (`TPMT_KEYEDHASH_SCHEME`).
     #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtKeyedhashScheme {
         pub scheme: TpmAlgId,
@@ -483,6 +547,7 @@ tpm_struct_tagged! {
 }
 
 tpm_struct_tagged! {
+    /// A signing scheme (`TPMT_SIG_SCHEME`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtSigScheme {
         pub scheme: TpmAlgId,
@@ -500,6 +565,7 @@ impl Default for TpmtSigScheme {
 }
 
 tpm_struct_tagged! {
+    /// An RSA signing or encryption scheme (`TPMT_RSA_SCHEME`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtRsaScheme {
         pub scheme: TpmAlgId,
@@ -517,6 +583,7 @@ impl Default for TpmtRsaScheme {
 }
 
 tpm_struct_tagged! {
+    /// An ECC signing or key exchange scheme (`TPMT_ECC_SCHEME`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     pub struct TpmtEccScheme {
         pub scheme: TpmAlgId,

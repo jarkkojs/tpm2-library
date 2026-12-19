@@ -127,6 +127,7 @@ macro_rules! tpm_bitflags {
 
         impl $name {
             $(
+                #[doc = concat!("The `", $string_name, "` bit.")]
                 $(#[$inner])*
                 pub const $field: Self = Self($value);
             )*
@@ -330,7 +331,10 @@ macro_rules! tpm_dispatch {
         #[allow(clippy::large_enum_variant)]
         #[derive(Debug, PartialEq, Eq, Clone)]
         pub enum TpmCommandValue {
-            $( $variant($crate::frame::data::$cmd), )*
+            $(
+                #[doc = concat!("A [`", stringify!($cmd), "`].")]
+                $variant($crate::frame::data::$cmd),
+            )*
         }
 
         impl $crate::TpmSized for TpmCommandValue {
@@ -396,7 +400,10 @@ macro_rules! tpm_dispatch {
 
         /// A borrowed TPM command frame selected by command code.
         pub enum TpmCommandView<'a> {
-            $( $variant(&'a $crate::frame::TpmCommand), )*
+            $(
+                #[doc = concat!("A frame validated as [`", stringify!($cmd), "`].")]
+                $variant(&'a $crate::frame::TpmCommand),
+            )*
         }
 
         impl<'a> TpmCommandView<'a> {
@@ -450,7 +457,10 @@ macro_rules! tpm_dispatch {
         #[allow(clippy::large_enum_variant)]
         #[derive(Debug, PartialEq, Eq, Clone)]
         pub enum TpmResponseValue {
-            $( $variant($crate::frame::data::$resp), )*
+            $(
+                #[doc = concat!("A [`", stringify!($resp), "`].")]
+                $variant($crate::frame::data::$resp),
+            )*
         }
 
         impl $crate::TpmSized for TpmResponseValue {
@@ -531,7 +541,10 @@ macro_rules! tpm_dispatch {
 
         /// A borrowed TPM response frame selected by command code.
         pub enum TpmResponseView<'a> {
-            $( $variant(&'a $crate::frame::TpmResponse), )*
+            $(
+                #[doc = concat!("A frame validated as [`", stringify!($resp), "`].")]
+                $variant(&'a $crate::frame::TpmResponse),
+            )*
         }
 
         /// The outcome of borrowed response dispatch.

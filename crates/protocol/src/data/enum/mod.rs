@@ -9,6 +9,7 @@ pub use self::rc::*;
 use crate::tpm_enum;
 
 tpm_enum! {
+    /// Algorithm identifiers (`TPM_ALG_ID`).
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Hash, Default)]
     pub enum TpmAlgId(TpmUint16) {
         (Error, 0x0000, "TPM_ALG_ERROR"),
@@ -74,9 +75,11 @@ tpm_enum! {
     }
 }
 
+/// A symmetric block cipher mode (`TPMI_ALG_CIPHER_MODE`).
 pub type TpmiAlgCipherMode = TpmAlgId;
 
 tpm_enum! {
+    /// Attestation command types for `TPM2_AC_GetCapability` (`TPM_AT`).
     #[derive(Debug, Default, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmAt(TpmUint32) {
         #[default]
@@ -88,6 +91,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Capability groups for `TPM2_GetCapability` (`TPM_CAP`).
     #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmCap(TpmUint32) {
         (Algs, 0x0000_0000, "TPM_CAP_ALGS"),
@@ -106,6 +110,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Command codes (`TPM_CC`).
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Hash)]
     pub enum TpmCc(TpmUint32) {
         (NvUndefineSpaceSpecial, 0x0000_011F, "TPM_CC_NV_UndefineSpaceSpecial"),
@@ -238,6 +243,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Clock rate adjustments for `TPM2_ClockRateAdjust` (`TPM_CLOCK_ADJUST`).
     #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Hash, Default)]
     pub enum TpmClockAdjust(TpmInt8) {
         (CoarseSlower, -3, "TPM_CLOCK_COARSE_SLOWER"),
@@ -252,6 +258,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Comparison operators for `TPM2_PolicyCounterTimer` and `TPM2_PolicyNV` (`TPM_EO`).
     #[derive(Debug, Default, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmEo(TpmUint16) {
         #[default]
@@ -271,6 +278,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// ECC curve identifiers (`TPM_ECC_CURVE`).
     #[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Hash)]
     pub enum TpmEccCurve(TpmUint16) {
         #[default]
@@ -292,6 +300,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Handle types, the most significant octet of a handle (`TPM_HT`).
     #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmHt(TpmUint8) {
         (Pcr, 0x00, "TPM_HT_PCR"),
@@ -308,7 +317,9 @@ tpm_enum! {
 }
 
 impl TpmHt {
+    /// `TPM_HT_LOADED_SESSION`, which shares its value with HMAC sessions.
     pub const LOADED_SESSION: TpmHt = TpmHt::HmacSession;
+    /// `TPM_HT_SAVED_SESSION`, which shares its value with policy sessions.
     pub const SAVED_SESSION: TpmHt = TpmHt::PolicySession;
 
     /// Returns the type encoded in the most significant octet of `handle`.
@@ -319,6 +330,7 @@ impl TpmHt {
 }
 
 tpm_enum! {
+    /// Fixed and variable TPM property tags (`TPM_PT`).
     #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmPt(TpmUint32) {
         (FamilyIndicator, 0x100, "TPM_PT_FAMILY_INDICATOR"),
@@ -392,6 +404,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Permanent handles (`TPM_RH`).
     #[derive(Debug, Default, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmRh(TpmUint32) {
         (Srk, 0x4000_0000, "TPM_RH_SRK"),
@@ -421,6 +434,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Session types for `TPM2_StartAuthSession` (`TPM_SE`).
     #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmSe(TpmUint8) {
         (Hmac, 0x00, "TPM_SE_HMAC"),
@@ -430,6 +444,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Structure tags (`TPM_ST`).
     #[derive(Debug, PartialEq, Eq, Copy, Clone, Default, Hash)]
     pub enum TpmSt(TpmUint16) {
         (RspCommand, 0x00C4, "TPM_ST_RSP_COMMAND"),
@@ -454,6 +469,7 @@ tpm_enum! {
 }
 
 tpm_enum! {
+    /// Startup and shutdown types (`TPM_SU`).
     #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
     pub enum TpmSu(TpmUint16) {
         (Clear, 0x0000, "TPM_SU_CLEAR"),

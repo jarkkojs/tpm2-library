@@ -152,57 +152,79 @@ impl TpmUnmarshal for TpmsPcrSelect {
 }
 
 tpm_struct! {
+    /// An attached component capability (`TPMS_AC_OUTPUT`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsAcOutputWire,
     pub struct TpmsAcOutput {
+        /// The capability.
         pub tag: TpmAt,
+        /// The capability value.
         pub data: TpmUint32,
     }
 }
 
 tpm_struct! {
+    /// The state of an authenticated countdown timer (`TPMS_ACT_DATA`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     wire: TpmsActDataWire,
     pub struct TpmsActData {
+        /// The timer handle.
         pub handle: TpmHandle,
+        /// The remaining time in seconds.
         pub timeout: TpmUint32,
+        /// The timer attributes.
         pub attributes: TpmaAct,
     }
 }
 
 tpm_struct! {
+    /// An algorithm and its properties (`TPMS_ALG_PROPERTY`).
     #[derive(Debug, PartialEq, Eq, Clone, Default, Copy)]
     wire: TpmsAlgPropertyWire,
     pub struct TpmsAlgProperty {
+        /// The algorithm.
         pub alg: TpmAlgId,
+        /// The properties of the algorithm.
         pub alg_properties: TpmaAlgorithm,
     }
 }
 
 tpm_struct! {
+    /// A command authorization area (`TPMS_AUTH_COMMAND`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsAuthCommandWire,
     pub struct TpmsAuthCommand {
+        /// The session handle or `TPM_RS_PW`.
         pub session_handle: TpmHandle,
+        /// The caller nonce.
         pub nonce: Tpm2bNonce,
+        /// The session attributes.
         pub session_attributes: TpmaSession,
+        /// The HMAC or the password.
         pub hmac: Tpm2bAuth,
     }
 }
 
 tpm_struct! {
+    /// A response authorization area (`TPMS_AUTH_RESPONSE`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsAuthResponseWire,
     pub struct TpmsAuthResponse {
+        /// The TPM nonce.
         pub nonce: Tpm2bNonce,
+        /// The session attributes.
         pub session_attributes: TpmaSession,
+        /// The response HMAC, empty for a password session.
         pub hmac: Tpm2bAuth,
     }
 }
 
+/// Data returned by `TPM2_GetCapability` (`TPMS_CAPABILITY_DATA`).
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct TpmsCapabilityData {
+    /// The capability group, which selects the variant of `data`.
     pub capability: TpmCap,
+    /// The capability values.
     pub data: TpmuCapabilities,
 }
 
@@ -229,91 +251,131 @@ impl TpmUnmarshal for TpmsCapabilityData {
 }
 
 tpm_struct! {
+    /// The clock state of the TPM (`TPMS_CLOCK_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsClockInfoWire,
     pub struct TpmsClockInfo {
+        /// Milliseconds the TPM has been powered since the clock was last set.
         pub clock: TpmUint64,
+        /// The number of TPM resets since the last `TPM2_Clear`.
         pub reset_count: TpmUint32,
+        /// The number of restarts and resumes since the last reset.
         pub restart_count: TpmUint32,
+        /// `YES` if `clock` has not been reported with a lower value.
         pub safe: TpmiYesNo,
     }
 }
 
 tpm_struct! {
+    /// A saved session or object context (`TPMS_CONTEXT`).
     #[derive(Debug, PartialEq, Eq, Clone)]
     wire: TpmsContextWire,
     pub struct TpmsContext {
+        /// The sequence number that prevents replay of the context.
         pub sequence: TpmUint64,
+        /// The saved context handle.
         pub saved_handle: TpmHandle,
+        /// The hierarchy of the context.
         pub hierarchy: TpmRh,
+        /// The integrity-protected and encrypted context.
         pub context_blob: Tpm2b,
     }
 }
 
 tpm_struct! {
+    /// The environment at object creation (`TPMS_CREATION_DATA`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsCreationDataWire,
     pub struct TpmsCreationData {
+        /// The PCRs included in `pcr_digest`.
         pub pcr_select: TpmlPcrSelection,
+        /// The digest of the selected PCRs.
         pub pcr_digest: Tpm2bDigest,
+        /// The locality of the creating command.
         pub locality: TpmaLocality,
+        /// The Name algorithm of the parent.
         pub parent_name_alg: TpmAlgId,
+        /// The Name of the parent.
         pub parent_name: Tpm2bName,
+        /// The Qualified Name of the parent.
         pub parent_qualified_name: Tpm2bName,
+        /// Data supplied by the caller.
         pub outside_info: Tpm2bData,
     }
 }
 
 tpm_struct! {
+    /// An ECC point (`TPMS_ECC_POINT`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsEccPointWire,
     pub struct TpmsEccPoint {
+        /// The X coordinate.
         pub x: Tpm2bEccParameter,
+        /// The Y coordinate.
         pub y: Tpm2bEccParameter,
     }
 }
 
 tpm_struct! {
+    /// An empty structure (`TPMS_EMPTY`).
     #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
     wire: TpmsEmptyWire,
     pub struct TpmsEmpty {}
 }
 
 tpm_struct! {
+    /// Public parameters of a keyed-hash object (`TPMS_KEYEDHASH_PARMS`).
     #[derive(Debug, PartialEq, Eq, Clone, Default, Copy)]
     wire: TpmsKeyedhashParmsWire,
     pub struct TpmsKeyedhashParms {
+        /// The HMAC or XOR scheme, or `TPM_ALG_NULL` for sealed data.
         pub scheme: TpmtKeyedhashScheme,
     }
 }
 
 tpm_struct! {
+    /// The public area of an NV index (`TPMS_NV_PUBLIC`).
     #[derive(Debug, PartialEq, Eq, Clone, Default, Copy)]
     wire: TpmsNvPublicWire,
     pub struct TpmsNvPublic {
+        /// The NV index handle.
         pub nv_index: TpmHandle,
+        /// The Name algorithm.
         pub name_alg: TpmAlgId,
+        /// The index attributes.
         pub attributes: TpmaNv,
+        /// The authorization policy digest.
         pub auth_policy: Tpm2bDigest,
+        /// The size of the data area in bytes.
         pub data_size: TpmUint16,
     }
 }
 
 tpm_struct! {
+    /// The public area of an NV index with extended attributes
+    /// (`TPMS_NV_PUBLIC_EXP_ATTR`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsNvPublicExpAttrWire,
     pub struct TpmsNvPublicExpAttr {
+        /// The NV index handle.
         pub nv_index: TpmiRhNvExpIndex,
+        /// The Name algorithm.
         pub name_alg: TpmAlgId,
+        /// The extended index attributes.
         pub attributes: TpmaNvExp,
+        /// The authorization policy digest.
         pub auth_policy: Tpm2bDigest,
+        /// The size of the data area in bytes.
         pub data_size: TpmUint16,
     }
 }
 
+/// The selected PCRs of one bank (`TPMS_PCR_SELECTION`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub struct TpmsPcrSelection {
+    /// The bank.
     pub hash: TpmAlgId,
+    /// The bitmap of selected PCRs.
     pub pcr_select: TpmsPcrSelect,
 }
 
@@ -352,168 +414,239 @@ impl TpmUnmarshal for TpmsPcrSelection {
 }
 
 tpm_struct! {
+    /// The sensitive values of an object to create (`TPMS_SENSITIVE_CREATE`).
     #[derive(Debug, Default, PartialEq, Eq, Clone)]
     wire: TpmsSensitiveCreateWire,
     pub struct TpmsSensitiveCreate {
+        /// The authorization value.
         pub user_auth: Tpm2bAuth,
+        /// The data to seal, or the key of a symmetric or keyed-hash object.
         pub data: Tpm2bSensitiveData,
     }
 }
 
 tpm_struct! {
+    /// Public parameters of a symmetric cipher object (`TPMS_SYMCIPHER_PARMS`).
     #[derive(Debug, PartialEq, Eq, Clone, Default, Copy)]
     wire: TpmsSymcipherParmsWire,
     pub struct TpmsSymcipherParms {
+        /// The cipher, key size and mode.
         pub sym: TpmtSymDefObject,
     }
 }
 
 tpm_struct! {
+    /// A TPM property and its value (`TPMS_TAGGED_PROPERTY`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     wire: TpmsTaggedPropertyWire,
     pub struct TpmsTaggedProperty {
+        /// The property.
         pub property: TpmPt,
+        /// The property value.
         pub value: TpmUint32,
     }
 }
 
 tpm_struct! {
+    /// The policy of a permanent handle (`TPMS_TAGGED_POLICY`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy)]
     wire: TpmsTaggedPolicyWire,
     pub struct TpmsTaggedPolicy {
+        /// The permanent handle.
         pub handle: TpmHandle,
+        /// The policy digest and its hash algorithm.
         pub policy_hash: TpmtHa,
     }
 }
 
 tpm_struct! {
+    /// The time and clock state of the TPM (`TPMS_TIME_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsTimeInfoWire,
     pub struct TpmsTimeInfo {
+        /// Milliseconds since the last `TPM_Init`.
         pub time: TpmUint64,
+        /// The clock state.
         pub clock_info: TpmsClockInfo,
     }
 }
 
 tpm_struct! {
+    /// An RSASSA or RSAPSS signature (`TPMS_SIGNATURE_RSA`).
     #[derive(Debug, PartialEq, Eq, Clone, Default, Copy)]
     wire: TpmsSignatureRsaWire,
     pub struct TpmsSignatureRsa {
+        /// The hash algorithm of the signed digest.
         pub hash: TpmAlgId,
+        /// The signature.
         pub sig: crate::data::Tpm2bPublicKeyRsa,
     }
 }
 
 tpm_struct! {
+    /// An ECC signature (`TPMS_SIGNATURE_ECC`).
     #[derive(Debug, PartialEq, Eq, Clone, Default, Copy)]
     wire: TpmsSignatureEccWire,
     pub struct TpmsSignatureEcc {
+        /// The hash algorithm of the signed digest.
         pub hash: TpmAlgId,
+        /// The `r` component.
         pub signature_r: Tpm2bEccParameter,
+        /// The `s` component.
         pub signature_s: Tpm2bEccParameter,
     }
 }
 
 tpm_struct! {
+    /// The attested data of `TPM2_GetTime` (`TPMS_TIME_ATTEST_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsTimeAttestInfoWire,
     pub struct TpmsTimeAttestInfo {
+        /// The time and clock state.
         pub time: TpmsTimeInfo,
+        /// The firmware version.
         pub firmware_version: TpmUint64,
     }
 }
 
 tpm_struct! {
+    /// The attested data of `TPM2_Certify` (`TPMS_CERTIFY_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsCertifyInfoWire,
     pub struct TpmsCertifyInfo {
+        /// The Name of the certified object.
         pub name: Tpm2bName,
+        /// The Qualified Name of the certified object.
         pub qualified_name: Tpm2bName,
     }
 }
 
 tpm_struct! {
+    /// The attested data of `TPM2_Quote` (`TPMS_QUOTE_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsQuoteInfoWire,
     pub struct TpmsQuoteInfo {
+        /// The quoted PCRs.
         pub pcr_select: TpmlPcrSelection,
+        /// The digest of the quoted PCR values.
         pub pcr_digest: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// The attested data of `TPM2_GetCommandAuditDigest`
+    /// (`TPMS_COMMAND_AUDIT_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsCommandAuditInfoWire,
     pub struct TpmsCommandAuditInfo {
+        /// The audit counter.
         pub audit_counter: TpmUint64,
+        /// The hash algorithm of the audit digest.
         pub digest_alg: TpmAlgId,
+        /// The audit digest.
         pub audit_digest: Tpm2bDigest,
+        /// The digest of the audited command codes.
         pub command_digest: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// The attested data of `TPM2_GetSessionAuditDigest`
+    /// (`TPMS_SESSION_AUDIT_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default, Copy)]
     wire: TpmsSessionAuditInfoWire,
     pub struct TpmsSessionAuditInfo {
+        /// `YES` if the session was exclusive for all audited commands.
         pub exclusive_session: TpmiYesNo,
+        /// The session audit digest.
         pub session_digest: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// The attested data of `TPM2_CertifyCreation` (`TPMS_CREATION_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsCreationInfoWire,
     pub struct TpmsCreationInfo {
+        /// The Name of the object.
         pub object_name: Tpm2bName,
+        /// The digest of its creation data.
         pub creation_hash: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// The attested data of `TPM2_NV_Certify` (`TPMS_NV_CERTIFY_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsNvCertifyInfoWire,
     pub struct TpmsNvCertifyInfo {
+        /// The Name of the NV index.
         pub index_name: Tpm2bName,
+        /// The offset of the certified data.
         pub offset: TpmUint16,
+        /// The certified data.
         pub nv_contents: Tpm2bMaxNvBuffer,
     }
 }
 
 tpm_struct! {
+    /// The attested digest of `TPM2_NV_Certify` with an empty range
+    /// (`TPMS_NV_DIGEST_CERTIFY_INFO`).
     #[derive(Debug, PartialEq, Eq, Clone, Default)]
     wire: TpmsNvDigestCertifyInfoWire,
     pub struct TpmsNvDigestCertifyInfo {
+        /// The Name of the NV index.
         pub index_name: Tpm2bName,
+        /// The digest of the index contents.
         pub nv_digest: Tpm2bDigest,
     }
 }
 
 tpm_struct! {
+    /// The parameters of an ECC curve (`TPMS_ALGORITHM_DETAIL_ECC`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsAlgorithmDetailEccWire,
     pub struct TpmsAlgorithmDetailEcc {
+        /// The curve.
         pub curve_id: TpmEccCurve,
+        /// The key size in bits.
         pub key_size: TpmUint16,
+        /// The default KDF, if any.
         pub kdf: TpmtKdfScheme,
+        /// The default signing scheme, if any.
         pub sign: TpmtEccScheme,
+        /// The field modulus.
         pub p: Tpm2bEccParameter,
+        /// The coefficient `a` of the curve equation.
         pub a: Tpm2bEccParameter,
+        /// The coefficient `b` of the curve equation.
         pub b: Tpm2bEccParameter,
+        /// The X coordinate of the base point.
         pub gx: Tpm2bEccParameter,
+        /// The Y coordinate of the base point.
         pub gy: Tpm2bEccParameter,
+        /// The order of the base point.
         pub n: Tpm2bEccParameter,
+        /// The cofactor.
         pub h: Tpm2bEccParameter,
     }
 }
 
+/// The structure signed by attestation commands (`TPMS_ATTEST`).
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub struct TpmsAttest {
+    /// The attestation type, which selects the variant of `attested`.
     pub attest_type: TpmSt,
+    /// The Qualified Name of the signing key.
     pub qualified_signer: Tpm2bName,
+    /// The qualifying data supplied by the caller.
     pub extra_data: Tpm2bData,
+    /// The clock state, obfuscated outside the endorsement and platform
+    /// hierarchies.
     pub clock_info: TpmsClockInfo,
+    /// The firmware version, obfuscated like `clock_info`.
     pub firmware_version: TpmUint64,
+    /// The attested data.
     pub attested: TpmuAttest,
 }
 
@@ -632,42 +765,58 @@ impl<'a> crate::TpmField<'a> for TpmsAttest {
 }
 
 tpm_struct! {
+    /// A scheme parameterized by a hash algorithm (`TPMS_SCHEME_HASH`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsSchemeHashWire,
     pub struct TpmsSchemeHash {
+        /// The hash algorithm.
         pub hash_alg: TpmiAlgHash,
     }
 }
 
+/// The parameters of an HMAC scheme (`TPMS_SCHEME_HMAC`).
 pub type TpmsSchemeHmac = TpmsSchemeHash;
 
 tpm_struct! {
+    /// The parameters of the XOR obfuscation scheme (`TPMS_SCHEME_XOR`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsSchemeXorWire,
     pub struct TpmsSchemeXor {
+        /// The hash algorithm of the KDF.
         pub hash_alg: TpmiAlgHash,
+        /// The key derivation function.
         pub kdf: TpmtKdfScheme,
     }
 }
 
 tpm_struct! {
+    /// Public parameters of an RSA key (`TPMS_RSA_PARMS`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsRsaParmsWire,
     pub struct TpmsRsaParms {
+        /// The symmetric algorithm of a storage key, or `TPM_ALG_NULL`.
         pub symmetric: TpmtSymDefObject,
+        /// The signing or encryption scheme, or `TPM_ALG_NULL`.
         pub scheme: TpmtRsaScheme,
+        /// The modulus size in bits.
         pub key_bits: TpmUint16,
+        /// The public exponent, or 0 for 65537.
         pub exponent: TpmUint32,
     }
 }
 
 tpm_struct! {
+    /// Public parameters of an ECC key (`TPMS_ECC_PARMS`).
     #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
     wire: TpmsEccParmsWire,
     pub struct TpmsEccParms {
+        /// The symmetric algorithm of a storage key, or `TPM_ALG_NULL`.
         pub symmetric: TpmtSymDefObject,
+        /// The signing or key exchange scheme, or `TPM_ALG_NULL`.
         pub scheme: TpmtEccScheme,
+        /// The curve.
         pub curve_id: TpmEccCurve,
+        /// The key derivation function, or `TPM_ALG_NULL`.
         pub kdf: TpmtKdfScheme,
     }
 }

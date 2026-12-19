@@ -8,12 +8,21 @@ use core::{
     fmt::{self, Debug, Display, Formatter},
 };
 
+/// `RC_VER1`, the first Format-0 error code.
 pub const TPM_RC_VER1: u32 = 0x0100;
+/// `RC_FMT1`, the format selector bit of a Format-1 response code.
 pub const TPM_RC_FMT1: u32 = 0x0080;
+/// `RC_WARN`, the first Format-0 warning code.
 pub const TPM_RC_WARN: u32 = 0x0900;
+/// The `P` bit, set when the `N` field of a Format-1 code is a parameter
+/// number.
 pub const TPM_RC_P_BIT: u32 = 1 << 6;
+/// The position of the `N` field in a Format-1 response code.
 pub const TPM_RC_N_SHIFT: u8 = 8;
+/// The error number of a Format-1 response code.
 pub const TPM_RC_FMT1_ERROR_MASK: u32 = 0x003F;
+/// The `N` field of a Format-1 response code after shifting by
+/// [`TPM_RC_N_SHIFT`].
 pub const TPM_RC_N_MASK: u32 = 0x000F;
 
 /// Bits defined for a Format-1 response code: the format selector, the `P` bit,
@@ -25,10 +34,16 @@ pub const TPM_RC_FMT1_VALID_MASK: u32 =
 const MAX_HANDLE_INDEX: u8 = 7;
 const SESSION_INDEX_OFFSET: u8 = 8;
 
+/// The parameter, handle or session that a Format-1 response code refers to.
+///
+/// Indexes are one-based, as in the TPM specification.
 #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
 pub enum TpmRcIndex {
+    /// A command parameter.
     Parameter(u8),
+    /// A command handle.
     Handle(u8),
+    /// An authorization session.
     Session(u8),
 }
 
@@ -43,6 +58,8 @@ impl Display for TpmRcIndex {
 }
 
 tpm_enum! {
+    /// Return code values without the parameter, handle or session index
+    /// (`TPM_RC`).
     #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
     #[allow(clippy::upper_case_acronyms)]
     pub enum TpmRcBase(TpmUint32) {
@@ -155,15 +172,20 @@ tpm_enum! {
 /// A TPM 2.0 response code with a Format 1 structure.
 #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
 pub struct TpmRcFmt1 {
+    /// The error code without the index.
     pub base: TpmRcBase,
+    /// The parameter, handle or session at fault, if any.
     pub index: Option<TpmRcIndex>,
 }
 
 /// A TPM 2.0 response code.
 #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash)]
 pub enum TpmRc {
+    /// A Format-0 error.
     Fmt0(TpmRcBase),
+    /// A Format-1 error with an optional parameter, handle or session index.
     Fmt1(TpmRcFmt1),
+    /// A Format-0 warning.
     Warn(TpmRcBase),
 }
 

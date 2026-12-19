@@ -271,6 +271,7 @@ where
 
 macro_rules! tpm_int {
     ($name:ident, $raw:ty, $n:literal) => {
+        #[doc = concat!("A big-endian `", stringify!($raw), "` as it appears on the wire.")]
         pub type $name = TpmInt<$raw, $n>;
 
         impl TpmIntBytes<$n> for $raw {
@@ -317,4 +318,5 @@ tpm_int!(TpmUint32, u32, 4);
 tpm_int!(TpmUint64, u64, 8);
 tpm_int!(TpmInt32, i32, 4);
 
+/// A TPM handle (`TPM_HANDLE`).
 pub type TpmHandle = TpmUint32;

@@ -30,14 +30,17 @@ macro_rules! tpmu_view {
             )?
         }
     ) => {
+        #[doc = concat!("A borrowed view of [`", stringify!($union), "`].")]
         pub enum $view<'a>
         where
             $($field_ty: crate::TpmField<'a>,)*
         {
             $(
+                #[doc = concat!("A borrowed [`", stringify!($union), "::", stringify!($variant), "`].")]
                 $variant(<$field_ty as crate::TpmField<'a>>::View),
             )*
             $(
+                /// No payload.
                 $null_variant,
             )?
         }
@@ -125,9 +128,12 @@ macro_rules! tpmu_view {
     };
 }
 
+/// Parameters of an asymmetric scheme (`TPMU_ASYM_SCHEME`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum TpmuAsymScheme {
+    /// A scheme parameterized by a hash algorithm.
     Hash(TpmsSchemeHash),
+    /// No parameters, for `TPM_ALG_RSAES` and `TPM_ALG_NULL`.
     #[default]
     Null,
 }
@@ -156,18 +162,29 @@ tpmu_view!(TpmuAsymSchemeView, TpmuAsymScheme, TpmAlgId {
     @null Null: TpmAlgId::Rsaes|TpmAlgId::Null;
 });
 
+/// Values returned by `TPM2_GetCapability` (`TPMU_CAPABILITIES`).
 #[derive(Debug, PartialEq, Eq, Clone)]
 #[allow(clippy::large_enum_variant)]
 pub enum TpmuCapabilities {
+    /// Implemented algorithms.
     Algs(TpmlAlgProperty),
+    /// Handles of a handle type.
     Handles(TpmlHandle),
+    /// Allocated PCR banks.
     Pcrs(TpmlPcrSelection),
+    /// Implemented commands.
     Commands(TpmlCca),
+    /// Commands that require physical presence.
     PpCommands(TpmlCc),
+    /// Audited commands.
     AuditCommands(TpmlCc),
+    /// TPM properties.
     TpmProperties(TpmlTaggedTpmProperty),
+    /// Implemented ECC curves.
     EccCurves(TpmlEccCurve),
+    /// Policies of permanent handles.
     AuthPolicies(TpmlTaggedPolicy),
+    /// Authenticated countdown timers.
     Act(TpmlActData),
 }
 
@@ -217,10 +234,13 @@ tpmu_view!(TpmuCapabilitiesView, TpmuCapabilities, TpmCap {
     Act(TpmlActData): TpmCap::Act;
 });
 
+/// A digest whose size follows from its hash algorithm (`TPMU_HA`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum TpmuHa {
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
+    /// The digest.
     Digest(TpmBuffer<MAX_DIGEST_SIZE>),
 }
 
@@ -243,8 +263,11 @@ impl TpmSized for TpmuHa {
     }
 }
 
+/// A borrowed view of [`TpmuHa`].
 pub enum TpmuHaView<'a> {
+    /// No payload, selected by `TPM_ALG_NULL`.
     Null,
+    /// The digest.
     Digest(&'a [u8]),
 }
 
@@ -337,13 +360,19 @@ impl Deref for TpmuHa {
     }
 }
 
+/// The unique identifier of an object (`TPMU_PUBLIC_ID`).
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq, Eq, Clone, Default)]
 pub enum TpmuPublicId {
+    /// The digest that identifies a keyed-hash object.
     KeyedHash(Tpm2bDigest),
+    /// The digest that identifies a symmetric cipher object.
     SymCipher(Tpm2bSymKey),
+    /// The RSA modulus.
     Rsa(Tpm2bPublicKeyRsa),
+    /// The ECC public point.
     Ecc(TpmsEccPoint),
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
 }
@@ -381,12 +410,18 @@ tpmu_view!(TpmuPublicIdView, TpmuPublicId, TpmAlgId {
     @null Null: TpmAlgId::Null;
 });
 
+/// Public parameters selected by object type (`TPMU_PUBLIC_PARMS`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum TpmuPublicParms {
+    /// Keyed-hash parameters.
     KeyedHash(TpmsKeyedhashParms),
+    /// Symmetric cipher parameters.
     SymCipher(TpmsSymcipherParms),
+    /// RSA parameters.
     Rsa(TpmsRsaParms),
+    /// ECC parameters.
     Ecc(TpmsEccParms),
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
 }
@@ -424,12 +459,17 @@ tpmu_view!(TpmuPublicParmsView, TpmuPublicParms, TpmAlgId {
     @null Null: TpmAlgId::Null;
 });
 
+/// The secret part of an object (`TPMU_SENSITIVE_COMPOSITE`).
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum TpmuSensitiveComposite {
+    /// An RSA prime factor.
     Rsa(crate::data::Tpm2bPrivateKeyRsa),
+    /// An ECC private scalar.
     Ecc(Tpm2bEccParameter),
+    /// Sealed data or a keyed-hash key.
     Bits(Tpm2bSensitiveData),
+    /// A symmetric key.
     Sym(Tpm2bSymKey),
 }
 
@@ -467,12 +507,18 @@ tpmu_view!(TpmuSensitiveCompositeView, TpmuSensitiveComposite, TpmAlgId {
     Sym(Tpm2bSymKey): TpmAlgId::SymCipher;
 });
 
+/// The key size of a symmetric algorithm (`TPMU_SYM_KEY_BITS`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum TpmuSymKeyBits {
+    /// The AES key size in bits.
     Aes(TpmUint16),
+    /// The SM4 key size in bits.
     Sm4(TpmUint16),
+    /// The Camellia key size in bits.
     Camellia(TpmUint16),
+    /// The hash algorithm of XOR obfuscation.
     Xor(TpmAlgId),
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
 }
@@ -506,12 +552,18 @@ tpmu_view!(TpmuSymKeyBitsView, TpmuSymKeyBits, TpmAlgId {
     @null Null: TpmAlgId::Null;
 });
 
+/// The block cipher mode of a symmetric algorithm (`TPMU_SYM_MODE`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum TpmuSymMode {
+    /// The AES mode.
     Aes(TpmAlgId),
+    /// The SM4 mode.
     Sm4(TpmAlgId),
+    /// The Camellia mode.
     Camellia(TpmAlgId),
+    /// Unused for XOR obfuscation.
     Xor(TpmAlgId),
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
 }
@@ -545,15 +597,24 @@ tpmu_view!(TpmuSymModeView, TpmuSymMode, TpmAlgId {
     @null Null: TpmAlgId::Null;
 });
 
+/// A signature selected by scheme (`TPMU_SIGNATURE`).
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum TpmuSignature {
+    /// An RSASSA-PKCS1-v1_5 signature.
     Rsassa(TpmsSignatureRsa),
+    /// An RSASSA-PSS signature.
     Rsapss(TpmsSignatureRsa),
+    /// An ECDSA signature.
     Ecdsa(TpmsSignatureEcc),
+    /// An ECDAA signature.
     Ecdaa(TpmsSignatureEcc),
+    /// An SM2 signature.
     Sm2(TpmsSignatureEcc),
+    /// An EC-Schnorr signature.
     Ecschnorr(TpmsSignatureEcc),
+    /// An HMAC.
     Hmac(TpmtHa),
+    /// No payload, selected by `TPM_ALG_NULL`.
     Null,
 }
 
@@ -593,16 +654,25 @@ tpmu_view!(TpmuSignatureView, TpmuSignature, TpmAlgId {
     @null Null: TpmAlgId::Null;
 });
 
+/// The attested data selected by attestation type (`TPMU_ATTEST`).
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum TpmuAttest {
+    /// From `TPM2_Certify`.
     Certify(TpmsCertifyInfo),
+    /// From `TPM2_CertifyCreation`.
     Creation(TpmsCreationInfo),
+    /// From `TPM2_Quote`.
     Quote(TpmsQuoteInfo),
+    /// From `TPM2_GetCommandAuditDigest`.
     CommandAudit(TpmsCommandAuditInfo),
+    /// From `TPM2_GetSessionAuditDigest`.
     SessionAudit(TpmsSessionAuditInfo),
+    /// From `TPM2_GetTime`.
     Time(TpmsTimeAttestInfo),
+    /// From `TPM2_NV_Certify`.
     Nv(TpmsNvCertifyInfo),
+    /// From `TPM2_NV_Certify` with an empty range.
     NvDigest(TpmsNvDigestCertifyInfo),
 }
 
@@ -648,10 +718,14 @@ tpmu_view!(TpmuAttestView, TpmuAttest, TpmSt {
     NvDigest(TpmsNvDigestCertifyInfo): TpmSt::AttestNvDigest;
 });
 
+/// Parameters of a keyed-hash scheme (`TPMU_SCHEME_KEYEDHASH`).
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 pub enum TpmuKeyedhashScheme {
+    /// HMAC parameters.
     Hmac(TpmsSchemeHash),
+    /// XOR obfuscation parameters.
     Xor(TpmsSchemeXor),
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
 }
@@ -683,10 +757,14 @@ tpmu_view!(TpmuKeyedhashSchemeView, TpmuKeyedhashScheme, TpmAlgId {
     @null Null: TpmAlgId::Null;
 });
 
+/// Parameters of a signing scheme (`TPMU_SIG_SCHEME`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum TpmuSigScheme {
+    /// The hash algorithm of an asymmetric signing scheme.
     Hash(TpmsSchemeHash),
+    /// The hash algorithm of HMAC.
     Hmac(TpmsSchemeHmac),
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
 }
@@ -716,10 +794,15 @@ tpmu_view!(TpmuSigSchemeView, TpmuSigScheme, TpmAlgId {
     @null Null: TpmAlgId::Null;
 });
 
+/// The public area of an NV index selected by handle type
+/// (`TPMU_NV_PUBLIC_2`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum TpmuNvPublic2 {
+    /// An ordinary NV index.
     NvIndex(TpmsNvPublic),
+    /// An external NV index with extended attributes.
     ExternalNv(TpmsNvPublicExpAttr),
+    /// A permanent NV index.
     PermanentNv(TpmsNvPublic),
 }
 
@@ -750,12 +833,18 @@ tpmu_view!(TpmuNvPublic2View, TpmuNvPublic2, TpmHt {
     PermanentNv(TpmsNvPublic): TpmHt::PermanentNv;
 });
 
+/// Parameters of a key derivation function (`TPMU_KDF_SCHEME`).
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Default)]
 pub enum TpmuKdfScheme {
+    /// MGF1 from IEEE 1363a.
     Mgf1(TpmsSchemeHash),
+    /// The single-step KDF of NIST SP 800-56A.
     Kdf1Sp800_56a(TpmsSchemeHash),
+    /// KDF2 from IEEE 1363a.
     Kdf2(TpmsSchemeHash),
+    /// The counter-mode KDF of NIST SP 800-108.
     Kdf1Sp800_108(TpmsSchemeHash),
+    /// No payload, selected by `TPM_ALG_NULL`.
     #[default]
     Null,
 }

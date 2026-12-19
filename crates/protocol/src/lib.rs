@@ -4,26 +4,65 @@
 
 //! Encode and decode TPM 2.0 messages in caller-supplied storage.
 //!
-//! [`frame::TpmCommand::cast`] and [`frame::TpmResponse::cast`] borrow a
-//! complete frame. Use [`frame::TpmCommand::cast_prefix`] to separate the
-//! first command from the rest of a buffer. Keep the command code: a reply
-//! does not include it, and [`frame::TpmResponse::validate`] needs it to
-//! check the body. Read [`frame::TpmResponse::rc`] for the TPM's result.
+//! The crate depends only on `core`. Malformed input returns [`TpmError`].
 //!
-//! [`TpmUnmarshal`] decodes an owned value. To encode a value, allocate up to
-//! [`TpmSized::SIZE`] bytes, wrap the slice in a [`TpmWriter`], and call
-//! [`TpmMarshal::marshal`]. Only [`TpmWriter::as_bytes`] contains the message.
+//! # Inspect a command and its reply
 //!
-//! Malformed input returns [`TpmError`]. The crate uses `core` without `alloc`
-//! or external dependencies. The wire tests also build with `rustc` and GNU Make.
+//! [`frame::TpmCommand::cast`] and [`frame::TpmResponse::cast`] borrow one
+//! complete frame and check its envelope, and `validate` checks the body. A
+//! reply omits the command code, so pass the code of the request to
+//! [`frame::TpmResponse::validate`].
+//!
+//! ```
+//! use tpm2_protocol::frame::{TpmCommand, TpmResponse};
+//! use tpm2_protocol::TpmResult;
+//!
+//! fn main() -> TpmResult<()> {
+//!     // TPM2_SelfTest with fullTest clear, and its successful reply.
+//!     let request = [0x80, 1, 0, 0, 0, 11, 0, 0, 1, 0x43, 0];
+//!     let reply = [0x80, 1, 0, 0, 0, 10, 0, 0, 0, 0];
+//!
+//!     let command = TpmCommand::cast(&request)?;
+//!     command.validate()?;
+//!     let response = TpmResponse::cast(&reply)?;
+//!     response.validate(command.cc()?)?;
+//!     assert_eq!(response.rc()?.to_string(), "TPM_RC_SUCCESS");
+//!     Ok(())
+//! }
+//! ```
+//!
+//! `validate` accepts well-formed error replies, so check
+//! [`frame::TpmResponse::rc`] for the result. The caller verifies session
+//! HMACs.
+//!
+//! # Read a stream of frames
+//!
+//! [`frame::TpmCommand::cast_prefix`] returns the first frame and the remaining
+//! bytes. Unmarshal retained fields into owned values before reusing the input
+//! buffer. The `tpm2-device` crate reads and writes frames on blocking streams.
+//!
+//! # Encode a value
+//!
+//! [`TpmSized::SIZE`] is an upper bound for every value of a type and
+//! [`TpmSized::len`] the encoded length of one value, including its length and
+//! count fields. Wrap a slice of that size in a [`TpmWriter`], call
+//! [`TpmMarshal::marshal`] and send [`TpmWriter::as_bytes`]. [`TpmUnmarshal`]
+//! decodes an owned value.
+//!
+//! # Tests
+//!
+//! `make test` in `crates/protocol` builds and runs the wire tests in `tests/`
+//! with `rustc` and GNU Make, without Cargo.
 
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::all)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::pedantic)]
+#![deny(missing_docs)]
 #![recursion_limit = "256"]
 
+/// Wire integers, sized buffers and counted lists.
 pub mod basic;
 /// Constants and size limits from the TPM specification.
 pub mod constant;
@@ -31,6 +70,7 @@ pub mod constant;
 pub mod data;
 mod error;
 #[macro_use]
+#[doc(hidden)]
 pub mod r#macro;
 /// Command and response frames and their typed bodies.
 pub mod frame;
@@ -312,6 +352,7 @@ pub trait TpmCastMut: TpmCast {
 
 /// Reads one field from a TPM wire structure.
 pub trait TpmField<'a> {
+    /// The decoded field, borrowed or copied.
     type View;
 
     /// Reads the first field from `buf` and returns the remaining bytes.
@@ -324,6 +365,7 @@ pub trait TpmField<'a> {
 
 /// Reads a union field selected by a previously-read tag.
 pub trait TpmTaggedField<'a, Tag> {
+    /// The decoded union variant.
     type View;
 
     /// Reads the tagged field from `buf` and returns the remaining bytes.
@@ -481,6 +523,7 @@ pub trait TpmSized {
     }
 }
 
+/// Encodes a value in TPM wire format.
 pub trait TpmMarshal {
     /// Marshals the object into the given writer.
     ///

@@ -257,4 +257,5 @@ impl core::fmt::Display for TpmError {
 
 impl core::error::Error for TpmError {}
 
+/// The result type of fallible protocol operations.
 pub type TpmResult<T> = Result<T, TpmError>;

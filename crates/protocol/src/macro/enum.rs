@@ -16,6 +16,7 @@ macro_rules! tpm_enum {
         #[non_exhaustive]
         $vis enum $name {
             $(
+                #[doc = concat!("`", $display, "`")]
                 $(#[$variant_meta])*
                 $variant = $value
             ),*
