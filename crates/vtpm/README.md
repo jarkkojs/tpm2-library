@@ -29,7 +29,7 @@ persistent handles. An empty map skips comparison with live objects.
 ## Save and reload a transient object
 
 1. Run `TPM2_ContextSave` on the loaded object. Pass the context, public
-   area, parent public area, and optional replay policy to `save_transient`.
+   area, parent public area, and replay policy to `save_transient`.
 2. Call `flush` before handing the returned virtual handle to another
    process. Dropping the cache only logs write failures.
 3. Reopen the directory and call `find_by_handle` or `find_by_name`.
@@ -56,10 +56,9 @@ Each file uses the eight-digit handle as its name, for example `80000000.bin`.
 A record must fit in 16 KiB, including the context, public areas, and replay
 policy. It can hold up to 24 replay commands. Each copy of `PolicyOR` counts.
 
-`save_transient` and `save_persistent` copy borrowed policy commands. Use
-`save_transient_with_policy` or `save_persistent_with_policy` with `Cow::Owned`
-to transfer the command vector. A failed `flush` preserves the previous
-record and can be retried while the cache is open.
+`save_transient` and `save_persistent` take ownership of the policy commands.
+A failed `flush` preserves the previous record and can be retried while the
+cache is open.
 
 ## See also
 

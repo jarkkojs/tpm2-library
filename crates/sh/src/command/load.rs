@@ -24,14 +24,12 @@ use tpm2_protocol::{
 #[cfg(target_os = "linux")]
 use tpm2_protocol::{basic::TpmHandle, data::TpmHt};
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyError, TpmKeyFile, TpmKeyPolicyCommand};
-use tpm2_vtpm::{
-    MAX_POLICY_COMMANDS, VtpmError, VtpmPolicyCommand, vtpm_policy_command_from_parts,
-};
+use tpm2_vtpm::{MAX_POLICY_COMMANDS, VtpmError, VtpmPolicyCommand};
 
 pub(super) fn replay_policy(
     commands: &[TpmKeyPolicyCommand],
     paths: &[TpmKeyAuthPolicy],
-) -> Result<Vec<Box<dyn VtpmPolicyCommand>>> {
+) -> Result<Vec<VtpmPolicyCommand>> {
     let mut common = commands.iter();
     let policy_or = if paths.is_empty() {
         None
@@ -49,7 +47,7 @@ pub(super) fn replay_policy(
     }
     let mut policy = Vec::with_capacity(count);
     for cmd in replay {
-        policy.push(vtpm_policy_command_from_parts(cmd.cc(), cmd.body())?);
+        policy.push(VtpmPolicyCommand::from_parts(cmd.cc(), cmd.body())?);
     }
     Ok(policy)
 }

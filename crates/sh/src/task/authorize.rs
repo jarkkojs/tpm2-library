@@ -6,7 +6,6 @@ use anyhow::{Context, Result, bail, ensure};
 use tpm2_crypto::{TpmHash, tpm_make_name};
 use tpm2_device::{TpmDevice, TpmDeviceError, TpmPolicySession, TpmSession};
 use tpm2_protocol::{
-    TpmUnmarshal,
     basic::TpmHandle,
     data::{Tpm2bNonce, TpmCc, TpmRcBase, TpmRh},
     frame::{
@@ -18,7 +17,7 @@ use tpm2_protocol::{
 };
 use tpm2_vtpm::{VtpmPolicyAuthorizeCommand, VtpmPolicyCommand};
 
-type Step = Box<dyn VtpmPolicyCommand>;
+type Step = VtpmPolicyCommand;
 
 /// Try paths in file order and return the common policy suffix.
 pub(super) fn run_paths<'a>(
@@ -34,7 +33,9 @@ pub(super) fn run_paths<'a>(
     let (paths, common) = policy.split_at(last + 1);
     for (index, path) in paths.split_inclusive(ends_path).enumerate() {
         if path.iter().any(|step| {
-            step.cc() == TpmCc::PolicyCommandCode && step.body() != command.value().to_be_bytes()
+            matches!(step, VtpmPolicyCommand::Parameters(parameters)
+                if parameters.cc() == TpmCc::PolicyCommandCode
+                    && parameters.body() != command.value().to_be_bytes())
         }) {
             continue;
         }
@@ -70,22 +71,19 @@ fn try_path(device: &mut TpmDevice, session: &TpmPolicySession, path: &[Step]) -
             result => result.map_err(device_err)?,
         }
     }
-    if last.cc() == TpmCc::PolicyOr {
-        session
-            .run(device, [(last.to_command()?, TpmAuthCommands::new())])
-            .map_err(device_err)?;
-        return Ok(true);
+    if let VtpmPolicyCommand::Authorize(auth) = last {
+        return authorize(device, session.handle(), auth);
     }
-    let body = last.try_body()?;
-    let (auth, rest) = VtpmPolicyAuthorizeCommand::unmarshal(&body)?;
-    ensure!(rest.is_empty(), "trailing PolicyAuthorize data");
-    authorize(device, session.handle(), auth)
+    session
+        .run(device, [(last.to_command()?, TpmAuthCommands::new())])
+        .map_err(device_err)?;
+    Ok(true)
 }
 
 fn authorize(
     device: &mut TpmDevice,
     handle: TpmHandle,
-    auth: VtpmPolicyAuthorizeCommand,
+    auth: &VtpmPolicyAuthorizeCommand,
 ) -> Result<bool> {
     let get = TpmPolicyGetDigestCommand { handles: [handle] };
     let approved_policy = device
@@ -99,7 +97,7 @@ fn authorize(
     let load = TpmLoadExternalCommand {
         handles: [],
         in_private: None,
-        in_public: auth.key_sign,
+        in_public: auth.key_sign.clone(),
         hierarchy: TpmRh::Owner,
     };
     let loaded = device
@@ -109,7 +107,7 @@ fn authorize(
     let verify = TpmVerifySignatureCommand {
         handles: loaded.handles,
         digest,
-        signature: auth.policy_signature,
+        signature: auth.policy_signature.clone(),
     };
     let result = device
         .transmit(&verify, &[])

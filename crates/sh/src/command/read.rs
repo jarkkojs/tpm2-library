@@ -512,7 +512,7 @@ impl Read {
         }
     }
 
-    fn format_policy(policy: &[Box<dyn VtpmPolicyCommand>]) -> Option<String> {
+    fn format_policy(policy: &[VtpmPolicyCommand]) -> Option<String> {
         if policy.is_empty() {
             return None;
         }

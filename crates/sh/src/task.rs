@@ -17,7 +17,7 @@ use tpm2_device::{
     TpmSession,
 };
 use tpm2_protocol::{
-    TpmUnmarshal, TpmWriter,
+    TpmWriter,
     basic::{TpmHandle, TpmInt32},
     constant::TPM_MAX_COMMAND_SIZE,
     data::{
@@ -33,7 +33,7 @@ use tpm2_protocol::{
     },
 };
 use tpm2_tpmkey::{TpmKeyAuthPolicy, TpmKeyPolicyCommand};
-use tpm2_vtpm::{VtpmCache, VtpmPolicyCommand, VtpmPolicySecretCommand, vtpm_policy_command_from};
+use tpm2_vtpm::{VtpmCache, VtpmPolicyCommand, VtpmPolicySecretCommand};
 use zeroize::Zeroizing;
 
 /// Interface for reporting progress of long-running TPM operations.
@@ -167,15 +167,14 @@ impl TaskState<'_> {
         handle: TpmHandle,
         public: &TpmtPublic,
         parent_public: &TpmtPublic,
-        policy: Vec<Box<dyn VtpmPolicyCommand>>,
+        policy: Vec<VtpmPolicyCommand>,
     ) -> Result<TpmHandle> {
         let Some(cache) = self.cache.as_mut() else {
             self.untrack(handle);
             return Ok(handle);
         };
         let context = device.save_context(handle).map_err(device_err)?;
-        let handle =
-            cache.save_transient_with_policy(context, public, parent_public, policy.into())?;
+        let handle = cache.save_transient(context, public, parent_public, policy)?;
         cache.flush()?;
         Ok(handle)
     }
@@ -572,7 +571,7 @@ impl TaskState<'_> {
         &self,
         device: &mut TpmDevice,
         commands: Vec<(TpmCommand, TpmAuthCommands)>,
-    ) -> Result<Vec<Box<dyn VtpmPolicyCommand>>> {
+    ) -> Result<Vec<VtpmPolicyCommand>> {
         if commands.is_empty() {
             return Ok(Vec::new());
         }
@@ -629,13 +628,13 @@ impl TaskState<'_> {
         &mut self,
         device: &mut TpmDevice,
         session: &TpmPolicySession,
-        policy: &[Box<dyn VtpmPolicyCommand>],
+        policy: &[VtpmPolicyCommand],
         command: TpmCc,
     ) -> Result<()> {
         let policy = authorize::run_paths(device, session, policy, command)?;
         for cmd in policy {
-            if cmd.cc() == TpmCc::PolicySecret {
-                self.run_policy_secret(device, session.handle(), cmd.as_ref())?;
+            if let VtpmPolicyCommand::Secret(secret) = cmd {
+                self.run_policy_secret(device, session.handle(), secret)?;
             } else {
                 session
                     .run(device, [(cmd.to_command()?, TpmAuthCommands::new())])
@@ -649,15 +648,8 @@ impl TaskState<'_> {
         &mut self,
         device: &mut TpmDevice,
         session: TpmHandle,
-        vtpm_cmd: &dyn VtpmPolicyCommand,
+        vtpm_secret_cmd: &VtpmPolicySecretCommand,
     ) -> Result<()> {
-        let body = vtpm_cmd.try_body()?;
-        let (vtpm_secret_cmd, rest) = VtpmPolicySecretCommand::unmarshal(&body)?;
-
-        if !rest.is_empty() {
-            return Err(anyhow!("malformed data"));
-        }
-
         let name = vtpm_secret_cmd.object_name;
         let hint = vtpm_secret_cmd.object_handle_hint;
         let (live_handle, auth) = if TpmHt::from_handle(hint.value()) == Some(TpmHt::Permanent) {
@@ -724,7 +716,7 @@ pub(crate) fn policy_step(
     cmd: &TpmCommand,
     auths: &TpmAuthCommands,
     name: &Tpm2bName,
-) -> Result<Box<dyn VtpmPolicyCommand>> {
+) -> Result<VtpmPolicyCommand> {
     let tag = if auths.is_empty() {
         TpmSt::NoSessions
     } else {
@@ -733,7 +725,7 @@ pub(crate) fn policy_step(
     let mut frame = Zeroizing::new([0; TPM_MAX_COMMAND_SIZE]);
     let mut writer = TpmWriter::new(&mut *frame);
     cmd.marshal_frame(tag, auths, &mut writer)?;
-    Ok(vtpm_policy_command_from(
+    Ok(VtpmPolicyCommand::from_command(
         TpmCommandFrame::cast(writer.as_bytes())?,
         name,
     )?)
