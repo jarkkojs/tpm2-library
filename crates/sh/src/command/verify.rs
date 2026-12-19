@@ -5,18 +5,17 @@ mod event_log;
 
 use crate::{
     cli::Task,
-    command::{credential::Enrollment, quote::Nonce},
+    command::{
+        credential::{AttestationKey, Enrollment},
+        quote::Nonce,
+    },
     io::{read_binary, read_public_file},
     pcr::PcrSelection,
     task::TaskContext,
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use argh::FromArgs;
 use std::{io::Write, path::PathBuf};
-use tpm2_protocol::{
-    TpmSized, TpmUnmarshal,
-    data::{Tpm2bAttest, TpmtSignature},
-};
 
 /// Verify a quote, nonce and PCR digest without a TPM.
 #[derive(FromArgs, Debug)]
@@ -50,15 +49,8 @@ impl Task for Verify {
     fn run(&self, _: &mut TaskContext, _: &mut dyn Write, _: bool) -> Result<()> {
         let key = Enrollment::read(&self.enrollment)?.attestation_key()?;
         let values = read_public_file(&self.expected, self.pcrs.value_size()?)?;
-        let quote = read_binary(
-            self.input.as_deref(),
-            Tpm2bAttest::SIZE + TpmtSignature::SIZE,
-        )?;
-        let (_, rest) = Tpm2bAttest::unmarshal(&quote)?;
-        let message = &quote[2..quote.len() - rest.len()];
-        let (signature, rest) = TpmtSignature::unmarshal(rest)?;
-        ensure!(rest.is_empty(), "trailing quote data");
-        key.verify_quote(message, &signature, &self.nonce, &self.pcrs, &values)?;
+        let quote = read_binary(self.input.as_deref(), AttestationKey::QUOTE_LIMIT)?;
+        key.verify_quote(&quote, &self.nonce, &self.pcrs, &values)?;
         if let Some(path) = &self.event_log {
             event_log::Replay::verify(path, &self.pcrs, &values)?;
         }

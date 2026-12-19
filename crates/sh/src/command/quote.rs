@@ -17,8 +17,9 @@ use openssl::{
 };
 use std::{io::Write, path::PathBuf, str::FromStr};
 use tpm2_protocol::{
-    TpmUnmarshal,
-    data::{Tpm2bData, TpmCc, TpmsAttest, TpmtSigScheme, TpmtSignature, TpmuAttest},
+    TpmSized, TpmUnmarshal,
+    basic::Tpm2b,
+    data::{Tpm2bAttest, Tpm2bData, TpmCc, TpmsAttest, TpmtSigScheme, TpmtSignature, TpmuAttest},
     frame::{TpmQuoteCommand, TpmQuoteResponse},
 };
 
@@ -41,15 +42,23 @@ impl FromStr for Nonce {
 }
 
 impl AttestationKey {
+    /// The size limit of a quote file.
+    pub(super) const QUOTE_LIMIT: usize = Tpm2bAttest::SIZE + TpmtSignature::SIZE;
+
+    /// Verifies a quote file: the TPM2B_ATTEST and TPMT_SIGNATURE response
+    /// parameters of TPM2_Quote.
     pub(super) fn verify_quote(
         &self,
-        message: &[u8],
-        signature: &TpmtSignature,
+        quote: &[u8],
         nonce: &Nonce,
         pcrs: &PcrSelection,
         values: &[u8],
     ) -> Result<()> {
-        let bytes = self.scheme.signature(signature)?;
+        let (message, rest) = Tpm2b::<{ TpmsAttest::SIZE }>::cast_prefix(quote)?;
+        let message = message.data();
+        let (signature, rest) = TpmtSignature::unmarshal(rest)?;
+        ensure!(rest.is_empty(), "trailing quote data");
+        let bytes = self.scheme.signature(&signature)?;
         let md = self.scheme.hash().into();
         let mut verifier = Verifier::new(md, &self.key)?;
         if matches!(self.scheme, Scheme::Rsapss(_)) {
@@ -127,20 +136,13 @@ impl Task for Quote {
         let response = state
             .execute(device, &command, Some(&auth))?
             .unmarshal::<TpmQuoteResponse>()?;
-        let message = write_object(&response.quoted.inner)?;
+        let mut quote = write_object(&response.quoted)?;
+        quote.extend(write_object(&response.signature)?);
         let values = self.pcrs.values(device)?;
-        key.verify_quote(
-            &message,
-            &response.signature,
-            &self.nonce,
-            &self.pcrs,
-            &values,
-        )?;
+        key.verify_quote(&quote, &self.nonce, &self.pcrs, &values)?;
         if let Some(path) = &self.pcr_values {
             write_binary(writer, Some(path), &values)?;
         }
-        let mut quote = write_object(&response.quoted)?;
-        quote.extend(write_object(&response.signature)?);
         write_binary(writer, self.output.as_deref(), &quote)
     }
 }
