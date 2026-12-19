@@ -58,9 +58,17 @@ Linux defaults to `/dev/tpmrm0`. Windows uses TBS and has no `-d` option.
 | `activate` | `challenge` | EK certificate, AK public area, trusted roots |
 | `quote` | `verify` | Enrolled AK, fresh nonce, PCR selection and baseline |
 
-`challenge --ca` authenticates the endorsement key (EK) certificate.
-`--crl` checks revocation for the entire chain. Enroll the attestation key
-(AK) only if the response matches the server's 32-byte secret.
+Set `TPM2SH_CA` to the manufacturer's CA directory on the verifier. Install
+trusted roots in `roots/`. Put intermediate certificates in
+`issuers/` and certificate revocation lists in `crls/`.
+
+```sh
+tpm2sh challenge ak.pub ek.pem --secret expected.bin -O challenge.bin
+```
+
+`challenge` requires a current revocation list for the EK and each
+intermediate. Enroll the AK
+only if the response matches the 32 bytes in `expected.bin`.
 
 `quote` checks the signed digest against the current PCRs. `--pcr-values`
 exports those readings. `verify --expected` requires an independent baseline.

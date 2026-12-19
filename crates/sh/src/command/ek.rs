@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Copyright (c) 2026 Jarkko Sakkinen
 
+mod status;
+mod trust;
+
 use crate::io::read_public_file;
 use anyhow::{Context, Result, bail, ensure};
 use openssl::{
     nid::Nid,
     pkey::Id,
-    ssl::SslFiletype,
-    stack::Stack,
-    x509::{
-        X509, X509Ref, X509StoreContext,
-        store::{X509Lookup, X509StoreBuilder},
-        verify::{X509VerifyFlags, X509VerifyParam},
-    },
+    x509::{X509, X509Ref},
 };
 use std::path::Path;
 use tpm2_crypto::{TpmEccExternalKey, TpmRsaExternalKey};
@@ -70,19 +67,14 @@ impl EndorsementKey {
         })
     }
 
-    pub(super) fn verify(
-        ek: &Path,
-        ca: &Path,
-        intermediates: Option<&Path>,
-        crl: Option<&Path>,
-    ) -> Result<Self> {
+    pub(super) fn verify(ek: &Path, ca: &Path) -> Result<Self> {
         let input = read_public_file(ek, 64 * 1024)?;
         let cert = Self::certificate(&input).context("invalid EK certificate")?;
-        Self::verify_chain(&cert, ca, intermediates, crl)?;
         let leaf =
             Certificate::from_der(&cert.to_der()?).context("invalid EK certificate encoding")?;
         let key = Self::from_certificate(&cert)?;
         key.verify_profile(&leaf.tbs_certificate)?;
+        trust::Trust::load(ca)?.verify(&cert)?;
         Ok(key)
     }
 
@@ -122,49 +114,7 @@ impl EndorsementKey {
         Ok(certs)
     }
 
-    fn verify_chain(
-        cert: &X509Ref,
-        ca: &Path,
-        intermediates: Option<&Path>,
-        crl: Option<&Path>,
-    ) -> Result<()> {
-        let mut store = X509StoreBuilder::new()?;
-        let mut params = X509VerifyParam::new()?;
-        params.set_auth_level(2);
-        let mut flags = X509VerifyFlags::X509_STRICT | X509VerifyFlags::CHECK_SS_SIGNATURE;
-        if let Some(path) = crl {
-            let path = path.to_str().context("CRL path must be UTF-8")?;
-            store
-                .add_lookup(X509Lookup::file())?
-                .load_crl_file(path, SslFiletype::PEM)
-                .context("cannot load PEM certificate revocation lists")?;
-            flags |= X509VerifyFlags::CRL_CHECK | X509VerifyFlags::CRL_CHECK_ALL;
-        }
-        params.set_flags(flags)?;
-        store.set_param(&params)?;
-        for root in Self::authorities(ca).context("invalid manufacturer root bundle")? {
-            store.add_cert(root)?;
-        }
-        let mut issuers = Stack::new()?;
-        if let Some(path) = intermediates {
-            for issuer in Self::authorities(path).context("invalid intermediate bundle")? {
-                issuers.push(issuer)?;
-            }
-        }
-        let mut ctx = X509StoreContext::new()?;
-        ctx.init(&store.build(), cert, &issuers, |ctx| {
-            if !ctx.verify_cert()? {
-                return Ok(Err(anyhow::anyhow!(
-                    "EK certificate chain at depth {}: {}",
-                    ctx.error_depth(),
-                    ctx.error()
-                )));
-            }
-            Ok(Self::verify_issuers(ctx.chain()))
-        })?
-    }
-
-    fn verify_issuers(chain: Option<&openssl::stack::StackRef<X509>>) -> Result<()> {
+    fn verify_issuers(chain: Option<&openssl::stack::StackRef<X509>>) -> Result<Vec<X509>> {
         const ANY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37.0");
         let chain = chain.context("missing verified EK certificate chain")?;
         ensure!(chain.len() >= 2, "EK certificate must be issued by a CA");
@@ -177,7 +127,7 @@ impl EndorsementKey {
                 );
             }
         }
-        Ok(())
+        Ok(chain.iter().map(X509Ref::to_owned).collect())
     }
 
     fn verify_profile(&self, cert: &TbsCertificate) -> Result<()> {

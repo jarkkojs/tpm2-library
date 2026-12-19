@@ -147,9 +147,8 @@ Specify a decimal number or a hexadecimal number prefixed with
 .BR 0x .
 .SS Credential activation
 .TP
-.B challenge \fIak ek\fB \-\-secret \fIfile\fB \-\-ca \fIroots
-.RB [ \-\-intermediates " \fIissuers\fR]"
-.RB [ \-\-crl " \fIlists\fR]"
+.B challenge \fIak ek\fB \-\-secret \fIfile
+.RB [ \-\-ca " \fIdirectory\fR]"
 .RB [ \-O " \fIfile\fR]"
 .br
 Verify the endorsement key (EK) certificate and create an activation challenge
@@ -157,22 +156,25 @@ without opening a TPM.
 .I ek
 requires one PEM or DER certificate (up to 64 KiB).
 .IP
-Supply trusted manufacturer roots with
-.BR \-\-ca .
-Obtain them independently of the client.
-.B \-\-intermediates
-supplies untrusted intermediate certificates for chain building.
-Each file accepts a PEM bundle or one DER certificate, up to 1 MiB.
-OpenSSL checks the chain, signatures and validity periods in strict mode
-at authentication level 2.
-The command neither uses system roots nor fetches certificates or lists.
+Select the CA directory with
+.B \-\-ca
+or
+.BR TPM2SH_CA .
+Install independently trusted manufacturer roots in
+.IR roots/ ,
+untrusted intermediate certificates in
+.I issuers/
+and certificate revocation lists (CRLs) in
+.IR crls/ .
+Only
+.I roots/
+establishes trust.
+Use a PEM bundle or one DER object per file (1 MiB for certificates,
+16 MiB for CRLs).
+OpenSSL checks the chain in strict mode at authentication level 2.
 .IP
-.B \-\-crl
-requires a PEM bundle of certificate revocation lists from all issuers in the
-chain, including the root.
-Verification fails for a revoked certificate or if a required list is missing,
-expired, not yet valid or incorrectly signed.
-Without this option, the command does not check revocation.
+Require a current signed CRL for the EK and each intermediate.
+Reject revoked certificates and missing or invalid evidence.
 .IP
 The EK must be an X.509 v3 end entity with critical basic constraints,
 authority key identifier and critical key usage for decryption only:
@@ -788,6 +790,12 @@ One authorization entry in the format accepted by
 .BR \-A .
 Command-line entries override entries for the same handle.
 .TP
+.B TPM2SH_CA
+CA directory for
+.B challenge
+unless overridden by
+.BR \-\-ca .
+.TP
 .B TPM2SH_VTPM
 Context directory to use when the command line omits
 .BR \-\-vtpm .
@@ -857,13 +865,11 @@ tpm2sh read 01c00002 > ek.pem
 Send ak.pub and ek.pem to the verifier.
 Keep ak.tpm and the cache on the client.
 .SS Bind the attestation key to the certified TPM
-On the verifier, supply the manufacturer roots, issuer chain and current
-revocation lists:
+On the verifier, install manufacturer roots in /etc/tpm2sh/ca/roots/.
 .P
 .EX
-tpm2sh challenge ak.pub ek.pem \-\-ca roots.pem \e
-    \-\-intermediates issuers.pem \-\-crl lists.pem \e
-    \-\-secret expected.bin \-O challenge.bin
+export TPM2SH_CA=/etc/tpm2sh/ca
+tpm2sh challenge ak.pub ek.pem \-\-secret expected.bin \-O challenge.bin
 .EE
 .P
 Keep expected.bin private and send only challenge.bin to the client.

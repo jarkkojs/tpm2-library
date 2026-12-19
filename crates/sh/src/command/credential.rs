@@ -201,7 +201,7 @@ impl Credential {
     }
 }
 
-/// Verify the EK certificate and issue an offline challenge.
+/// Verify the EK certificate and issue an activation challenge.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "challenge", help_triggers("-h", "--help", "help"))]
 pub struct Challenge {
@@ -211,15 +211,9 @@ pub struct Challenge {
     /// endorsement key certificate (PEM or DER)
     #[argh(positional)]
     ek: PathBuf,
-    /// trusted manufacturer roots (PEM bundle or one DER root)
-    #[argh(option)]
-    ca: PathBuf,
-    /// untrusted intermediates (PEM bundle or one DER CA)
-    #[argh(option)]
-    intermediates: Option<PathBuf>,
-    /// certificate revocation lists for all issuers (PEM bundle)
-    #[argh(option)]
-    crl: Option<PathBuf>,
+    /// manufacturer CA directory (default: TPM2SH_CA)
+    #[argh(option, arg_name = "directory")]
+    ca: Option<PathBuf>,
     /// new private file for the server's 32-byte random secret
     #[argh(option)]
     secret: PathBuf,
@@ -242,13 +236,14 @@ impl Task for Challenge {
     }
 
     fn run(&self, _: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
-        let ek = EndorsementKey::verify(
-            &self.ek,
-            &self.ca,
-            self.intermediates.as_deref(),
-            self.crl.as_deref(),
-        )?;
+        let ca = self
+            .ca
+            .clone()
+            .or_else(|| std::env::var_os("TPM2SH_CA").map(PathBuf::from))
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .context("specify the CA directory with --ca or TPM2SH_CA")?;
         let ak = AttestationKey::read(&self.ak)?;
+        let ek = EndorsementKey::verify(&self.ek, &ca)?;
         let mut plaintext = Zeroizing::new([0; 34]);
         plaintext[..2].copy_from_slice(&32u16.to_be_bytes());
         rand_bytes(&mut plaintext[2..])?;

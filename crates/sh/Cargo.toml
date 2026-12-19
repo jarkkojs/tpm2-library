@@ -25,6 +25,7 @@ hex.workspace = true
 indicatif = { version = "0.18", default-features = false }
 log.workspace = true
 openssl.workspace = true
+openssl-sys = "0.9"
 pem.workspace = true
 strum.workspace = true
 tabled = { version = "0.22", default-features = false, features = ["std", "derive", "ansi"] }

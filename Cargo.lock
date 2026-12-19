@@ -979,6 +979,7 @@ dependencies = [
  "libc",
  "log",
  "openssl",
+ "openssl-sys",
  "pem",
  "rand",
  "rustix",
