@@ -216,7 +216,7 @@ in a new private file with
 .SS Attestation quotes
 .TP
 .B quote \fIattestation\-key\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
-.B \-\-signature \fIfile\fR [\fB\-\-pcr\-values \fIfile\fR]
+.RB [ \-\-pcr\-values " \fIfile\fR]"
 .br
 Sign a verifier nonce and a PCR digest with a restricted attestation key.
 The nonce must contain 16 to 64 bytes encoded in hexadecimal.
@@ -224,9 +224,9 @@ Select PCRs 0 through 23 from SHA-256, SHA-384 or SHA-512 banks, for example
 .BR sha256:0,7+sha384:2 .
 Each bank and each index within a bank may appear only once.
 .IP
-Write the binary TPMS_ATTEST without a size prefix to standard output or
-.BR \-O .
-The signature file contains a binary TPMT_SIGNATURE.
+Write the quote to standard output or
+.BR \-O :
+the TPM2B_ATTEST and TPMT_SIGNATURE response parameters of TPM2_Quote.
 .B \-\-pcr\-values
 writes raw PCR values in bank order, then ascending index order, without
 headers or separators.
@@ -238,10 +238,10 @@ is omitted.
 A change in the PCR update counter between reads aborts the command.
 .TP
 .B verify \fIenrollment\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
-.B \-\-signature \fIfile\fR \fB\-\-expected \fIbaseline
+.B \-\-expected \fIbaseline
 .RB [ \-\-event\-log " \fIfile\fR]"
 .br
-Read a binary TPMS_ATTEST from standard input or
+Read a quote from standard input or
 .BR \-I .
 Verify the signature with the AK in
 .IR enrollment ,
@@ -911,16 +911,15 @@ On the Linux client, collect the firmware log and quote from the same boot:
 .P
 .EX
 cp /sys/kernel/security/tpm0/binary_bios_measurements boot.log
-tpm2sh quote "$ak" \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
-    \-\-signature quote.sig \-O quote.bin
+tpm2sh quote "$ak" \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \-O quote.bin
 .EE
 .P
-Return boot.log, quote.bin and quote.sig to the verifier.
+Return boot.log and quote.bin to the verifier.
 Use enrollment.pem and a 96-byte baseline from a trusted boot:
 .P
 .EX
 tpm2sh verify enrollment.pem \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
-    \-\-signature quote.sig \-\-expected baseline.bin \e
+    \-\-expected baseline.bin \e
     \-\-event\-log boot.log \-I quote.bin
 .EE
 .P

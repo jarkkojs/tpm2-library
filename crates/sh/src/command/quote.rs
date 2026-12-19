@@ -93,13 +93,10 @@ pub struct Quote {
     /// PCR selection, e.g. sha256:0,2,7
     #[argh(option)]
     pcrs: PcrSelection,
-    /// new binary TPMT_SIGNATURE file
-    #[argh(option)]
-    signature: PathBuf,
     /// new file for raw PCR values in bank and index order
     #[argh(option)]
     pcr_values: Option<PathBuf>,
-    /// new binary TPMS_ATTEST file (default: standard output)
+    /// new binary quote file (default: standard output)
     #[argh(option, short = 'O')]
     output: Option<PathBuf>,
 }
@@ -107,10 +104,7 @@ pub struct Quote {
 impl Task for Quote {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.output.as_ref() != Some(&self.signature)
-                && self.pcr_values.as_ref().is_none_or(|path| {
-                    path != &self.signature && Some(path) != self.output.as_ref()
-                }),
+            self.pcr_values.is_none() || self.pcr_values != self.output,
             "quote output files must be distinct"
         );
         Ok(())
@@ -142,14 +136,11 @@ impl Task for Quote {
             &self.pcrs,
             &values,
         )?;
-        write_binary(
-            writer,
-            Some(&self.signature),
-            &write_object(&response.signature)?,
-        )?;
         if let Some(path) = &self.pcr_values {
             write_binary(writer, Some(path), &values)?;
         }
-        write_binary(writer, self.output.as_deref(), &message)
+        let mut quote = write_object(&response.quoted)?;
+        quote.extend(write_object(&response.signature)?);
+        write_binary(writer, self.output.as_deref(), &quote)
     }
 }

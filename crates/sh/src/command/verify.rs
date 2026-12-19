@@ -15,7 +15,7 @@ use argh::FromArgs;
 use std::{io::Write, path::PathBuf};
 use tpm2_protocol::{
     TpmSized, TpmUnmarshal,
-    data::{TpmsAttest, TpmtSignature},
+    data::{Tpm2bAttest, TpmtSignature},
 };
 
 /// Verify a quote, nonce and PCR digest without a TPM.
@@ -31,16 +31,13 @@ pub struct Verify {
     /// expected PCR selection, e.g. sha256:0,2,7
     #[argh(option)]
     pcrs: PcrSelection,
-    /// binary TPMT_SIGNATURE file
-    #[argh(option)]
-    signature: PathBuf,
     /// trusted reference file of concatenated PCR values
     #[argh(option)]
     expected: PathBuf,
     /// binary TCG EFI event log for PCRs 0 through 15
     #[argh(option)]
     event_log: Option<PathBuf>,
-    /// binary TPMS_ATTEST file (default: standard input)
+    /// binary quote file (default: standard input)
     #[argh(option, short = 'I')]
     input: Option<PathBuf>,
 }
@@ -53,11 +50,15 @@ impl Task for Verify {
     fn run(&self, _: &mut TaskContext, _: &mut dyn Write, _: bool) -> Result<()> {
         let key = Enrollment::read(&self.enrollment)?.attestation_key()?;
         let values = read_public_file(&self.expected, self.pcrs.value_size()?)?;
-        let bytes = read_public_file(&self.signature, TpmtSignature::SIZE)?;
-        let (signature, rest) = TpmtSignature::unmarshal(&bytes)?;
-        ensure!(rest.is_empty(), "trailing signature data");
-        let message = read_binary(self.input.as_deref(), TpmsAttest::SIZE)?;
-        key.verify_quote(&message, &signature, &self.nonce, &self.pcrs, &values)?;
+        let quote = read_binary(
+            self.input.as_deref(),
+            Tpm2bAttest::SIZE + TpmtSignature::SIZE,
+        )?;
+        let (_, rest) = Tpm2bAttest::unmarshal(&quote)?;
+        let message = &quote[2..quote.len() - rest.len()];
+        let (signature, rest) = TpmtSignature::unmarshal(rest)?;
+        ensure!(rest.is_empty(), "trailing quote data");
+        key.verify_quote(message, &signature, &self.nonce, &self.pcrs, &values)?;
         if let Some(path) = &self.event_log {
             event_log::Replay::verify(path, &self.pcrs, &values)?;
         }
