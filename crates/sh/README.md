@@ -55,7 +55,7 @@ Linux defaults to `/dev/tpmrm0`. Windows uses TBS and has no `-d` option.
 
 | Step | Client | Server (no TPM) |
 | --- | --- | --- |
-| Enroll | `create --ak --enrollment` | `challenge` |
+| Enroll | `create --enrollment` | `challenge` |
 | Bind | `activate` | Compare the secret |
 | Attest | `quote` | `verify` |
 

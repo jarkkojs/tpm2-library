@@ -299,7 +299,7 @@ Use
 .B challenge
 on the verifier with independently trusted roots.
 .TP
-.B create \fR[\fB\-\-ak\fR [\fB\-\-enrollment \fIfile\fR]] \fIparent algorithm
+.B create \fR[\fB\-\-ak\fR | \fB\-\-enrollment \fIfile\fR] \fIparent algorithm
 Create a child object under
 .I parent
 and write a PEM-encoded TPMKey file.
@@ -313,7 +313,9 @@ The key is fixed to this TPM and parent and cannot be used with
 .BR sign .
 .IP
 .B \-\-enrollment
-writes a new file for
+implies
+.B \-\-ak
+and writes a new file for
 .B challenge
 and
 .BR verify :
@@ -875,7 +877,7 @@ This example assumes empty hierarchy authorization.
 .EX
 export TPM2SH_VTPM=./cache
 ek=$(tpm2sh create\-primary \-\-ek rsa\-2048:sha256)
-tpm2sh create \-\-ak "$ek" ecc\-nist\-p256:sha256:ecdsa \-O ak.tpm \e
+tpm2sh create "$ek" ecc\-nist\-p256:sha256:ecdsa \-O ak.tpm \e
     \-\-enrollment enrollment.pem
 ak=$(tpm2sh load "$ek" \-I ak.tpm)
 .EE

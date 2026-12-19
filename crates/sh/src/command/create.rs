@@ -46,8 +46,7 @@ pub struct Create {
     #[argh(switch)]
     ak: bool,
 
-    /// new enrollment file with the AK public area and the parent's EK
-    /// certificate (requires --ak)
+    /// create an attestation key and an enrollment file for it
     #[argh(option)]
     enrollment: Option<PathBuf>,
 
@@ -74,19 +73,16 @@ pub struct Create {
 
 impl Task for Create {
     fn validate(&self) -> Result<()> {
-        if self.ak {
+        if self.is_ak() {
             AttestationKey::validate_parameters(
                 self.algorithm.name_alg(),
                 self.algorithm.public_parms(),
             )?;
         }
-        if let Some(path) = &self.enrollment {
-            anyhow::ensure!(self.ak, "--enrollment requires --ak");
-            anyhow::ensure!(
-                Some(path) != self.output.as_ref(),
-                "separate key and enrollment files required"
-            );
-        }
+        anyhow::ensure!(
+            self.enrollment.is_none() || self.enrollment != self.output,
+            "separate key and enrollment files required"
+        );
         policy::validate(&self.policy)
     }
 
@@ -102,6 +98,10 @@ impl Task for Create {
 }
 
 impl Create {
+    fn is_ak(&self) -> bool {
+        self.ak || self.enrollment.is_some()
+    }
+
     /// Reads the EK certificate of the parent and checks that it certifies
     /// the parent.
     fn ek_certificate(
@@ -134,7 +134,7 @@ impl Create {
             self.lock,
             &self.algorithm,
         )?;
-        if self.ak {
+        if self.is_ak() {
             object_attributes |= TpmaObject::RESTRICTED;
         }
 
