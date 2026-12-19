@@ -11,16 +11,18 @@ use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_crypto::TpmHash;
 use tpm2_protocol::{
-    basic::{TpmHandle, TpmUint32},
-    constant::MAX_EVENT_SIZE,
+    basic::TpmHandle,
+    constant::{MAX_EVENT_SIZE, TPM_PCR_SELECT_MAX},
     data::{Tpm2bEvent, TpmuHa},
     frame::{TpmPcrEventCommand, TpmPcrEventResponse},
 };
 
-fn parse_pcr_index(handle_str: &str) -> Result<TpmHandle, String> {
-    parse_u32(handle_str)
-        .map(TpmUint32::new)
-        .map_err(|_| "malformed value".to_string())
+fn parse_pcr_index(input: &str) -> Result<TpmHandle, String> {
+    parse_u32(input)
+        .ok()
+        .filter(|index| *index < u32::from(TPM_PCR_SELECT_MAX) * 8)
+        .map(TpmHandle::new)
+        .ok_or_else(|| "expected a PCR index".to_string())
 }
 
 /// Extend a PCR and print the event digests.
@@ -28,7 +30,7 @@ fn parse_pcr_index(handle_str: &str) -> Result<TpmHandle, String> {
 #[argh(subcommand, name = "pcr-event", help_triggers("-h", "--help", "help"))]
 pub struct PcrEvent {
     /// PCR index
-    #[argh(positional, arg_name = "pcr-index", from_str_fn(parse_pcr_index))]
+    #[argh(positional, arg_name = "index", from_str_fn(parse_pcr_index))]
     pub pcr_index: TpmHandle,
 
     /// event file (default: standard input)
