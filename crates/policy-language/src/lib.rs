@@ -250,7 +250,7 @@ fn parse_or(
     context: &TpmPolicyContext,
     depth: usize,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
-    // Only grouping and secret arguments recurse. Flat chains are iterative.
+    // Only parenthesized groups recurse. Flat chains are iterative.
     if depth > 32 {
         return Err(TpmPolicyError::InvalidExpression);
     }
@@ -332,14 +332,14 @@ fn parse_primary(
                 Ok(TpmPolicyExpression::CommandCode(code))
             }
             "pcr" => parse_pcr_call(tokens, context),
-            "secret" => parse_secret_call(tokens, context, depth + 1),
-            _ => parse_literal(name),
+            "secret" => parse_secret_call(tokens),
+            _ => Err(TpmPolicyError::InvalidToken(name.to_owned())),
         },
         _ => Err(TpmPolicyError::InvalidToken(token.to_string())),
     }
 }
 
-fn parse_literal(s: &str) -> Result<TpmPolicyExpression, TpmPolicyError> {
+fn parse_handle(s: &str) -> Result<TpmHandle, TpmPolicyError> {
     if s.len() != 8 {
         return Err(TpmPolicyError::InvalidToken(s.to_string()));
     }
@@ -350,7 +350,7 @@ fn parse_literal(s: &str) -> Result<TpmPolicyExpression, TpmPolicyError> {
     let ht_byte = (raw >> 24) as u8;
     TpmHt::try_from(ht_byte).map_err(|_| TpmPolicyError::InvalidHandleType(ht_byte))?;
 
-    Ok(TpmPolicyExpression::Handle(TpmHandle::from(raw)))
+    Ok(TpmHandle::from(raw))
 }
 
 fn parse_digest(value: &str) -> Option<Tpm2bDigest> {
@@ -406,8 +406,6 @@ fn parse_pcr_call(
 
 fn parse_secret_call(
     tokens: &mut Peekable<Tokens<'_>>,
-    context: &TpmPolicyContext,
-    depth: usize,
 ) -> Result<TpmPolicyExpression, TpmPolicyError> {
     match tokens.next() {
         Some(Token::LParen) => {}
@@ -419,8 +417,11 @@ fn parse_secret_call(
         }
     }
 
-    let auth_handle = parse_or(tokens, context, depth)
-        .map_err(|e| TpmPolicyError::InvalidToken(e.to_string()))?;
+    let auth_handle = match tokens.next() {
+        Some(Token::Ident(s)) => parse_handle(s)?,
+        Some(token) => return Err(TpmPolicyError::InvalidToken(token.to_string())),
+        None => return Err(TpmPolicyError::UnexpectedEnd),
+    };
 
     let copy_ref = if tokens.next_if_eq(&Token::Comma).is_some() {
         let ident = match tokens.next() {
@@ -448,7 +449,7 @@ fn parse_secret_call(
     }
 
     Ok(TpmPolicyExpression::Secret {
-        auth_handle: Box::new(auth_handle),
+        auth_handle,
         copy_ref,
     })
 }

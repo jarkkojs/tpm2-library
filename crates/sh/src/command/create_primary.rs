@@ -101,9 +101,7 @@ impl CreatePrimary {
         device: &mut TpmDevice,
     ) -> Result<ObjectPolicy> {
         let expression = TpmPolicyExpression::Secret {
-            auth_handle: Box::new(TpmPolicyExpression::Handle(
-                TpmRh::Endorsement.value().into(),
-            )),
+            auth_handle: TpmRh::Endorsement.value().into(),
             copy_ref: None,
         };
         let (commands, digest) = expression

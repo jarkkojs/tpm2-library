@@ -59,12 +59,11 @@ pub enum TpmPolicyExpression {
         digest: Option<Tpm2bDigest>,
     },
     Secret {
-        auth_handle: Box<TpmPolicyExpression>,
+        auth_handle: TpmHandle,
         copy_ref: Option<Tpm2bDigest>,
     },
     And(Vec<TpmPolicyExpression>),
     Or(Vec<TpmPolicyExpression>),
-    Handle(TpmHandle),
 }
 
 impl fmt::Display for TpmPolicyExpression {
@@ -107,7 +106,7 @@ impl fmt::Display for TpmPolicyExpression {
                 auth_handle,
                 copy_ref,
             } => {
-                write!(f, "secret({auth_handle}")?;
+                write!(f, "secret({auth_handle:08x}")?;
                 if let Some(cr) = copy_ref {
                     f.write_str(", copy_ref:")?;
                     for byte in cr.iter() {
@@ -131,7 +130,6 @@ impl fmt::Display for TpmPolicyExpression {
                 }
                 f.write_str(")")
             }
-            TpmPolicyExpression::Handle(handle) => write!(f, "{handle:08x}"),
         }
     }
 }
@@ -143,7 +141,7 @@ impl TpmPolicyExpression {
     ///
     /// Returns a [`TpmPolicyError`] for invalid syntax, malformed handles,
     /// invalid PCR selections, trailing tokens, or more than 32 nested
-    /// groups and `secret` calls.
+    /// groups.
     pub fn parse(
         input: &str,
         context: &TpmPolicyContext,
@@ -183,7 +181,7 @@ impl TpmPolicyExpression {
                     current_branch.push(expr);
                 }
                 TpmCommand::PolicySecret(cmd) => {
-                    let auth_handle = Box::new(TpmPolicyExpression::Handle(cmd.handles[0]));
+                    let auth_handle = cmd.handles[0];
 
                     let copy_ref = if cmd.policy_ref.as_ref().is_empty() {
                         None
@@ -286,7 +284,6 @@ impl CommandLayout {
                 self.len = len;
                 self.has_non_pcr = true;
             }
-            TpmPolicyExpression::Handle(_) => return Err(TpmPolicyError::InvalidExpression),
             TpmPolicyExpression::Pcr { .. } => self.len += 1,
             TpmPolicyExpression::AuthValue
             | TpmPolicyExpression::CommandCode(_)
@@ -341,7 +338,7 @@ impl PolicyCompiler<'_> {
             TpmPolicyExpression::Secret {
                 auth_handle,
                 copy_ref,
-            } => TpmCommand::PolicySecret(self.secret(auth_handle, copy_ref.unwrap_or_default())?),
+            } => TpmCommand::PolicySecret(self.secret(*auth_handle, copy_ref.unwrap_or_default())?),
             _ => return Err(TpmPolicyError::InvalidExpression),
         };
         if self.commands.is_empty() {
@@ -393,14 +390,10 @@ impl PolicyCompiler<'_> {
 
     fn secret(
         &mut self,
-        auth_handle: &TpmPolicyExpression,
+        handle: TpmHandle,
         policy_ref: Tpm2bNonce,
     ) -> Result<TpmPolicySecretCommand, TpmPolicyError> {
-        let TpmPolicyExpression::Handle(handle) = auth_handle else {
-            return Err(TpmPolicyError::InvalidExpression);
-        };
-
-        let h_val: u32 = (*handle).into();
+        let h_val: u32 = handle.into();
 
         let ht_byte = (h_val >> 24) as u8;
         let ht =
@@ -409,7 +402,7 @@ impl PolicyCompiler<'_> {
         let name = match ht {
             TpmHt::Persistent | TpmHt::Transient => Cow::Borrowed(
                 self.context
-                    .name(*handle)
+                    .name(handle)
                     .ok_or(TpmPolicyError::InvalidExpression)?,
             ),
             TpmHt::Permanent => {
@@ -417,7 +410,7 @@ impl PolicyCompiler<'_> {
                     .map_err(|_| TpmPolicyError::InvalidHandleType(ht_byte))?;
                 match rh {
                     TpmRh::Owner | TpmRh::Endorsement | TpmRh::Platform | TpmRh::Lockout => {
-                        let handle_bytes = (rh as u32).to_be_bytes();
+                        let handle_bytes = h_val.to_be_bytes();
                         let name = Tpm2bName::try_from(handle_bytes.as_slice())
                             .map_err(|_| TpmPolicyError::InvalidHandleType(ht_byte))?;
                         Cow::Owned(name)
@@ -434,7 +427,7 @@ impl PolicyCompiler<'_> {
             cp_hash_a: Tpm2bDigest::default(),
             policy_ref,
             expiration: TpmInt32::new(0),
-            handles: [h_val.into(), 0.into()],
+            handles: [handle, 0.into()],
         })
     }
 
