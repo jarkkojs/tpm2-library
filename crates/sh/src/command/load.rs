@@ -179,8 +179,8 @@ impl Task for Load {
         let vhandle = task_state.save_transient(
             device,
             object_handle,
-            &cmd.in_public.inner,
-            &parent_public,
+            cmd.in_public.inner,
+            parent_public,
             policy_blob,
         )?;
 

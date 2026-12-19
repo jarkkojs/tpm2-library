@@ -135,8 +135,8 @@ impl VtpmKey {
 
     fn new(
         handle: TpmHandle,
-        public: &TpmtPublic,
-        parent: &TpmtPublic,
+        public: TpmtPublic,
+        parent: TpmtPublic,
         context: TpmsContext,
         policy: Vec<VtpmPolicyCommand>,
     ) -> Result<Self, VtpmError> {
@@ -145,8 +145,8 @@ impl VtpmKey {
         }
         let key = Self {
             handle,
-            public: public.clone(),
-            parent: parent.clone(),
+            public,
+            parent,
             context,
             policy,
         };
@@ -565,8 +565,8 @@ impl<'a> VtpmCache<'a> {
     pub fn save_transient(
         &mut self,
         context: TpmsContext,
-        public: &TpmtPublic,
-        parent_public: &TpmtPublic,
+        public: TpmtPublic,
+        parent_public: TpmtPublic,
         policy: Vec<VtpmPolicyCommand>,
     ) -> Result<TpmHandle, VtpmError> {
         let mut key = VtpmKey::new(
@@ -624,8 +624,8 @@ impl<'a> VtpmCache<'a> {
     pub fn save_persistent(
         &mut self,
         handle: TpmHandle,
-        public: &TpmtPublic,
-        parent_public: &TpmtPublic,
+        public: TpmtPublic,
+        parent_public: TpmtPublic,
         policy: Vec<VtpmPolicyCommand>,
     ) -> Result<(), VtpmError> {
         Self::check_persistent(handle)?;

@@ -223,8 +223,8 @@ impl CreatePrimary {
         let vhandle = task_state.save_transient(
             device,
             object_handle,
-            &resp.out_public.inner,
-            &Tpm2bPublic::default().inner,
+            resp.out_public.inner,
+            Tpm2bPublic::default().inner,
             policy_blob,
         )?;
         writeln!(writer, "{vhandle:08x}")?;

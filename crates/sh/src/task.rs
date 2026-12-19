@@ -165,8 +165,8 @@ impl TaskState<'_> {
         &mut self,
         device: &mut TpmDevice,
         handle: TpmHandle,
-        public: &TpmtPublic,
-        parent_public: &TpmtPublic,
+        public: TpmtPublic,
+        parent_public: TpmtPublic,
         policy: Vec<VtpmPolicyCommand>,
     ) -> Result<TpmHandle> {
         let Some(cache) = self.cache.as_mut() else {

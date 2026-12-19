@@ -56,7 +56,6 @@ Each file uses the eight-digit handle as its name, for example `80000000.bin`.
 A record must fit in 16 KiB, including the context, public areas, and replay
 policy. It can hold up to 24 replay commands. Each copy of `PolicyOR` counts.
 
-`save_transient` and `save_persistent` take ownership of the policy commands.
 A failed `flush` preserves the previous record and can be retried while the
 cache is open.
 
