@@ -534,6 +534,8 @@ PolicyPassword, PolicyAuthValue, PolicyRestart, PolicyOR, PolicyGetDigest,
 LoadExternal, VerifySignature, PolicyAuthorize, PolicyCommandCode,
 ContextSave, and ContextLoad without accessing the host TPM.
 Its SHA-256 bank has 24 PCRs.
+PCR_Reset accepts PCRs 16 and 23 at localities 0 to 3, PCRs 17 to 19 at
+locality 4 and PCRs 20 to 22 at localities 2 to 4.
 CreatePrimary supports ECC P-256 and RSA-2048 storage templates with
 AES-128-CFB.
 Storage primaries and sealed objects support SHA-512, SHA-384, SHA-256 and
