@@ -5,7 +5,7 @@ mod event_log;
 
 use crate::{
     cli::Task,
-    command::{credential::AttestationKey, quote::Nonce},
+    command::{credential::Enrollment, quote::Nonce},
     io::{read_binary, read_public_file},
     pcr::PcrSelection,
     task::TaskContext,
@@ -22,9 +22,9 @@ use tpm2_protocol::{
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "verify", help_triggers("-h", "--help", "help"))]
 pub struct Verify {
-    /// enrolled TPM2B_PUBLIC file from read --public
-    #[argh(option)]
-    ak: PathBuf,
+    /// enrollment file from create --enrollment
+    #[argh(positional)]
+    enrollment: PathBuf,
     /// expected nonce in hexadecimal (16 to 64 bytes)
     #[argh(option)]
     nonce: Nonce,
@@ -51,7 +51,7 @@ impl Task for Verify {
     }
 
     fn run(&self, _: &mut TaskContext, _: &mut dyn Write, _: bool) -> Result<()> {
-        let key = AttestationKey::read(&self.ak)?;
+        let key = Enrollment::read(&self.enrollment)?.attestation_key()?;
         let values = read_public_file(&self.expected, self.pcrs.value_size()?)?;
         let bytes = read_public_file(&self.signature, TpmtSignature::SIZE)?;
         let (signature, rest) = TpmtSignature::unmarshal(&bytes)?;

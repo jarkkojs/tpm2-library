@@ -7,12 +7,14 @@
 use crate::{
     cli::Task,
     command::common::{Password, parse_creation_attributes, resolve_public_template},
-    command::credential::AttestationKey,
+    command::credential::{AttestationKey, Enrollment},
     command::policy::{self, ObjectPolicy, PolicyArg},
-    io::write_key_data,
+    command::{ek::EndorsementKey, read::Read},
+    error::device_err,
+    io::{write_binary, write_key_data, write_object},
     task::{TaskContext, TaskState},
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use argh::FromArgs;
 use std::path::PathBuf;
@@ -44,6 +46,11 @@ pub struct Create {
     #[argh(switch)]
     ak: bool,
 
+    /// new enrollment file with the AK public area and the parent's EK
+    /// certificate (requires --ak)
+    #[argh(option)]
+    enrollment: Option<PathBuf>,
+
     /// description to store in the TPMKey file
     #[argh(option, short = 'd')]
     pub description: Option<String>,
@@ -72,6 +79,13 @@ impl Task for Create {
                 self.algorithm.name_alg(),
                 self.algorithm.public_parms(),
             )?;
+        }
+        if let Some(path) = &self.enrollment {
+            anyhow::ensure!(self.ak, "--enrollment requires --ak");
+            anyhow::ensure!(
+                Some(path) != self.output.as_ref(),
+                "separate key and enrollment files required"
+            );
         }
         policy::validate(&self.policy)
     }
@@ -162,6 +176,21 @@ impl Create {
         .with_policy(policy.common)
         .with_auth_policy(policy.paths);
 
+        if let Some(path) = &self.enrollment {
+            let (ek, _) = device.read_public(parent_phys_handle).map_err(device_err)?;
+            let index = EndorsementKey::certificate_index(ek.object_type)?;
+            let certificate = Read::read_nv_index(task_state, device, index)
+                .with_context(|| format!("reading EK certificate at {index:08x}"))?;
+            anyhow::ensure!(
+                EndorsementKey::certified_id(&certificate)? == ek.unique,
+                "parent does not match the EK certificate at {index:08x}"
+            );
+            let enrollment = Enrollment {
+                public: write_object(&resp.out_public)?,
+                certificate,
+            };
+            write_binary(writer, Some(path), enrollment.encode().as_bytes())?;
+        }
         write_key_data(writer, &tpm_key, self.output.as_deref())
     }
 }

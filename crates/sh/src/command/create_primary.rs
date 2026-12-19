@@ -123,11 +123,7 @@ impl CreatePrimary {
         device: &mut TpmDevice,
         kind: TpmAlgId,
     ) -> Result<TpmuPublicId> {
-        let index = match kind {
-            TpmAlgId::Rsa => 0x01c0_0002,
-            TpmAlgId::Ecc => 0x01c0_000a,
-            _ => bail!("unsupported EK type"),
-        };
+        let index = EndorsementKey::certificate_index(kind)?;
         let der = Read::read_nv_index(task_state, device, index)
             .with_context(|| format!("reading EK certificate at {index:08x}"))?;
         EndorsementKey::certified_id(&der)

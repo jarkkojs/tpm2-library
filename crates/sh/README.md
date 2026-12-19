@@ -53,17 +53,18 @@ Linux defaults to `/dev/tpmrm0`. Windows uses TBS and has no `-d` option.
 
 ## Remote attestation
 
-| Client | Server (no TPM) | Server inputs |
+| Step | Client | Server (no TPM) |
 | --- | --- | --- |
-| `activate` | `challenge` | EK certificate, AK public area, trusted roots |
-| `quote` | `verify` | Enrolled AK, fresh nonce, PCR selection and baseline |
+| Enroll | `create --ak --enrollment` | `challenge` |
+| Bind | `activate` | Compare the secret |
+| Attest | `quote` | `verify` |
 
 Set `TPM2SH_CA` to the manufacturer's CA directory on the verifier. Install
 trusted roots in `roots/`. For offline use, put intermediate certificates in
 `issuers/` and certificate revocation lists in `crls/`.
 
 ```sh
-tpm2sh challenge ak.pub ek.pem --secret expected.bin -O challenge.bin
+tpm2sh challenge enrollment.pem --secret expected.bin -O challenge.bin
 ```
 
 `challenge` retrieves missing issuers and revocation data over HTTP or HTTPS.

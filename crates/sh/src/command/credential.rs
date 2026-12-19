@@ -22,6 +22,7 @@ use openssl::{
     rsa::Rsa,
     symm::Cipher,
 };
+use pem::{EncodeConfig, LineEnding, Pem};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -62,14 +63,13 @@ pub(super) struct AttestationKey {
 }
 
 impl AttestationKey {
-    pub fn read(path: &Path) -> Result<Self> {
-        let bytes = read_public_file(path, Tpm2bPublic::SIZE)?;
-        let (public, rest) = Tpm2bPublic::unmarshal(&bytes)?;
+    fn decode(public: &[u8]) -> Result<Self> {
+        let (decoded, rest) = Tpm2bPublic::unmarshal(public)?;
         ensure!(
-            rest.is_empty() && write_object(&public)? == bytes,
+            rest.is_empty() && write_object(&decoded)? == public,
             "invalid AK encoding"
         );
-        Self::try_from(&public.inner)
+        Self::try_from(&decoded.inner)
     }
 
     pub fn validate_parameters(alg: TpmAlgId, parameters: &TpmuPublicParms) -> Result<Scheme> {
@@ -201,16 +201,53 @@ impl Credential {
     }
 }
 
+/// AK public area (TPM2B_PUBLIC) and EK certificate (DER) of a client.
+pub(super) struct Enrollment {
+    pub public: Vec<u8>,
+    pub certificate: Vec<u8>,
+}
+
+impl Enrollment {
+    const PUBLIC: &str = "TSS2 PUBLIC KEY";
+    const CERTIFICATE: &str = "CERTIFICATE";
+
+    pub(super) fn read(path: &Path) -> Result<Self> {
+        let input = read_public_file(path, 64 * 1024)?;
+        let mut blocks = pem::parse_many(&input)?.into_iter();
+        match (blocks.next(), blocks.next(), blocks.next()) {
+            (Some(public), Some(certificate), None)
+                if public.tag() == Self::PUBLIC && certificate.tag() == Self::CERTIFICATE =>
+            {
+                Ok(Self {
+                    public: public.into_contents(),
+                    certificate: certificate.into_contents(),
+                })
+            }
+            _ => bail!("expected an AK public area and an EK certificate"),
+        }
+    }
+
+    pub(super) fn encode(&self) -> String {
+        let config = EncodeConfig::new().set_line_ending(LineEnding::LF);
+        let blocks = [
+            Pem::new(Self::PUBLIC, self.public.as_slice()),
+            Pem::new(Self::CERTIFICATE, self.certificate.as_slice()),
+        ];
+        pem::encode_many_config(&blocks, config)
+    }
+
+    pub(super) fn attestation_key(&self) -> Result<AttestationKey> {
+        AttestationKey::decode(&self.public)
+    }
+}
+
 /// Verify the EK certificate and issue an activation challenge.
 #[derive(FromArgs, Debug)]
 #[argh(subcommand, name = "challenge", help_triggers("-h", "--help", "help"))]
 pub struct Challenge {
-    /// binary AK public area from read --public
+    /// enrollment file from create --enrollment
     #[argh(positional)]
-    ak: PathBuf,
-    /// endorsement key certificate (PEM or DER)
-    #[argh(positional)]
-    ek: PathBuf,
+    enrollment: PathBuf,
     /// manufacturer CA directory (default: TPM2SH_CA)
     #[argh(option, arg_name = "directory")]
     ca: Option<PathBuf>,
@@ -235,6 +272,10 @@ impl Task for Challenge {
             self.output.as_ref() != Some(&self.secret),
             "separate credential and secret files required"
         );
+        ensure!(
+            self.enrollment != self.secret && Some(&self.enrollment) != self.output.as_ref(),
+            "separate enrollment, credential and secret files required"
+        );
         Ok(())
     }
 
@@ -245,8 +286,9 @@ impl Task for Challenge {
             .or_else(|| std::env::var_os("TPM2SH_CA").map(PathBuf::from))
             .filter(|dir| !dir.as_os_str().is_empty())
             .context("specify the CA directory with --ca or TPM2SH_CA")?;
-        let ak = AttestationKey::read(&self.ak)?;
-        let ek = EndorsementKey::verify(&self.ek, &ca, self.offline)?;
+        let enrollment = Enrollment::read(&self.enrollment)?;
+        let ak = enrollment.attestation_key()?;
+        let ek = EndorsementKey::verify(&enrollment.certificate, &ca, self.offline)?;
         let mut plaintext = Zeroizing::new([0; 34]);
         plaintext[..2].copy_from_slice(&32u16.to_be_bytes());
         rand_bytes(&mut plaintext[2..])?;

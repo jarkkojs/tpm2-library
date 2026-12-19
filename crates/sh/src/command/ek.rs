@@ -14,7 +14,7 @@ use openssl::{
 };
 use std::path::Path;
 use tpm2_crypto::{TpmEccExternalKey, TpmRsaExternalKey};
-use tpm2_protocol::data::TpmuPublicId;
+use tpm2_protocol::data::{TpmAlgId, TpmuPublicId};
 use x509_cert::{
     Certificate, TbsCertificate, Version,
     der::{
@@ -68,9 +68,17 @@ impl EndorsementKey {
         })
     }
 
-    pub(super) fn verify(ek: &Path, ca: &Path, offline: bool) -> Result<Self> {
-        let input = read_public_file(ek, 64 * 1024)?;
-        let cert = Self::certificate(&input).context("invalid EK certificate")?;
+    /// Returns the low-range NV index of the EK certificate for `kind`.
+    pub(super) fn certificate_index(kind: TpmAlgId) -> Result<u32> {
+        match kind {
+            TpmAlgId::Rsa => Ok(0x01c0_0002),
+            TpmAlgId::Ecc => Ok(0x01c0_000a),
+            _ => bail!("unsupported EK type"),
+        }
+    }
+
+    pub(super) fn verify(der: &[u8], ca: &Path, offline: bool) -> Result<Self> {
+        let cert = Self::certificate(der).context("invalid EK certificate")?;
         let leaf =
             Certificate::from_der(&cert.to_der()?).context("invalid EK certificate encoding")?;
         let key = Self::from_certificate(&cert)?;

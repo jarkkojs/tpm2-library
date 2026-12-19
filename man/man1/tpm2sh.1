@@ -147,15 +147,16 @@ Specify a decimal number or a hexadecimal number prefixed with
 .BR 0x .
 .SS Credential activation
 .TP
-.B challenge \fIak ek\fB \-\-secret \fIfile
+.B challenge \fIenrollment\fB \-\-secret \fIfile
 .RB [ \-\-ca " \fIdirectory\fR]"
 .RB [ \-\-offline ]
 .RB [ \-O " \fIfile\fR]"
 .br
 Verify the endorsement key (EK) certificate and create an activation challenge
 without opening a TPM.
-.I ek
-requires one PEM or DER certificate (up to 64 KiB).
+.I enrollment
+is a file written by
+.BR "create \-\-enrollment" .
 .IP
 Select the CA directory with
 .B \-\-ca
@@ -193,12 +194,6 @@ The subject alternative name must identify the TPM manufacturer, model
 and firmware version in one directory name.
 If present, extended key usage must include the TCG EK certificate purpose
 (2.23.133.8.1), and subject directory attributes must specify TPM family 2.0.
-.IP
-.I ak
-requires a binary TPM2B_PUBLIC from
-.BR "read \-\-public" .
-The public area must describe a restricted signing key supported by
-.BR "create \-\-ak" .
 .IP
 Save a fresh 32-byte random secret in a new private file on the verifier.
 Write only the encrypted challenge, bound to the AK Name, to standard output
@@ -242,13 +237,15 @@ checks the signature and PCR digest before writing output, even when
 is omitted.
 A change in the PCR update counter between reads aborts the command.
 .TP
-.B verify \-\-ak \fIpublic\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
+.B verify \fIenrollment\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
 .B \-\-signature \fIfile\fR \fB\-\-expected \fIbaseline
 .RB [ \-\-event\-log " \fIfile\fR]"
 .br
 Read a binary TPMS_ATTEST from standard input or
 .BR \-I .
-Verify the signature with the enrolled TPM2B_PUBLIC, then check the quote
+Verify the signature with the AK in
+.IR enrollment ,
+then check the quote
 type, nonce, PCR selection and digest without opening a TPM.
 Supply trusted reference values in the same format as
 .BR \-\-pcr\-values .
@@ -302,7 +299,7 @@ Use
 .B challenge
 on the verifier with independently trusted roots.
 .TP
-.B create \fR[\fB\-\-ak\fR] \fIparent algorithm
+.B create \fR[\fB\-\-ak\fR [\fB\-\-enrollment \fIfile\fR]] \fIparent algorithm
 Create a child object under
 .I parent
 and write a PEM-encoded TPMKey file.
@@ -314,6 +311,17 @@ P-384 or P-521 with ECDSA.
 Select SHA-256, SHA-384 or SHA-512 for the Name and signature hash.
 The key is fixed to this TPM and parent and cannot be used with
 .BR sign .
+.IP
+.B \-\-enrollment
+writes a new file for
+.B challenge
+and
+.BR verify :
+a TSS2 PUBLIC KEY PEM block containing the AK TPM2B_PUBLIC, followed by
+a CERTIFICATE block containing the EK certificate.
+.I parent
+must be a TCG low-range EK whose public key matches the certificate at
+NV index 01c00002 (RSA) or 01c0000a (ECC).
 .TP
 .B import \fR[\fB\-\-loadable\fR] \fIparent\fR [\fIalgorithm\fR]
 Read an RSA or EC private key in PEM format and write an importable TPMKey
@@ -866,20 +874,19 @@ This example assumes empty hierarchy authorization.
 .EX
 export TPM2SH_VTPM=./cache
 ek=$(tpm2sh create\-primary \-\-ek rsa\-2048:sha256)
-tpm2sh create \-\-ak "$ek" ecc\-nist\-p256:sha256:ecdsa \-O ak.tpm
+tpm2sh create \-\-ak "$ek" ecc\-nist\-p256:sha256:ecdsa \-O ak.tpm \e
+    \-\-enrollment enrollment.pem
 ak=$(tpm2sh load "$ek" \-I ak.tpm)
-tpm2sh read \-\-public "$ak" > ak.pub
-tpm2sh read 01c00002 > ek.pem
 .EE
 .P
-Send ak.pub and ek.pem to the verifier.
+Send enrollment.pem to the verifier.
 Keep ak.tpm and the cache on the client.
 .SS Bind the attestation key to the certified TPM
 On the verifier, install manufacturer roots in /etc/tpm2sh/ca/roots/.
 .P
 .EX
 export TPM2SH_CA=/etc/tpm2sh/ca
-tpm2sh challenge ak.pub ek.pem \-\-secret expected.bin \-O challenge.bin
+tpm2sh challenge enrollment.pem \-\-secret expected.bin \-O challenge.bin
 .EE
 .P
 Keep expected.bin private and send only challenge.bin to the client.
@@ -892,7 +899,7 @@ tpm2sh activate "$ak" "$ek" \-I challenge.bin \-O response.bin
 Return response.bin over an authenticated, confidential channel.
 On the verifier, accept only an exact match with expected.bin for this
 session and AK, then discard the challenge and both copies of the secret.
-Enroll ak.pub only after a match.
+Keep enrollment.pem only after a match.
 .SS Verify PCRs 0, 2 and 7
 Generate a fresh nonce on the verifier and send it to the client:
 .P
@@ -909,10 +916,10 @@ tpm2sh quote "$ak" \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
 .EE
 .P
 Return boot.log, quote.bin and quote.sig to the verifier.
-Use the enrolled ak.pub and a 96-byte baseline from a trusted boot:
+Use enrollment.pem and a 96-byte baseline from a trusted boot:
 .P
 .EX
-tpm2sh verify \-\-ak ak.pub \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
+tpm2sh verify enrollment.pem \-\-nonce "$nonce" \-\-pcrs sha256:0,2,7 \e
     \-\-signature quote.sig \-\-expected baseline.bin \e
     \-\-event\-log boot.log \-I quote.bin
 .EE
