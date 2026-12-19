@@ -3,10 +3,11 @@
 
 use crate::{
     cli::Task,
+    command::common::HexInput,
     io::{parse_u32, read_file_input},
     task::TaskContext,
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use argh::FromArgs;
 use std::path::PathBuf;
 use tpm2_crypto::TpmHash;
@@ -36,9 +37,21 @@ pub struct PcrEvent {
     /// event file (default: standard input)
     #[argh(option, short = 'I')]
     pub input: Option<PathBuf>,
+
+    /// event data in hexadecimal instead of binary input
+    #[argh(option)]
+    data: Option<HexInput<MAX_EVENT_SIZE>>,
 }
 
 impl Task for PcrEvent {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.data.is_none() || self.input.is_none(),
+            "invalid input: --data and --input are mutually exclusive"
+        );
+        Ok(())
+    }
+
     fn run(
         &self,
         context: &mut TaskContext,
@@ -46,8 +59,11 @@ impl Task for PcrEvent {
         _is_tty: bool,
     ) -> Result<()> {
         let (device, task_state) = context.parts()?;
-        let data_bytes = read_file_input(self.input.as_deref(), MAX_EVENT_SIZE)?;
-        let event_data = Tpm2bEvent::try_from(data_bytes.as_slice())?;
+        let bytes = match self.data.as_deref() {
+            Some(data) => data,
+            None => &read_file_input(self.input.as_deref(), MAX_EVENT_SIZE)?,
+        };
+        let event_data = Tpm2bEvent::try_from(bytes)?;
         let command = TpmPcrEventCommand {
             event_data,
             handles: [self.pcr_index],

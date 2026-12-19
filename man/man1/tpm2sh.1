@@ -447,7 +447,7 @@ Both forms of
 .B extend
 read binary input verbatim and produce no output on success.
 .TP
-.BI "pcr\-event " index
+.B pcr\-event \fR[\fB\-\-data\fI hex\fR] \fIindex
 Hash the input event in each active bank, extend PCR
 .IR index ,
 and print the event digests.
@@ -601,7 +601,8 @@ bytes before trimming to allow a final CRLF.
 .TP
 .BI "\-\-data " hex
 Supply hexadecimal input to
-.B extend
+.BR extend ,
+.BR pcr\-event ,
 or
 .BR seal .
 Choose one input source:
