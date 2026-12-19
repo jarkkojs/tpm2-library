@@ -206,7 +206,7 @@ or a new file specified by
 .BR \-O .
 The binary format is compatible with tpm2-tools version 1 credential files.
 .TP
-.B activate \fIak ek
+.B activate \fIattestation\-key endorsement\-key
 On the client, read the binary challenge from standard input or
 .BR \-I .
 Specify the AK handle first and the matching TCG low-range EK handle second.
@@ -220,7 +220,7 @@ in a new private file with
 .BR \-O .
 .SS Attestation quotes
 .TP
-.B quote \fIak\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
+.B quote \fIattestation\-key\fR \fB\-\-nonce \fIhex\fR \fB\-\-pcrs \fIselection
 .B \-\-signature \fIfile\fR [\fB\-\-pcr\-values \fIfile\fR]
 .br
 Sign a verifier nonce and a PCR digest with a restricted attestation key.

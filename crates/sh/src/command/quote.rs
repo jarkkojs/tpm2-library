@@ -85,8 +85,8 @@ impl AttestationKey {
 #[argh(subcommand, name = "quote", help_triggers("-h", "--help", "help"))]
 pub struct Quote {
     /// attestation key handle
-    #[argh(positional)]
-    ak: ObjectHandle,
+    #[argh(positional, arg_name = "attestation-key")]
+    attestation_key: ObjectHandle,
     /// verifier nonce in hexadecimal (16 to 64 bytes)
     #[argh(option)]
     nonce: Nonce,
@@ -118,10 +118,12 @@ impl Task for Quote {
 
     fn run(&self, context: &mut TaskContext, writer: &mut dyn Write, _: bool) -> Result<()> {
         let (device, state) = context.parts()?;
-        let (ak, key, auth) =
-            state.resolve_auth_with(device, self.ak.into(), TpmCc::Quote, |public| {
-                AttestationKey::try_from(public)
-            })?;
+        let (ak, key, auth) = state.resolve_auth_with(
+            device,
+            self.attestation_key.into(),
+            TpmCc::Quote,
+            |public| AttestationKey::try_from(public),
+        )?;
         let command = TpmQuoteCommand {
             handles: [ak],
             qualifying_data: self.nonce.0,

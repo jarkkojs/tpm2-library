@@ -261,11 +261,11 @@ impl Task for Challenge {
 #[argh(subcommand, name = "activate", help_triggers("-h", "--help", "help"))]
 pub struct Activate {
     /// attestation key handle
-    #[argh(positional)]
-    ak: ObjectHandle,
+    #[argh(positional, arg_name = "attestation-key")]
+    attestation_key: ObjectHandle,
     /// endorsement key handle
-    #[argh(positional)]
-    ek: ObjectHandle,
+    #[argh(positional, arg_name = "endorsement-key")]
+    endorsement_key: ObjectHandle,
     /// binary credential file (default: standard input)
     #[argh(option, short = 'I')]
     input: Option<PathBuf>,
@@ -276,7 +276,10 @@ pub struct Activate {
 
 impl Task for Activate {
     fn validate(&self) -> Result<()> {
-        ensure!(self.ak != self.ek, "AK and EK must be distinct");
+        ensure!(
+            self.attestation_key != self.endorsement_key,
+            "AK and EK must be distinct"
+        );
         Ok(())
     }
 
@@ -285,7 +288,7 @@ impl Task for Activate {
             Credential::decode(&read_binary(self.input.as_deref(), Credential::LIMIT)?)?;
         let (device, state) = context.parts()?;
         let cc = TpmCc::ActivateCredential;
-        let ek_handle = self.ek.into();
+        let ek_handle = self.endorsement_key.into();
         ensure!(
             !state.auth_map.contains_key(&ek_handle),
             "EK authorization must target the endorsement hierarchy"
@@ -323,9 +326,10 @@ impl Task for Activate {
             "expected a matching TCG low-range EK"
         );
         let steps = replay_policy(&policy.common, &policy.paths)?;
-        let (ak, key, auth) = state.resolve_auth_with(device, self.ak.into(), cc, |public| {
-            AttestationKey::try_from(public)
-        })?;
+        let (ak, key, auth) =
+            state.resolve_auth_with(device, self.attestation_key.into(), cc, |public| {
+                AttestationKey::try_from(public)
+            })?;
         let command = TpmActivateCredentialCommand {
             handles: [ak, ek],
             credential_blob: credential.blob,
