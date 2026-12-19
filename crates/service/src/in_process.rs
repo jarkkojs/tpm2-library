@@ -2,6 +2,27 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 //! Connect a software TPM directly to a [`TpmDevice`](tpm2_device::TpmDevice).
+//!
+//! [`InProcess`] runs a [`TpmBackend`] behind a [`TpmTransport`] on the calling
+//! thread, without a socket or a [`TpmReset`](crate::TpmReset) implementation.
+//!
+//! ```
+//! use std::error::Error;
+//! use tpm2_device::TpmDevice;
+//! use tpm2_service::{TpmBackend, in_process::InProcess};
+//!
+//! fn device<B: TpmBackend + 'static>(backend: B) -> TpmDevice
+//! where
+//!     B::Error: Into<Box<dyn Error + Send + Sync>>,
+//! {
+//!     TpmDevice::new(Box::new(InProcess::new(backend)))
+//! }
+//! ```
+//!
+//! When using [`InProcess`] as a transport directly, pair each successful
+//! `send` with one `recv`. TPM rejections arrive as replies. A backend failure
+//! fails `send` with `TpmDeviceError::Io` and an invalid reply with
+//! `TpmDeviceError::Unmarshal`, and neither leaves a pending reply.
 
 extern crate std;
 

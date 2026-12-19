@@ -2,6 +2,38 @@
 // Copyright (c) 2026 Jarkko Sakkinen
 
 //! QEMU TPM emulator control and command channels on Linux.
+//!
+//! [`Qemu`] creates a stopped [`TpmService`] and translates QEMU control
+//! requests into service operations on a blocking thread.
+//!
+//! ```no_run
+//! use std::path::Path;
+//! use std::sync::atomic::AtomicBool;
+//! use tpm2_service::qemu::{Qemu, QemuError};
+//! use tpm2_service::TpmReset;
+//!
+//! fn serve_guest<B: TpmReset>(
+//!     path: &Path,
+//!     backend: &mut B,
+//!     stop: &AtomicBool,
+//! ) -> Result<(), QemuError>
+//! where
+//!     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+//! {
+//!     Qemu::serve(path, backend, stop)
+//! }
+//! ```
+//!
+//! Choose an unused path in a private directory. [`Qemu::serve`] creates an
+//! owner-only Unix socket, accepts one guest and removes the listening socket.
+//! For an existing control connection, use [`Qemu::from_stream`] followed by
+//! [`Qemu::run`]. QEMU passes a second socket over the control stream for
+//! commands and replies.
+//!
+//! Set `stop` to stop waiting for a guest or the next request. A command in
+//! progress runs to completion. A control disconnect or shutdown ends the
+//! connection. [`QemuError::Backend`] reports an execution failure and
+//! [`QemuError::Service`] a service error, including malformed output.
 
 extern crate std;
 
