@@ -2,19 +2,53 @@
 // Copyright (c) 2025 Opinsys Oy
 // Copyright (c) 2024-2025 Jarkko Sakkinen
 
-//! Compute TPM 2.0 Names, digests, HMACs, and derived keys with OpenSSL.
+//! Compute TPM 2.0 Names, digests, HMACs, and derived keys on the host with
+//! OpenSSL.
 //!
-//! [`TpmPublicTemplate`] describes the public area for creation or import.
-//! Use the resulting object's public area with [`tpm_make_name`] to identify
-//! the object independently of its handle.
+//! # Digests
 //!
-//! [`TpmHash::digest_into`] hashes slices in order. [`TpmHash::hmac_verify`]
-//! checks a tag over the same sequence of bytes. [`TpmHash::kdfa_into`] and
-//! [`TpmHash::kdfe_into`] take a bit count and return the number of bytes
-//! written. None of these operations opens a TPM.
+//! [`TpmHash`] hashes a sequence of buffers in order, without separators or
+//! length fields. [`TpmHash::digest_into`] writes to a caller buffer and
+//! returns the number of bytes written, [`TpmHash::digest_tpm2b`] returns a
+//! `TPM2B_DIGEST` and [`TpmHash::digest`] a `Vec<u8>`.
+//!
+//! ```
+//! use tpm2_crypto::{TpmCryptoError, TpmHash};
+//!
+//! fn main() -> Result<(), TpmCryptoError> {
+//!     let hash = TpmHash::Sha256;
+//!     let digest = hash.digest_tpm2b(&[b"abc"])?;
+//!     let mut bytes = [0; 32];
+//!     let n = hash.digest_into(&[b"a", b"bc"], &mut bytes)?;
+//!     assert_eq!(digest.as_ref(), &bytes[..n]);
+//!     Ok(())
+//! }
+//! ```
+//!
+//! The three SHAKE256 selectors produce 24, 32 and 64 bytes. Digests and
+//! `KDFe` use the selected size. HMAC, `KDFa` and RSA-OAEP reject SHAKE.
+//!
+//! # Names
+//!
+//! [`tpm_make_name`] prepends the two-byte `nameAlg` to the hash of the
+//! marshaled `TPMT_PUBLIC`, excluding the `TPM2B_PUBLIC` length. A SHA-256
+//! Name is 34 bytes. Compare the Name of a loaded object with a trusted value
+//! before authorizing it, because a reload may reassign its handle.
+//! [`TpmPublicTemplate`] describes a public area for creation or import. A
+//! creation template lacks the generated public key, so compute the Name from
+//! the public area that the TPM returns.
+//!
+//! # HMACs and key derivation
+//!
+//! [`TpmHash::hmac_into`] writes a tag to a caller buffer and
+//! [`TpmHash::hmac_verify`] compares one in constant time.
+//! [`TpmHash::kdfa_into`] and [`TpmHash::kdfe_into`] take the key size in bits
+//! and return the number of bytes written. A 16-byte AES key and a 16-byte
+//! initialization vector take 256 bits. `KDFa` requires a nonempty HMAC key.
 
 #![deny(clippy::all)]
 #![deny(clippy::pedantic)]
+#![deny(missing_docs)]
 
 mod ecc;
 mod error;

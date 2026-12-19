@@ -25,16 +25,27 @@ use zeroize::{Zeroize, Zeroizing};
 #[strum(serialize_all = "kebab-case")]
 #[non_exhaustive]
 pub enum TpmHash {
+    /// SHA-1, 20 bytes.
     Sha1,
+    /// SHA-256, 32 bytes.
     Sha256,
+    /// SHA-384, 48 bytes.
     Sha384,
+    /// SHA-512, 64 bytes.
     Sha512,
+    /// SM3, 32 bytes.
     Sm3_256,
+    /// SHA3-256, 32 bytes.
     Sha3_256,
+    /// SHA3-384, 48 bytes.
     Sha3_384,
+    /// SHA3-512, 64 bytes.
     Sha3_512,
+    /// SHAKE256 with 24 bytes of output.
     Shake256_192,
+    /// SHAKE256 with 32 bytes of output.
     Shake256_256,
+    /// SHAKE256 with 64 bytes of output.
     Shake256_512,
 }
 

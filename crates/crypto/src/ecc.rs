@@ -31,21 +31,34 @@ const UNCOMPRESSED_POINT_TAG: u8 = 0x04;
 #[strum(serialize_all = "kebab-case")]
 #[non_exhaustive]
 pub enum TpmEllipticCurve {
+    /// NIST P-192 (`TPM_ECC_NIST_P192`).
     NistP192,
+    /// NIST P-224 (`TPM_ECC_NIST_P224`).
     NistP224,
+    /// NIST P-256 (`TPM_ECC_NIST_P256`).
     NistP256,
+    /// NIST P-384 (`TPM_ECC_NIST_P384`).
     NistP384,
+    /// NIST P-521 (`TPM_ECC_NIST_P521`).
     NistP521,
+    /// The 256-bit Barreto-Naehrig curve (`TPM_ECC_BN_P256`).
     BnP256,
+    /// The 638-bit Barreto-Naehrig curve (`TPM_ECC_BN_P638`).
     BnP638,
+    /// The SM2 curve (`TPM_ECC_SM2_P256`).
     Sm2P256,
+    /// Brainpool P256r1 (`TPM_ECC_BP_P256_R1`).
     #[strum(serialize = "bp-p256-r1")]
     BpP256R1,
+    /// Brainpool P384r1 (`TPM_ECC_BP_P384_R1`).
     #[strum(serialize = "bp-p384-r1")]
     BpP384R1,
+    /// Brainpool P512r1 (`TPM_ECC_BP_P512_R1`).
     #[strum(serialize = "bp-p512-r1")]
     BpP512R1,
+    /// Curve25519 (`TPM_ECC_CURVE_25519`).
     Curve25519,
+    /// Curve448 (`TPM_ECC_CURVE_448`).
     Curve448,
 }
 

@@ -27,7 +27,12 @@ pub enum TpmPublicAreaField {
 pub enum TpmCryptoError {
     /// The output buffer is too small for the requested operation.
     #[error("buffer too small: expected {expected} bytes, got {actual}")]
-    BufferTooSmall { expected: usize, actual: usize },
+    BufferTooSmall {
+        /// The required size in bytes.
+        expected: usize,
+        /// The supplied size in bytes.
+        actual: usize,
+    },
 
     /// ECC curve is not supported in the context of use.
     #[error("invalid ECC curve: {0}")]
